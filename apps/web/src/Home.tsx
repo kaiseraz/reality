@@ -7,6 +7,9 @@ import { CommandMenu, matchingCommands, parseCommand, startMission } from './cha
 import { FolderChooser } from './chat/ProjectFolder.tsx';
 import { BrandMark, Icon } from './ui/Icon.tsx';
 
+type FirstJob =
+  { kind: 'start'; request: StartRequest } | { kind: 'mission'; goal: string; botIds: string[] };
+
 export interface StartRequest {
   request: string;
   file?: File | undefined;
@@ -62,13 +65,17 @@ export function Home({
   const [lead, setLead] = useState<BotView | null>(null);
   // Like Claude Code: with the first message the explorer asks where the work is saved,
   // and the message waits (the draft stays) until the folder is chosen.
-  const [awaitFolder, setAwaitFolder] = useState<
-    | { kind: 'start'; request: StartRequest }
-    | { kind: 'mission'; goal: string; botIds: string[] }
-    | null
-  >(null);
+  const [awaitFolder, setAwaitFolder] = useState<FirstJob | null>(null);
+  // Only where a folder can be chosen (not on a server, not for other accounts) is it
+  // asked for; elsewhere the first message goes out at once. Until the server answers,
+  // the old behaviour (ask) holds.
+  const foldersCheck = useRef<Promise<boolean> | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    foldersCheck.current = api.foldersAvailable().catch(() => true);
+  }, []);
 
   useEffect(() => {
     api
@@ -96,16 +103,47 @@ export function Home({
     }
   };
 
+  /** Starts the first job, with its folder when one was chosen. A failure is thrown. */
+  const run = async (job: FirstJob, folder?: string) => {
+    if (job.kind === 'mission') {
+      setSubmitting('composer');
+      setSubmitError(null);
+      try {
+        const m = await startMission(job.goal, job.botIds);
+        if (folder) await api.setChatFolder(m.chatId, folder);
+        setDraft('');
+        window.location.hash = `#/chat/${m.chatId}`;
+      } catch (err: unknown) {
+        setSubmitting(null);
+        throw err;
+      }
+      return;
+    }
+    // With a folder, the message waits until it is on the fresh chat, then goes out.
+    await start(folder ? { ...job.request, folder } : job.request, 'composer');
+  };
+
   const submit = (e?: FormEvent) => {
     e?.preventDefault();
     if (!draft.trim() || submitting) return;
-    // The first message asks for its folder first; then it goes out with it.
     const cmd = parseCommand(draft);
-    if (cmd?.name === 'mission') {
-      setAwaitFolder({ kind: 'mission', goal: cmd.rest, botIds: lead ? [lead.id] : [] });
-      return;
-    }
-    setAwaitFolder({ kind: 'start', request: { request: draft.trim(), file: file ?? undefined } });
+    const job: FirstJob =
+      cmd?.name === 'mission'
+        ? { kind: 'mission', goal: cmd.rest, botIds: lead ? [lead.id] : [] }
+        : { kind: 'start', request: { request: draft.trim(), file: file ?? undefined } };
+    // The first message asks for its folder first where one can be chosen; then it goes
+    // out with it. Elsewhere it goes out at once.
+    setSubmitting('composer');
+    void (foldersCheck.current ?? Promise.resolve(true)).then((ask) => {
+      if (ask) {
+        setSubmitting(null);
+        setAwaitFolder(job);
+        return;
+      }
+      run(job).catch((err: unknown) =>
+        setSubmitError(err instanceof Error ? err.message : String(err)),
+      );
+    });
   };
 
   const onDrop = (e: DragEvent) => {
@@ -132,26 +170,7 @@ export function Home({
 
         {awaitFolder && (
           <FolderChooser
-            confirm={async (path) => {
-              const job = awaitFolder;
-              if (!job) return;
-              if (job.kind === 'mission') {
-                setSubmitting('composer');
-                setSubmitError(null);
-                try {
-                  const m = await startMission(job.goal, job.botIds);
-                  await api.setChatFolder(m.chatId, path);
-                  setDraft('');
-                  window.location.hash = `#/chat/${m.chatId}`;
-                } catch (err: unknown) {
-                  setSubmitting(null);
-                  throw err;
-                }
-                return;
-              }
-              // The message waits until the folder is on the fresh chat, then goes out.
-              await start({ ...job.request, folder: path }, 'composer');
-            }}
+            confirm={(path) => run(awaitFolder, path)}
             onConfirmed={() => setAwaitFolder(null)}
             onClose={() => setAwaitFolder(null)}
           />

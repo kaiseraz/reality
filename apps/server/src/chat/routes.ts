@@ -36,6 +36,13 @@ export function registerChatRoutes(
     const { id } = z.object({ id: z.uuid() }).parse(req.params);
     return store.get(id, owner(req));
   };
+  // Folders on this machine: for whoever runs it, not for other accounts on it.
+  const mayUseFolders = (req: FastifyRequest) => !req.user || req.user.role === 'admin';
+  /** The chat as this person sees it: a folder is offered only where they may choose one. */
+  const stateFor = async (req: FastifyRequest, chat: Chat) => {
+    const state = await engine.state(chat);
+    return mayUseFolders(req) ? state : { ...state, folders: false };
+  };
 
   app.get('/api/chats', async (req) => store.list(owner(req)));
 
@@ -47,7 +54,7 @@ export function registerChatRoutes(
       }
     }
     const chat = await store.create(owner(req), body.kind, body.title, [...new Set(body.botIds)]);
-    return reply.code(201).send(await engine.state(chat));
+    return reply.code(201).send(await stateFor(req, chat));
   });
 
   /** The direct chat with a bot, created on first open. */
@@ -55,12 +62,12 @@ export function registerChatRoutes(
     const { id } = z.object({ id: z.uuid() }).parse(req.params);
     const bot = await bots.get(id);
     if (!bot || !(await bots.canUse(req.user ?? null, id))) return notFound(reply);
-    return engine.state(await store.dmFor(id, owner(req), bot.name));
+    return stateFor(req, await store.dmFor(id, owner(req), bot.name));
   });
 
   app.get('/api/chats/:id', async (req, reply) => {
     const chat = await chatOf(req);
-    return chat ? engine.state(chat) : notFound(reply);
+    return chat ? stateFor(req, chat) : notFound(reply);
   });
 
   /** Renaming a conversation (its 3-dot menu in the sidebar). */
@@ -69,7 +76,7 @@ export function registerChatRoutes(
     if (!chat) return notFound(reply);
     const { title } = RenameChatRequest.parse(req.body);
     await store.rename(chat.id, title);
-    return engine.state({ ...chat, title });
+    return stateFor(req, { ...chat, title });
   });
 
   app.post('/api/chats/:id/messages', async (req, reply) => {
@@ -77,7 +84,7 @@ export function registerChatRoutes(
     if (!chat) return notFound(reply);
     const body = SendMessageRequest.parse(req.body);
     await engine.userMessage(chat, body.text, body.sample);
-    return reply.code(202).send(await engine.state(chat));
+    return reply.code(202).send(await stateFor(req, chat));
   });
 
   /** The person takes the bot's desktop in the live screen: its turn pauses. */
@@ -87,7 +94,7 @@ export function registerChatRoutes(
     const { botId } = z.object({ id: z.uuid(), botId: z.uuid() }).parse(req.params);
     if (!chat.botIds.includes(botId)) return notFound(reply);
     engine.takeOver(chat.id, botId);
-    return engine.state(chat);
+    return stateFor(req, chat);
   });
 
   /**
@@ -104,7 +111,7 @@ export function registerChatRoutes(
       .safeParseAsync(req.body ?? {});
     const note = parsed.success ? parsed.data.note : undefined;
     const state = await engine.handBack(chat, botId, note);
-    return reply.code(202).send(state);
+    return reply.code(202).send(mayUseFolders(req) ? state : { ...state, folders: false });
   });
 
   /** A file the person puts into the chat: stored as theirs, read by nothing until a bot uses it. */
@@ -136,11 +143,9 @@ export function registerChatRoutes(
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
-    return reply.code(201).send(await engine.state(chat));
+    return reply.code(201).send(await stateFor(req, chat));
   });
 
-  // Folders on this machine: for whoever runs it, not for other accounts on it.
-  const mayUseFolders = (req: FastifyRequest) => !req.user || req.user.role === 'admin';
   const folderError = (reply: FastifyReply, err: unknown) => {
     if (err instanceof FolderError) {
       return reply.code(400).send({ error: 'bad_folder', message: err.message });
@@ -171,6 +176,11 @@ export function registerChatRoutes(
     return { ok: true };
   });
 
+  /** Whether a new chat asks this person for its folder before the first message. */
+  app.get('/api/folders/available', async (req) => ({
+    available: !!folders && mayUseFolders(req),
+  }));
+
   app.get('/api/folders', async (req, reply) => {
     if (!folders || !mayUseFolders(req)) return notFound(reply);
     const { path } = z.object({ path: z.string().max(500).optional() }).parse(req.query);
@@ -187,7 +197,7 @@ export function registerChatRoutes(
     if (!(await engine.answer(chat, messageId, answer))) {
       return reply.code(409).send({ error: 'conflict', message: 'This question is not open.' });
     }
-    return engine.state(chat);
+    return stateFor(req, chat);
   });
 
   app.post('/api/chats/:id/plans/:taskId', async (req, reply) => {
@@ -203,7 +213,7 @@ export function registerChatRoutes(
     if (!(await engine.decidePlan(chat, taskId, approved, secrets))) {
       return reply.code(409).send({ error: 'conflict', message: 'This plan is not waiting.' });
     }
-    return engine.state(chat);
+    return stateFor(req, chat);
   });
 
   app.patch('/api/chats/:id/tasks/:taskId', async (req, reply) => {

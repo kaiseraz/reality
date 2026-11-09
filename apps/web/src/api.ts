@@ -436,6 +436,11 @@ export const api = {
     }).then((r) => json<{ path: string }>(r)),
   openChatFolder: (id: string) =>
     post(`/api/chats/${id}/folder/open`).then((r) => json<unknown>(r)),
+  /** Whether a new chat asks for its folder first (off on servers and for non-admins). */
+  foldersAvailable: () =>
+    fetch('/api/folders/available')
+      .then((r) => json<{ available: boolean }>(r))
+      .then((r) => r.available === true),
   folders: (path?: string) =>
     fetch(`/api/folders${path ? `?path=${encodeURIComponent(path)}` : ''}`).then((r) =>
       json<FolderListing>(r),

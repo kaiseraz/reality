@@ -8,6 +8,7 @@ import { buildApp } from '../src/app.ts';
 import { hashPassword, LoginLimiter, verifyPassword } from '../src/auth/auth-service.ts';
 import { loadConfig } from '../src/config.ts';
 import { FakePlanner } from '../src/planner/fake-planner.ts';
+import type { ProjectFolders } from '../src/projects/folders.ts';
 import { createRuntime, type Runtime } from '../src/runtime.ts';
 import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
 
@@ -209,6 +210,26 @@ describe('accounts and access control', () => {
     expect(visual.body).toContain('<p>drawn</p>');
     expect(visual.headers['content-security-policy']).toContain('sandbox allow-scripts;');
     expect(visual.headers['content-security-policy']).toContain("default-src 'none'");
+  });
+
+  it('asks for a project folder only where one can be chosen: on this machine, as admin', async () => {
+    const available = async (server: FastifyInstance, cookie: string) =>
+      (await server.inject({ url: '/api/folders/available', headers: as(cookie) })).json<{
+        available: boolean;
+      }>().available;
+    const config = loadConfig({ AUTH: 'on', DATABASE_URL: TEST_DATABASE_URL });
+    // Without project folders (as on a server, PROJECT_FOLDERS=off) nobody is asked.
+    const without = buildApp(config, { ...runtime, folders: null });
+    // With folders, the admin is asked; another account never is.
+    const withFolders = buildApp(config, { ...runtime, folders: {} as ProjectFolders });
+    try {
+      expect(await available(without, adminCookie)).toBe(false);
+      expect(await available(withFolders, adminCookie)).toBe(true);
+      expect(await available(withFolders, memberCookie)).toBe(false);
+    } finally {
+      await without.close();
+      await withFolders.close();
+    }
   });
 
   it('refuses state changes from another origin', async () => {

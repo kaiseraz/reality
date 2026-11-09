@@ -7,6 +7,13 @@ import { relativeTime } from './ui/status.ts';
 import { formatCell } from './workspace/components/DataTable.tsx';
 import { progressOf } from './workspace/TaskHeader.tsx';
 
+/** "Use this folder" in the folder dialog, once its listing has loaded. */
+async function useFolder() {
+  const use = await screen.findByRole('button', { name: 'Use this folder' });
+  await waitFor(() => expect((use as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(use);
+}
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -80,6 +87,7 @@ describe('start screen', () => {
         calls.push(`${init?.method ?? 'GET'} ${url}`);
         if (url === '/api/health')
           return Response.json({ status: 'ok', planner: 'rules', sandboxProblem: null });
+        if (url === '/api/folders/available') return Response.json({ available: true });
         if (url === '/api/folders')
           return Response.json({ path: 'C:\\proj', parent: null, dirs: [], roots: [] });
         if (url === '/api/samples')
@@ -124,7 +132,7 @@ describe('start screen', () => {
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(posts(calls)).toEqual([]);
     // The chosen folder goes on the fresh chat, then the message goes out — never in an older chat.
-    fireEvent.click(await screen.findByRole('button', { name: 'Use this folder' }));
+    await useFolder();
     await waitFor(() => expect(window.location.hash).toBe(`#/chat/${chatId}`));
     expect(posts(calls)).toEqual(['POST /api/chats', `POST /api/chats/${chatId}/messages`]);
     expect(calls).toContain(`PUT /api/chats/${chatId}/folder`);
@@ -137,7 +145,7 @@ describe('start screen', () => {
     fireEvent.change(again, { target: { value: '/mission Find the best lipase for biodiesel' } });
     fireEvent.keyDown(again, { key: 'Enter' });
     // The mission asks for its folder too, before the team works.
-    fireEvent.click(await screen.findByRole('button', { name: 'Use this folder' }));
+    await useFolder();
     await waitFor(() => expect(window.location.hash).toBe(`#/chat/${missionChat}`));
     expect(missionBody).toMatchObject({
       goal: 'Find the best lipase for biodiesel',
