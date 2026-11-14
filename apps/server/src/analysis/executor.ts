@@ -41,7 +41,15 @@ export interface CapabilityResolver {
     id: string,
     owner?: string | null,
   ): Promise<
-    { ok: true; tools: { name: string; description: string }[] } | { ok: false; detail: string }
+    | {
+        ok: true;
+        tools: {
+          name: string;
+          description: string;
+          inputSchema?: Record<string, unknown> | undefined;
+        }[];
+      }
+    | { ok: false; detail: string }
   >;
   /** Capability ids currently usable (enabled or trusted). */
   enabledIds?(): Promise<string[]>;

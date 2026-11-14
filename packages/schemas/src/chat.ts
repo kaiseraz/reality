@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { Expertise } from './bots.ts';
 
 /**
  * Chats with bots (adapted from Astra, in the spirit of Grok Bot): you talk to a bot like a
@@ -110,6 +111,10 @@ export const TeamMember = z.object({
   domains: z.array(z.string().max(200)).max(10).default([]),
   /** Shell command that prepares its computer (e.g. pip install …), run once at hiring. */
   setup: z.string().max(2000).optional(),
+  /** Its field and how a professional there works; kept by a rehired bot that has one. */
+  expertise: Expertise.optional(),
+  /** Its character: how it talks and works with others, in a sentence or two. */
+  personality: z.string().trim().max(400).optional(),
 });
 export type TeamMember = z.infer<typeof TeamMember>;
 
@@ -196,6 +201,20 @@ export type ChatCard =
       deadline: string;
       status: ContractStatus;
       evidence?: string;
+      /** The specialist's own review of its work against its field's quality bar. */
+      selfReview?: string;
+      /** What an independent senior of the field found, in a fresh look, before hand-in. */
+      review?: { round: number; faults: string[]; passed: boolean };
+    }
+  /** What a bot asks for at once after equipping itself: domains and tool servers, with why. */
+  | {
+      kind: 'equipment';
+      botId: string;
+      botName: string;
+      items: { id: string; kind: 'domain' | 'server'; name: string; why: string }[];
+      status: 'open' | 'decided';
+      /** The ids the person approved. */
+      approved?: string[];
     }
   | { kind: 'task'; taskId: number; title: string; owner: string | null }
   /** Know-how from GitHub: read, not run; usable once the person approved what it says. */

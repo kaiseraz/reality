@@ -16,21 +16,39 @@ import { z } from 'zod';
  *   before answering (several hundred thinking tokens even on trivial prompts), so the
  *   Meta path enforces a token floor and tells the model to answer through the tool.
  *
+ * - kimi: Moonshot's Kimi (K3) through its Anthropic-compatible endpoint, handled like the Meta
+ *   path: bearer key that goes only to Moonshot, a forced tool call for structured output, and
+ *   the same token floor, since K3 thinks before it answers by default.
+ *
  * Either way, the result is validated by the caller's schema; nothing is trusted unparsed.
  */
-export type Provider = 'anthropic' | 'meta';
+export type Provider = 'anthropic' | 'meta' | 'kimi';
 
 export interface ModelConfig {
   provider: Provider;
   model: string;
   apiKey: string;
-  /** Meta only: the API base URL (default https://api.meta.ai). */
+  /** Meta and Kimi: the API base URL (their defaults: META_BASE_URL, KIMI_BASE_URL). */
   baseURL?: string;
   /** Told about every call's tokens, to count what model use costs. */
   onUsage?: (model: string, usage: { inputTokens: number; outputTokens: number }) => void;
 }
 
 export const META_BASE_URL = 'https://api.meta.ai';
+/** Moonshot's endpoint for Kimi that speaks the Anthropic Messages format. */
+export const KIMI_BASE_URL = 'https://api.moonshot.ai/anthropic';
+
+/** Endpoints that speak the Messages format but are not Anthropic's: bearer key, no betas. */
+export const isCompatible = (p: Provider) => p !== 'anthropic';
+const DEFAULT_BASE: Record<Exclude<Provider, 'anthropic'>, string> = {
+  meta: META_BASE_URL,
+  kimi: KIMI_BASE_URL,
+};
+const WHO: Record<Provider, string> = {
+  anthropic: 'Claude API',
+  meta: 'Meta Model API',
+  kimi: 'Kimi API',
+};
 
 export class ModelCallError extends Error {
   constructor(
@@ -49,9 +67,13 @@ export interface StructuredResult {
 }
 
 export function createClient(cfg: ModelConfig): Anthropic {
-  return cfg.provider === 'meta'
+  return cfg.provider !== 'anthropic'
     ? // apiKey: null keeps an ANTHROPIC_API_KEY from the environment out of Meta requests.
-      new Anthropic({ baseURL: cfg.baseURL ?? META_BASE_URL, apiKey: null, authToken: cfg.apiKey })
+      new Anthropic({
+        baseURL: cfg.baseURL ?? DEFAULT_BASE[cfg.provider],
+        apiKey: null,
+        authToken: cfg.apiKey,
+      })
     : new Anthropic({ apiKey: cfg.apiKey });
 }
 
@@ -95,8 +117,9 @@ export class StructuredModel {
     maxTokens?: number;
   }): Promise<StructuredResult> {
     try {
-      const res =
-        this.config.provider === 'meta' ? await this.viaTool(req) : await this.native(req);
+      const res = isCompatible(this.config.provider)
+        ? await this.viaTool(req)
+        : await this.native(req);
       this.config.onUsage?.(res.model, res.usage);
       return res;
     } catch (err) {
@@ -209,7 +232,7 @@ function stopCheck(reason: string | null) {
 
 export function asModelError(err: unknown, provider: Provider): Error {
   if (err instanceof ModelCallError) return err;
-  const who = provider === 'meta' ? 'Meta Model API' : 'Claude API';
+  const who = WHO[provider];
   if (err instanceof Anthropic.RateLimitError || err instanceof Anthropic.InternalServerError) {
     return new ModelCallError(`${who} temporarily unavailable: ${err.message}`, true);
   }

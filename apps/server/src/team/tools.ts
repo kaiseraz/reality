@@ -26,6 +26,44 @@ const CHECK_SCHEMA = {
   required: ['type'],
 };
 
+const points = (description: string) => ({
+  type: 'array',
+  items: { type: 'string' },
+  maxItems: 8,
+  description,
+});
+
+/** How a senior professional in the specialist's field works: its expert profile. */
+export const EXPERTISE_SCHEMA = {
+  ...obj(
+    {
+      field: {
+        type: 'string',
+        description:
+          'The field, as specific as a job title: "power electronics engineer (motor drives)", not "engineer"',
+      },
+      methods: points(
+        'Methods, standards and rules of thumb this field uses, by name (e.g. "IPC-2221 trace widths", "Kaplan-Meier with log-rank test", "Eurocode 3")',
+      ),
+      qualityBar: points(
+        'What good work in this field must show; a senior reviewer checks each point (e.g. "every load case has a safety factor ≥ 1.5")',
+      ),
+      pitfalls: points(
+        'Mistakes people in this field typically make, concrete (e.g. "forgetting thermal relief on ground pads")',
+      ),
+      sanityChecks: points(
+        'Plausibility checks with numbers before a result is trusted (e.g. "a 10 cm steel beam deflects millimetres, not metres")',
+      ),
+      tools: points(
+        'Programs, libraries and data sources professionals use (e.g. "KiCad", "lifelines", "PDB")',
+      ),
+    },
+    ['field', 'methods', 'qualityBar', 'pitfalls', 'sanityChecks', 'tools'],
+  ),
+  description:
+    "The specialist's expert profile: how a senior professional in exactly this field works. Concrete and named, never generic adjectives; it is the specialist's quality bar for its own work. A rehired bot keeps the profile it has.",
+};
+
 /** Tools only the lead has. */
 export const LEAD_TOOLS: ToolSpec[] = [
   {
@@ -62,8 +100,14 @@ export const LEAD_TOOLS: ToolSpec[] = [
                 type: 'string',
                 description: 'Shell command preparing its computer, e.g. pip install cadquery',
               },
+              expertise: EXPERTISE_SCHEMA,
+              personality: {
+                type: 'string',
+                description:
+                  'Its character in one or two sentences: how it talks and works with others (dry and exact, warm and curious, blunt and fast). Every teammate a different one.',
+              },
             },
-            ['name', 'role', 'mission', 'deliverable', 'check', 'budgetMinutes'],
+            ['name', 'role', 'mission', 'deliverable', 'check', 'budgetMinutes', 'expertise'],
           ),
         },
       },
@@ -88,10 +132,17 @@ export const LEAD_TOOLS: ToolSpec[] = [
 export const SUBMIT_TOOL: ToolSpec = {
   name: 'submit_work',
   description:
-    "Hands in your deliverable. Code runs your contract's check; only that decides whether you are done. Submit when you believe the check passes.",
+    "Hands in your deliverable. Code runs your contract's check; only that decides whether you are done. Submit when you believe the check passes and you reviewed your work against your quality bar.",
   input_schema: obj(
-    { summary: { type: 'string', description: 'What you did and where the result is' } },
-    ['summary'],
+    {
+      summary: { type: 'string', description: 'What you did and where the result is' },
+      selfReview: {
+        type: 'string',
+        description:
+          'Your review as a senior in your field: each point of your quality bar, what you checked and how (with the numbers a tool gave), your plausibility checks, and what is still weak. The lead and the person read it.',
+      },
+    },
+    ['summary', 'selfReview'],
   ),
 };
 
@@ -198,11 +249,11 @@ export async function teamTool(
                     `- ${name(c.botId)}: ${c.deliverable} — ${c.status}${c.evidence ? ` (${c.evidence})` : ''}; check: ${describeCheck(c.check)}; deadline ${c.deadline}`,
                 )
               : ['- none']),
-            'People you could hire (id, role, record met/failed, state):',
+            'People you could hire (id, role and field, record met/failed, state). Rehire the expert whose field fits: it brings its lessons from earlier jobs.',
             ...(roster.length
               ? roster.map(
                   (b) =>
-                    `- ${b.name} (${b.id}, ${b.role}, ${b.record.met}/${b.record.failed}, ${b.resting ? 'resting' : 'on a job'})`,
+                    `- ${b.name} (${b.id}, ${b.role}${b.expertise ? `: ${b.expertise.field}` : ''}, ${b.record.met}/${b.record.failed}, ${b.resting ? 'resting' : 'on a job'})`,
                 )
               : ['- nobody yet']),
             'Team skills:',
@@ -225,7 +276,21 @@ export async function teamTool(
       }
 
       case 'submit_work':
-        return { text: await deps.team.submit(chat, bot, str(input.summary, 2000)) };
+        // A specialist hands in work done with the equipment of its field, not before it has any.
+        if (bot.onboarded === false) {
+          return {
+            text: 'Equip yourself first: get what your field needs, then finish_onboarding, then do the job and submit it.',
+            isError: true,
+          };
+        }
+        return {
+          text: await deps.team.submit(
+            chat,
+            bot,
+            str(input.summary, 2000),
+            str(input.selfReview, 4000),
+          ),
+        };
 
       case 'save_skill': {
         if (!deps.computers) return { text: 'No computer here.', isError: true };

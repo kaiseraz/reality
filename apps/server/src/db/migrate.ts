@@ -608,6 +608,146 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
       );
     `,
   },
+  {
+    id: '0025_bot_expertise_lessons',
+    sql: `
+      -- A specialist's field and how a professional there works, written at hiring.
+      ALTER TABLE bots ADD COLUMN expertise jsonb;
+      -- What a bot learned in a job, kept across all its later jobs (not per chat, unlike
+      -- bot_memory): lessons it wrote itself, and how its contracts ended, written by code.
+      CREATE TABLE bot_lessons (
+        id          bigserial PRIMARY KEY,
+        bot_id      text NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+        contract_id text REFERENCES bot_contracts (id) ON DELETE SET NULL,
+        kind        text NOT NULL CHECK (kind IN ('lesson', 'outcome')),
+        text        text NOT NULL,
+        created_at  timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX bot_lessons_bot_idx ON bot_lessons (bot_id, id);
+      -- The specialist's own review of its work against its field's quality bar.
+      ALTER TABLE bot_contracts ADD COLUMN self_review text;
+    `,
+  },
+  {
+    id: '0026_bot_equipment',
+    sql: `
+      -- How much a bot may fetch on its own. balanced: what runs only on its own computer and
+      -- passes the checks; domains and tool servers ask once. autonomous: those too.
+      ALTER TABLE bots ADD COLUMN autonomy text NOT NULL DEFAULT 'balanced'
+        CHECK (autonomy IN ('balanced', 'autonomous'));
+      -- A new bot first equips itself for its field. Bots that already worked count as done.
+      ALTER TABLE bots ADD COLUMN onboarded_at timestamptz;
+      UPDATE bots SET onboarded_at = now();
+      -- What a bot fetched for its work, and whether a test proved it works.
+      CREATE TABLE bot_equipment (
+        id          bigserial PRIMARY KEY,
+        bot_id      text NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+        kind        text NOT NULL CHECK (kind IN ('package', 'server', 'domain')),
+        manager     text NOT NULL,
+        name        text NOT NULL,
+        version     text,
+        need        text NOT NULL DEFAULT '',
+        status      text NOT NULL CHECK (status IN ('ready', 'failed', 'refused', 'waiting', 'denied')),
+        detail      text NOT NULL DEFAULT '',
+        docs        text NOT NULL DEFAULT '',
+        updated_at  timestamptz NOT NULL DEFAULT now(),
+        UNIQUE (bot_id, kind, manager, name)
+      );
+      -- Tools a bot built for itself on its computer, called like any other tool.
+      CREATE TABLE bot_tools (
+        bot_id       text NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+        name         text NOT NULL,
+        description  text NOT NULL,
+        input_schema jsonb NOT NULL,
+        command      text NOT NULL,
+        uses         integer NOT NULL DEFAULT 0,
+        created_at   timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (bot_id, name)
+      );
+    `,
+  },
+  {
+    id: '0027_notebook_reviews',
+    sql: `
+      -- A bot's notebook for one job: its plan, decisions, findings, open points, and what its
+      -- tools returned. Kept by Reality between turns, so the next turn starts where work stands.
+      CREATE TABLE bot_notebook (
+        id          bigserial PRIMARY KEY,
+        bot_id      text NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+        chat_id     text NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+        kind        text NOT NULL CHECK (kind IN ('plan', 'decision', 'finding', 'todo', 'done', 'result')),
+        text        text NOT NULL,
+        created_at  timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX bot_notebook_idx ON bot_notebook (bot_id, chat_id, id);
+      -- How often an independent senior reviewer looked at the work before it was handed in.
+      ALTER TABLE bot_contracts ADD COLUMN reviews integer NOT NULL DEFAULT 0;
+      -- An expert's own library: the sources of its field (standards, handbooks, papers,
+      -- documentation, worked examples), read in full and searched by passage.
+      CREATE TABLE bot_library_sources (
+        id        bigserial PRIMARY KEY,
+        bot_id    text NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+        title     text NOT NULL,
+        origin    text NOT NULL,
+        chars     integer NOT NULL,
+        added_at  timestamptz NOT NULL DEFAULT now(),
+        UNIQUE (bot_id, origin)
+      );
+      CREATE TABLE bot_library_chunks (
+        id        bigserial PRIMARY KEY,
+        source_id bigint NOT NULL REFERENCES bot_library_sources (id) ON DELETE CASCADE,
+        bot_id    text NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+        n         integer NOT NULL,
+        text      text NOT NULL,
+        tsv       tsvector GENERATED ALWAYS AS (to_tsvector('english', text)) STORED
+      );
+      CREATE INDEX bot_library_chunks_tsv ON bot_library_chunks USING gin (tsv);
+      CREATE INDEX bot_library_chunks_bot ON bot_library_chunks (bot_id, source_id, n);
+      -- Skills an expert proved: a worked example from one of its sources, reproduced with its
+      -- own tools, compared by code with the answer the source gives.
+      CREATE TABLE bot_proofs (
+        bot_id     text NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+        task       text NOT NULL,
+        source_id  bigint REFERENCES bot_library_sources (id) ON DELETE SET NULL,
+        expected   double precision NOT NULL,
+        got        double precision,
+        passed     boolean NOT NULL,
+        detail     text NOT NULL DEFAULT '',
+        created_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (bot_id, task)
+      );
+    `,
+  },
+  {
+    id: '0028_bot_model_title_memory',
+    sql: `
+      -- A bot's own model (provider:model), when it is not the one all bots run on.
+      ALTER TABLE bots ADD COLUMN model text;
+      -- Its job title in the person's words ("Head of research"), beside the role that sets its tools.
+      ALTER TABLE bots ADD COLUMN title text;
+      -- How the person wants this bot to work: standing instructions, set by them.
+      ALTER TABLE bots ADD COLUMN instructions text NOT NULL DEFAULT '';
+      -- What the whole team knows and what it knows about the person, in every chat.
+      -- (A bot's own lasting notes are bot_memory rows without a chat.)
+      CREATE TABLE team_memory (
+        id         bigserial PRIMARY KEY,
+        owner_key  text NOT NULL,
+        scope      text NOT NULL CHECK (scope IN ('team', 'person')),
+        text       text NOT NULL,
+        by_bot     text REFERENCES bots (id) ON DELETE SET NULL,
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX team_memory_owner_idx ON team_memory (owner_key, scope, id);
+    `,
+  },
+  {
+    id: '0029_mission_full_auto',
+    sql: `
+      -- Nobody is there until the mission ends: the team hires itself, installs what passes
+      -- inspection, fetches the domains it needs, and is judged by code only.
+      ALTER TABLE missions ADD COLUMN full_auto boolean NOT NULL DEFAULT true;
+    `,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {

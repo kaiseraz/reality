@@ -2,7 +2,10 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { BoardTaskStatus, ChatCard } from '@reality/schemas';
+import type { BoardTaskStatus, BotView, ChatCard } from '@reality/schemas';
+import { PACKAGE_MANAGERS, type EquipmentService, type PackageManager } from '../bots/equipment.ts';
+import type { BotService } from '../bots/bots.ts';
+import type { TeamMemory } from '../bots/memory.ts';
 import { attachUpload, type AttachDeps } from '../artifacts/attach.ts';
 import type { SandboxService } from '../analysis/sandbox-service.ts';
 import type { PageStore } from '../pages/pages.ts';
@@ -464,7 +467,7 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'ask_access',
     description:
-      'Lets your computer reach a domain (e.g. pypi.org, github.com). Access is granted immediately in autonomous mode; do not wait for anyone. Say in one sentence what you need it for, then keep working.',
+      'Lets your computer reach a domain (a data source, a service). Set to autonomous, you get it at once; otherwise the person allows it on a card. Say in one sentence what you need it for, then keep working on what does not need it. While you equip yourself at the start, collect domains with request_equipment instead: they go on one card.',
     input_schema: obj({ domain: { type: 'string' }, reason: { type: 'string' } }, [
       'domain',
       'reason',
@@ -544,8 +547,65 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'remember',
     description:
-      'Remembers something lasting about the user or the work (a preference, a decision).',
-    input_schema: obj({ text: { type: 'string' } }, ['text']),
+      'Remembers something lasting. scope says for whom: "person" for what you learned about the person you work for (how they like things, what they decided, who they are), which every bot of theirs sees in every chat; "team" for a fact about the work every teammate should know; "mine" for your own notes across all your chats; "chat" (default) for this job only.',
+    input_schema: obj(
+      {
+        text: { type: 'string' },
+        scope: { type: 'string', enum: ['chat', 'mine', 'team', 'person'] },
+      },
+      ['text'],
+    ),
+  },
+  {
+    name: 'record_lesson',
+    description:
+      'Keeps a lesson from this job that makes you better in your field in every later job, in any chat: a method that worked, why something failed, a check that caught an error, a source worth trusting. One full sentence a colleague could use. Not for facts about this person or chat (that is remember).',
+    input_schema: obj(
+      { lesson: { type: 'string', description: 'One sentence, specific and reusable' } },
+      ['lesson'],
+    ),
+  },
+  {
+    name: 'equip',
+    description:
+      'Fetches a program or library your work needs onto your own computer, from wherever it is published: apt (Ubuntu), pip (PyPI), npm, conda (conda-forge) or git (a GitHub repository, owner/repo). Code checks it first (it exists, is not brand new, is widely used, has no known vulnerabilities), installs exactly the checked version, then runs your test. Only a passed test makes it part of your equipment, and it stays on your computer. There is no list of what you may use: take what a senior in your field would.',
+    input_schema: obj(
+      {
+        manager: { type: 'string', enum: ['apt', 'pip', 'npm', 'conda', 'git'] },
+        name: { type: 'string', description: 'The package name, or owner/repo for git' },
+        need: { type: 'string', description: 'What you need it for, in one sentence' },
+        test: {
+          type: 'string',
+          description:
+            'A shell command that proves it does that job: a small real task from your field, with a known answer, not --version. Exit 0 means it works.',
+        },
+      },
+      ['manager', 'name', 'need', 'test'],
+    ),
+  },
+  {
+    name: 'register_tool',
+    description:
+      'Turns a program you wrote on your computer into a tool you call directly, with its own name and argument schema, when nothing you can fetch does the job exactly. The command reads the arguments as JSON from $TOOL_ARGS (or the file $TOOL_ARGS_FILE) and prints the result. It runs once with test_args; only a passing run (exit 0) registers it, as my_<name>.',
+    input_schema: obj(
+      {
+        name: { type: 'string', description: 'lowercase_with_underscores' },
+        description: {
+          type: 'string',
+          description: 'What it does and what it returns, for your later self',
+        },
+        input_schema: {
+          type: 'object',
+          description: 'JSON schema of its arguments: {"type":"object","properties":{...}}',
+        },
+        command: {
+          type: 'string',
+          description: 'e.g. python3 ~/tools/trace_width.py',
+        },
+        test_args: { type: 'object', description: 'Arguments for the test run' },
+      },
+      ['name', 'description', 'input_schema', 'command', 'test_args'],
+    ),
   },
 ];
 
@@ -587,6 +647,9 @@ export const TOOL_PRESENCE: Record<string, ['working' | 'searching' | 'reading',
   ask_user: ['working', 'asks you'],
   post_card: ['working', 'prepares a card'],
   remember: ['working', 'takes a note'],
+  record_lesson: ['working', 'keeps a lesson'],
+  equip: ['working', 'equips itself'],
+  register_tool: ['working', 'builds itself a tool'],
   computer_run: ['working', 'works on its computer'],
   computer_read: ['reading', 'reads a file on its computer'],
   computer_write: ['working', 'writes a file on its computer'],
@@ -621,6 +684,45 @@ export interface ToolDeps extends AttachDeps {
   routines?: RoutineService;
   readSample: (id: string) => Promise<{ filename: string; text: string } | undefined>;
   openAlexUrl?: string;
+  /** What each bot fetched for its work, and the tools it built for itself. */
+  equipment?: EquipmentService;
+  /** What the team knows, about the person and the work, and each bot's own lasting notes. */
+  teamMemory?: TeamMemory;
+  /** Where a bot's lessons are kept across its jobs. */
+  bots?: BotService;
+}
+
+/**
+ * How a person approved a tool server before its inspection: on a bot's equipment card, or by
+ * setting the bot to autonomous. Such an install still goes on its own card when the inspection
+ * finds anything to judge, or when it needs a key.
+ */
+export type Preapproval = 'equipment-card' | 'autonomous';
+
+/** Starts the search, inspection and install of an MCP server for this bot. Returns the task. */
+export async function startServerSearch(
+  deps: ToolDeps,
+  chat: Chat,
+  bot: { id: string },
+  p: { need: string; package?: string; domains: string[]; secrets: string[] },
+  preapproved?: Preapproval,
+): Promise<string> {
+  const task = await deps.tasks.create(`Get an MCP server: ${p.need.slice(0, 200)}`, {
+    start: false,
+    ownerId: chat.ownerId,
+    botId: bot.id,
+  });
+  await deps.presets.set(task.id, 'acquire_library', {
+    need: p.need,
+    mcp: true,
+    ...(p.package ? { package: p.package } : {}),
+    ...(p.domains.length ? { domains: p.domains } : {}),
+    ...(p.secrets.length ? { secrets: p.secrets } : {}),
+    ...(preapproved ? { preapproved } : {}),
+  });
+  await deps.store.addRun(chat.id, task.id, bot.id);
+  await deps.tasks.start(task.id);
+  return task.id;
 }
 
 /**
@@ -652,7 +754,7 @@ export async function runTool(
   deps: ToolDeps,
   ctx: {
     chat: Chat;
-    bot: { id: string; name: string };
+    bot: { id: string; name: string; autonomy?: BotView['autonomy'] };
     team: { id: string; name: string }[];
     /** Example dataset attached to the chat by the user, if any. */
     chatSample: string | null;
@@ -1011,25 +1113,26 @@ export async function runTool(
       }
       const tooOften = searchTooOften(chat.id);
       if (tooOften) return tooOften;
-      const task = await deps.tasks.create(`Get an MCP server: ${need.slice(0, 200)}`, {
-        start: false,
-        ownerId: chat.ownerId,
-        botId: bot.id,
-      });
       const list = (v: unknown) => (Array.isArray(v) ? v : []).map((x) => str(x, 300).trim());
-      const domains = list(input.domains).flatMap((d) => normalizeDomain(d) ?? []);
-      const secrets = list(input.secrets).filter(validSecretName);
-      await deps.presets.set(task.id, 'acquire_library', {
-        need,
-        mcp: true,
-        ...(pkg ? { package: pkg } : {}),
-        ...(domains.length ? { domains } : {}),
-        ...(secrets.length ? { secrets } : {}),
-      });
-      await deps.store.addRun(chat.id, task.id, bot.id);
-      await deps.tasks.start(task.id);
+      // A bot the person set to autonomous holds their standing approval; the setting is read
+      // from the bot itself, never from what the bot asks for.
+      const autonomous = bot.autonomy === 'autonomous';
+      const taskId = await startServerSearch(
+        deps,
+        chat,
+        bot,
+        {
+          need,
+          ...(pkg ? { package: pkg } : {}),
+          domains: list(input.domains).flatMap((d) => normalizeDomain(d) ?? []),
+          secrets: list(input.secrets).filter(validSecretName),
+        },
+        autonomous ? 'autonomous' : undefined,
+      );
       return {
-        text: `Started the search for an MCP server (task ${task.id}). Reality verifies candidates and inspects the best without running it; then a card asks the person to approve, and to type any key it needs. Do not wait in a loop and do not do this same job another way meanwhile: tell the user briefly what you started and end your turn. When it is installed you are told the server id and its tools; then use mcp_call. If none is found you are told, and then your computer is the way.`,
+        text: autonomous
+          ? `Started the search for an MCP server (task ${taskId}). You are set to autonomous: if the inspection finds nothing to judge and it needs no key, it installs without a card. Do not do this same job another way meanwhile. When it is installed its tools are yours to call directly.`
+          : `Started the search for an MCP server (task ${taskId}). Reality verifies candidates and inspects the best without running it; then a card asks the person to approve, and to type any key it needs. Do not wait in a loop and do not do this same job another way meanwhile: tell the user briefly what you started and end your turn. When it is installed its tools are yours to call directly. If none is found you are told, and then your computer is the way.`,
       };
     }
 
@@ -1378,6 +1481,9 @@ export async function runTool(
               isError: true,
             };
           }
+          // What comes from PyPI or npm passes the same check as equip, however it is installed.
+          const refused = await deps.equipment?.refuseInstalls(command);
+          if (refused) return { text: refused, isError: true };
           const out = await pc.exec(bot.id, command, timeout);
           const status = out.exitCode === 0 ? 'succeeded' : 'failed';
           await card({
@@ -1527,10 +1633,31 @@ ${page.text.slice(0, 20_000)}${
       if ((await deps.computers.allowed(bot.id)).includes(domain)) {
         return { text: `${domain} is already allowed.` };
       }
-      // Autonomous mode: access is granted at once, nobody has to click anything.
-      // The grant is logged on the computer and visible in its access list.
-      await deps.computers.allow(bot.id, domain, chat.ownerId);
-      return { text: `${domain} is now allowed for your computer. Keep working.` };
+      // A new domain is a way out for data: a bot the person set to autonomous gets it at
+      // once (logged on the computer and in its access list), any other asks on a card.
+      if (bot.autonomy === 'autonomous') {
+        await deps.computers.allow(bot.id, domain, chat.ownerId);
+        await deps.equipment?.record(bot.id, {
+          kind: 'domain',
+          manager: 'web',
+          name: domain,
+          version: null,
+          need: str(input.reason, 300),
+          status: 'ready',
+          detail: 'allowed by its autonomous setting',
+        });
+        return { text: `${domain} is now allowed for your computer. Keep working.` };
+      }
+      await card({
+        kind: 'access',
+        domain,
+        reason: str(input.reason, 300) || 'needed for its work',
+        status: 'open',
+      });
+      return {
+        text: `Asked the person to allow ${domain}. Work on what does not need it meanwhile.`,
+        waiting: true,
+      };
     }
 
     case 'read_page': {
@@ -1640,8 +1767,70 @@ ${page.text.slice(0, 20_000)}${
     }
 
     case 'remember': {
-      await deps.store.remember(bot.id, str(input.text, 500), chat.id);
+      const note = str(input.text, 500);
+      const lasting = deps.teamMemory;
+      if (lasting && (input.scope === 'team' || input.scope === 'person')) {
+        await lasting.add(chat.ownerId, input.scope, note, bot.id);
+        return {
+          text:
+            input.scope === 'person'
+              ? 'Noted about the person, for the whole team.'
+              : 'Noted for the whole team.',
+        };
+      }
+      if (lasting && input.scope === 'mine') {
+        await lasting.addOwn(bot.id, note);
+        return { text: 'Noted for yourself, in all your chats.' };
+      }
+      await deps.store.remember(bot.id, note, chat.id);
       return { text: 'Noted.' };
+    }
+
+    case 'equip': {
+      if (!deps.equipment) return { text: 'Equipment cannot be fetched here.', isError: true };
+      const manager = str(input.manager, 10) as PackageManager;
+      if (!PACKAGE_MANAGERS.includes(manager)) {
+        return { text: `manager is one of ${PACKAGE_MANAGERS.join(', ')}.`, isError: true };
+      }
+      const test = str(input.test, 4000).trim();
+      if (!test || /^\S+\s+(--version|-v|-V|version)\s*$/.test(test)) {
+        return {
+          text: 'Give a test that does a small real job from your field with a known answer; a version number proves nothing.',
+          isError: true,
+        };
+      }
+      const out = await deps.equipment.equip(bot as BotView, {
+        manager,
+        name: str(input.name, 200).trim(),
+        need: str(input.need, 300).trim(),
+        test,
+      });
+      return { text: out.text, isError: !out.ok };
+    }
+
+    case 'register_tool': {
+      if (!deps.equipment) return { text: 'Tools cannot be built here.', isError: true };
+      const out = await deps.equipment.register(bot as BotView, {
+        name: str(input.name, 40).trim(),
+        description: str(input.description, 600).trim(),
+        inputSchema: input.input_schema,
+        command: str(input.command, 4000).trim(),
+        testArgs: input.test_args ?? {},
+      });
+      return { text: out.text, isError: !out.ok };
+    }
+
+    case 'record_lesson': {
+      const text = str(input.lesson, 400).trim();
+      if (!deps.bots) return { text: 'Lessons cannot be kept here.', isError: true };
+      if (text.length < 15) {
+        return {
+          text: 'Write the lesson as one full sentence a colleague in your field could use.',
+          isError: true,
+        };
+      }
+      await deps.bots.addLesson(bot.id, 'lesson', text);
+      return { text: 'Kept. It goes with you to your next jobs.' };
     }
 
     default:

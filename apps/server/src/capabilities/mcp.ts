@@ -35,6 +35,8 @@ export interface McpToolInfo {
   name: string;
   /** Untrusted text from the server: shown to users as data, never used as instructions. */
   description: string;
+  /** The JSON schema of its arguments, as the server declares it. */
+  inputSchema?: Record<string, unknown> | undefined;
 }
 
 export interface McpSession {
@@ -175,7 +177,11 @@ async function overTransport<T>(
         cause: err,
       });
     });
-    const tools = listed.tools.map((t) => ({ name: t.name, description: t.description ?? '' }));
+    const tools = listed.tools.map((t) => ({
+      name: t.name,
+      description: t.description ?? '',
+      inputSchema: t.inputSchema as Record<string, unknown> | undefined,
+    }));
     const session: McpSession = {
       tools,
       async call(name, args) {

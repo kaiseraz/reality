@@ -26,9 +26,9 @@ export function autoGrow(el: HTMLTextAreaElement | null) {
 }
 
 function plannerNote(health: Health): string | null {
-  if (health.planner === 'anthropic' || health.planner === 'meta') return null;
+  if (health.planner !== 'rules' && health.planner !== 'fake') return null;
   return health.planner === 'rules'
-    ? 'No AI model configured: using the built-in rule-based planner and analysis recipes (no LLM). Add META_MODEL_API_KEY (Muse Spark) or ANTHROPIC_API_KEY to .env for AI planning.'
+    ? 'No AI model configured: using the built-in rule-based planner and analysis recipes (no LLM). Add KIMI_API_KEY (Kimi K3) or ANTHROPIC_API_KEY to .env for AI planning.'
     : 'Offline fake planner active — plans are placeholders.';
 }
 
@@ -270,11 +270,13 @@ export function Home({
             )}
             {health && (
               <span className="hero-chip">
-                {health.planner === 'meta'
-                  ? 'Muse Spark'
-                  : health.planner === 'anthropic'
-                    ? 'Claude'
-                    : 'Built-in planner'}
+                {health.planner === 'kimi'
+                  ? 'Kimi K3'
+                  : health.planner === 'meta'
+                    ? 'Muse Spark'
+                    : health.planner === 'anthropic'
+                      ? 'Claude'
+                      : 'Built-in planner'}
               </span>
             )}
             <button

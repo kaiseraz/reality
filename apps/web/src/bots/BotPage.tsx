@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { BotView, TaskSummary } from '@reality/schemas';
-import { api } from '../api.ts';
+import { api, type BotDetail } from '../api.ts';
 import { ChatView } from '../chat/ChatView.tsx';
 import { Icon } from '../ui/Icon.tsx';
 import { relativeTime, statusOf } from '../ui/status.ts';
 import { ROLE } from './BotAvatar.tsx';
+import { BotNotes, BotSettings } from './BotSettings.tsx';
+import { EquipmentView, ExpertiseView, LessonsView, LibraryView } from './ExpertiseView.tsx';
 
 /** One bot: your direct chat with it, plus its profile and the Reality tasks it ran. */
 export function BotPage({
@@ -16,7 +17,7 @@ export function BotPage({
   openTask: (taskId: string) => void;
   onRemoved: () => void;
 }) {
-  const [bot, setBot] = useState<(BotView & { tasks: TaskSummary[] }) | null>(null);
+  const [bot, setBot] = useState<BotDetail | null>(null);
 
   const load = useCallback(() => {
     api
@@ -30,6 +31,14 @@ export function BotPage({
     return () => clearInterval(t);
   }, [load]);
 
+  const setAutonomy = async (on: boolean) => {
+    if (!bot) return;
+    await api
+      .updateBot(bot.id, { autonomy: on ? 'autonomous' : 'balanced' })
+      .catch(() => undefined);
+    load();
+  };
+
   const remove = async () => {
     if (!bot || !window.confirm(`Remove ${bot.name} from the team?`)) return;
     await api.deleteBot(bot.id).catch(() => undefined);
@@ -40,9 +49,36 @@ export function BotPage({
     <div className="bot-profile">
       <strong>{bot.name}</strong>
       <span className="muted">
+        {bot.title ? `${bot.title} · ` : ''}
         {ROLE[bot.role].label} · {ROLE[bot.role].about}
       </span>
+      {bot.expertise && <ExpertiseView expertise={bot.expertise} name={bot.name} />}
       {bot.persona && <p className="small">{bot.persona}</p>}
+      <LessonsView lessons={bot.lessons ?? []} />
+      <BotNotes bot={bot} onChange={load} />
+      <LibraryView library={bot.library ?? []} proofs={bot.proofs ?? []} />
+      <EquipmentView equipment={bot.equipment ?? []} tools={bot.tools ?? []} />
+      {!bot.isMain && bot.onboarded === false && (
+        <span className="muted small">Equips itself for its field before its first job.</span>
+      )}
+      <BotSettings
+        key={`${bot.id}:${bot.title ?? ''}:${bot.model ?? ''}`}
+        bot={bot}
+        onSaved={load}
+      />
+      {!bot.isMain && (
+        <label
+          className="small autonomy-toggle"
+          title="Balanced: what runs only on its own computer and passes the checks it fetches by itself; web access and tool servers ask you. Autonomous: those too. Keys, costs and anything that fails a check always ask."
+        >
+          <input
+            type="checkbox"
+            checked={bot.autonomy === 'autonomous'}
+            onChange={(e) => void setAutonomy(e.target.checked)}
+          />{' '}
+          Autonomous: fetch web access and tool servers without asking
+        </label>
+      )}
       {bot.tasks.length > 0 && (
         <details>
           <summary className="small">Reality tasks ({bot.tasks.length})</summary>

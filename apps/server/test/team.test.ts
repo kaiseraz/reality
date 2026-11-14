@@ -24,11 +24,31 @@ describe('file check', () => {
  * Scripted stand-in for the model: the lead puts a team together, one specialist hands in
  * work that its check refuses, the other hands in work for the person to review.
  */
+const KIM_EXPERTISE = {
+  field: 'aero-engine performance analyst',
+  methods: ['Compare by thrust class and bypass ratio, from type certificate data'],
+  qualityBar: ['Every reference engine is named with its source'],
+  pitfalls: ['Mixing take-off and cruise thrust'],
+  sanityChecks: ['Small turbofans give 5–40 kN of take-off thrust'],
+  tools: ['EASA type certificate data sheets'],
+};
+const KIM_REVIEW =
+  'Quality bar: every reference engine is named with its source (EASA TCDS for both). Sanity check: both are in the 5–40 kN class. Still weak: cruise figures are estimates.';
+const REVIEW_FAULT = 'The cruise thrust of the second engine has no source.';
+const KIM_LESSON =
+  'Take-off thrust from the type certificate is the only fair basis for comparison.';
+
 class TeamModel implements AgentModel {
   readonly name = 'team-script';
+  /** The newest instructions each bot got, by name. */
+  readonly systems: Record<string, string> = {};
+  kimStep = 0;
+  adaStep = 0;
+  reviews = 0;
   async turn(req: { system: string; messages: AgentMessage[] }): Promise<TurnResult> {
     const seen = JSON.stringify(req.messages);
     const who = /You are (\w+),/.exec(req.system)?.[1] ?? '';
+    this.systems[who] = req.system;
     const call = (name: string, input: Record<string, unknown>): Block[] => [
       { type: 'tool_use', id: `${who}-${name}`, name, input },
     ];
@@ -57,14 +77,43 @@ class TeamModel implements AgentModel {
                   deliverable: 'A short comparison',
                   check: { type: 'review' },
                   budgetMinutes: 30,
+                  expertise: KIM_EXPERTISE,
+                  personality: 'Dry, exact, and allergic to numbers without a source.',
                 },
               ],
             })
           : [{ type: 'text', text: '[PASS]' }];
-    } else if (who === 'Ada' || who === 'Kim') {
-      content = !seen.includes('submit_work')
-        ? call('submit_work', { summary: `${who} is done.` })
-        : [{ type: 'text', text: '[PASS]' }];
+    } else if (who === 'Kim') {
+      // Step by step: building before a plan is refused; then the plan; a hand-in without its
+      // own review is refused; with it, an independent reviewer finds a fault; after the fix
+      // the reviewer passes it and it goes to the person; then the lesson.
+      const submit = (extra: Record<string, unknown>) =>
+        call('submit_work', { summary: 'Kim is done.', ...extra });
+      const steps: Block[][] = [
+        submit({}),
+        call('note', {
+          kind: 'plan',
+          text: '1. Pick reference engines (check: TCDS). 2. Compare.',
+        }),
+        submit({}),
+        submit({ selfReview: KIM_REVIEW }),
+        submit({ selfReview: KIM_REVIEW }),
+        call('record_lesson', { lesson: KIM_LESSON }),
+      ];
+      content = steps[this.kimStep++] ?? [{ type: 'text', text: '[PASS]' }];
+    } else if (who === 'Ada') {
+      const steps: Block[][] = [
+        call('note', { kind: 'plan', text: '1. Model the engine (check: STEP file opens).' }),
+        call('submit_work', { summary: 'Ada is done.' }),
+      ];
+      content = steps[this.adaStep++] ?? [{ type: 'text', text: '[PASS]' }];
+    } else if (req.system.includes("review a colleague's work")) {
+      // The independent senior: a fault the first time it looks.
+      this.reviews++;
+      content = call('verdict', {
+        faults: this.reviews === 1 ? [REVIEW_FAULT] : [],
+        checked: ['opened the comparison'],
+      });
     } else {
       content = [{ type: 'text', text: '[PASS]' }];
     }
@@ -79,6 +128,7 @@ class TeamModel implements AgentModel {
 
 describe('the lead hires a team under contracts judged by code (database)', () => {
   let rt: Runtime;
+  const model = new TeamModel();
   let app: FastifyInstance;
 
   beforeAll(async () => {
@@ -88,7 +138,7 @@ describe('the lead hires a team under contracts judged by code (database)', () =
     rt = await createRuntime(config, {
       planner: new RuleBasedPlanner(),
       analyst: null,
-      chatModel: new TeamModel(),
+      chatModel: model,
       log: { error: () => {} },
     });
     app = buildApp(config, rt);
@@ -180,6 +230,50 @@ describe('the lead hires a team under contracts judged by code (database)', () =
     ]);
   });
 
+  it('an expert keeps its profile, reviews its own work before handing it in, and is briefed as one', async () => {
+    const [ada, kim] = await rt.team.forChat(chatId);
+    const kimBot = await rt.bots.get(kim?.botId ?? '');
+    const adaBot = await rt.bots.get(ada?.botId ?? '');
+    expect(kimBot?.expertise).toMatchObject({ field: 'aero-engine performance analyst' });
+    expect(adaBot?.expertise ?? null).toBeNull();
+    // Its first hand-in without a self-review was refused; the second carries it to the card.
+    const state = (await app.inject({ url: `/api/chats/${chatId}` })).json<ChatState>();
+    const kimCard = cards(state, 'contract').find(
+      (c) => (c.card as { botName: string }).botName === 'Kim',
+    );
+    expect((kimCard?.card as { selfReview?: string }).selfReview).toBe(KIM_REVIEW);
+    // An independent senior looked once (a review costs model calls: one round unless more are
+    // configured). What it caught is on the card, in the specialist's notebook as open work,
+    // and stays with it as a lesson; the next hand-in goes on to the person.
+    expect((kimCard?.card as { review?: unknown }).review).toEqual({
+      round: 1,
+      faults: [REVIEW_FAULT],
+      passed: false,
+    });
+    expect(model.reviews).toBe(1);
+    const notes = await rt.chats.engine['deps'].notebook?.notes(kim?.botId ?? '', chatId);
+    expect(notes?.filter((n) => n.kind === 'plan')).toHaveLength(1);
+    expect(notes?.map((n) => n.text)).toContain(`Reviewer: ${REVIEW_FAULT}`);
+    // What its tools returned is kept for its next turn, which starts from a fresh conversation.
+    expect(notes?.some((n) => n.kind === 'result' && n.text.startsWith('submit_work('))).toBe(true);
+    expect((await rt.bots.lessons(kim?.botId ?? '')).map((l) => l.text)).toContain(
+      `A reviewer caught this in my work: ${REVIEW_FAULT}`,
+    );
+    // Briefed as a senior of its field, with its quality bar; the PCB and CAD rules are
+    // for engineers, who build.
+    const kimSystem = model.systems['Kim'] ?? '';
+    expect(kimSystem).toMatch(/^You are Kim, a senior aero-engine performance analyst/);
+    expect(kimSystem).toContain('# Your expertise');
+    // Its character is its own, beside its expertise; what it is to do stays in its contract.
+    expect(kimBot?.persona).toBe('Dry, exact, and allergic to numbers without a source.');
+    expect(kimSystem).toMatch(
+      /# Personality\s+Dry, exact, and allergic to numbers without a source\./,
+    );
+    expect(kimSystem).toContain('Every reference engine is named with its source');
+    expect(kimSystem).not.toContain('PCB: use run_simulation');
+    expect(model.systems['Ada'] ?? '').toContain('PCB: use run_simulation');
+  });
+
   it('the person accepts reviewed work; deadlines fail; released bots rest with their record', async () => {
     const state = (await app.inject({ url: `/api/chats/${chatId}` })).json<ChatState>();
     const review = cards(state, 'contract').find(
@@ -214,5 +308,41 @@ describe('the lead hires a team under contracts judged by code (database)', () =
     expect(a).toMatchObject({ resting: false, record: { met: 0, failed: 1 } });
     // Hired specialists get a look that fits their role.
     expect(a).toMatchObject({ figure: 'cube', role: 'engineer' });
+  });
+
+  it('what a bot learned goes with it into its next job, in another chat', async () => {
+    const [ada, kim] = await rt.team.forChat(chatId);
+    if (!ada || !kim) throw new Error('missing');
+    // How each job ended is written by code; the lesson by the bot itself.
+    const kimDetail = (await app.inject({ url: `/api/bots/${kim.botId}` })).json<{
+      lessons: { kind: string; text: string }[];
+    }>();
+    expect(kimDetail.lessons.map((l) => [l.kind, l.text])).toEqual(
+      expect.arrayContaining([
+        ['lesson', KIM_LESSON],
+        ['outcome', 'Met: A short comparison (accepted by you)'],
+      ]),
+    );
+    expect((await rt.bots.lessons(ada.botId)).map((l) => l.text)).toEqual([
+      'Failed: engine.step on your computer (out of time)',
+    ]);
+    // A new chat with Kim: its turn starts from its record, outcomes and lessons.
+    const dm = (await app.inject({ url: `/api/bots/${kim.botId}/chat` })).json<ChatState>();
+    expect(dm.id).not.toBe(chatId);
+    await app.inject({
+      method: 'POST',
+      url: `/api/chats/${dm.id}/messages`,
+      payload: { text: 'How did the comparison go?' },
+    });
+    await settle(dm.id);
+    const system = model.systems['Kim'] ?? '';
+    expect(system).toContain('# What you learned in earlier jobs');
+    expect(system).toContain('1 contracts met, 0 failed');
+    expect(system).toContain(KIM_LESSON);
+    expect(system).toContain('Met: A short comparison (accepted by you)');
+    // The same lesson twice teaches nothing.
+    await rt.bots.addLesson(kim.botId, 'lesson', `  ${KIM_LESSON.toUpperCase()} `);
+    // Two lessons: its own, and what the reviewer had to catch.
+    expect((await rt.bots.lessons(kim.botId)).filter((l) => l.kind === 'lesson')).toHaveLength(2);
   });
 });

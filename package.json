@@ -38,7 +38,8 @@
     "eval:desktop-drive": "npm run eval:desktop-drive --workspace @reality/server --",
     "eval:adapt": "npm run eval:adapt --workspace @reality/server --",
     "eval:servers": "npm run eval:servers --workspace @reality/server --",
-    "eval:skills": "npm run eval:skills --workspace @reality/server --"
+    "eval:skills": "npm run eval:skills --workspace @reality/server --",
+    "eval:experts": "npm run eval:experts --workspace @reality/server --"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

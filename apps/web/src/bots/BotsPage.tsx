@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { TeamMemoryPanel } from './TeamMemoryPanel.tsx';
 import type { BotRole, BotView, ChatSummary, Presence } from '@reality/schemas';
 import { api } from '../api.ts';
 import { Icon } from '../ui/Icon.tsx';
@@ -45,6 +46,7 @@ export function BotsPage({
   const [name, setName] = useState('');
   const [role, setRole] = useState<BotRole>('analyst');
   const [persona, setPersona] = useState('');
+  const [title, setTitle] = useState('');
   const [preview, setPreview] = useState<Presence>('idle');
   const [groupTitle, setGroupTitle] = useState('');
   const [members, setMembers] = useState<string[]>([]);
@@ -89,10 +91,12 @@ export function BotsPage({
         name: name.trim() || suggestion,
         role,
         persona: persona.trim() || PERSONA[role],
+        ...(title.trim() ? { title: title.trim() } : {}),
         figure: 'orb',
         color: COLORS[0] ?? '#7a1f35',
       });
       setName('');
+      setTitle('');
       setPersona('');
       load();
     } catch (err) {
@@ -137,7 +141,7 @@ export function BotsPage({
             <BotAvatar bot={b} size={56} />
             <span className="bot-text">
               <strong>{b.name}</strong>
-              <span className="muted">{ROLE[b.role].label}</span>
+              <span className="muted">{b.expertise?.field ?? b.title ?? ROLE[b.role].label}</span>
               <span className={`bot-status ${b.status}`}>{statusText(b)}</span>
             </span>
             <Icon name="arrow" size={16} />
@@ -185,6 +189,15 @@ export function BotsPage({
                   </option>
                 ))}
               </select>
+            </div>
+            <div className="row">
+              <input
+                aria-label="Job title"
+                placeholder="Job title in your words, e.g. Head of research (optional)"
+                value={title}
+                maxLength={60}
+                onChange={(e) => setTitle(e.target.value)}
+              />
             </div>
             <textarea
               aria-label="Personality"
@@ -308,6 +321,8 @@ export function BotsPage({
           </div>
         </form>
       </div>
+
+      <TeamMemoryPanel />
 
       {error && (
         <p className="callout tone-bad" role="alert" style={{ marginTop: 12 }}>

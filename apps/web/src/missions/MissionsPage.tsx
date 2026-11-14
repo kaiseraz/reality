@@ -115,6 +115,7 @@ export function MissionsPage({ openChat }: { openChat: (id: string) => void }) {
   const [hours, setHours] = useState(8);
   const [maxTasks, setMaxTasks] = useState(10);
   const [autoApprove, setAutoApprove] = useState(true);
+  const [fullAuto, setFullAuto] = useState(true);
   const [costBudget, setCostBudget] = useState('');
   const [installs, setInstalls] = useState('');
   const [domains, setDomains] = useState('');
@@ -163,6 +164,7 @@ export function MissionsPage({ openChat }: { openChat: (id: string) => void }) {
         hours,
         maxTasks,
         autoApprove,
+        fullAuto,
         ...(Number(costBudget) > 0 ? { costBudget: Number(costBudget) } : {}),
         allowInstalls: listOf(installs),
         allowDomains: listOf(domains),
@@ -370,6 +372,22 @@ export function MissionsPage({ openChat }: { openChat: (id: string) => void }) {
           Everything else waits for the morning without stopping the rest. At 80 % of the model
           budget the team wraps up; at 100 % the mission closes with a report.
         </small>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={fullAuto}
+            onChange={(e) => setFullAuto(e.target.checked)}
+          />
+          <span>
+            <strong>Fully automatic: run without me</strong>
+            <small className="muted">
+              The lead hires its team itself, what passes inspection installs by itself, the bots
+              fetch the web access they need, and every job is judged by code. Keys, paid services
+              and anything an inspection flags wait on a list for the morning, without stopping the
+              rest. This computer stays awake until the mission ends.
+            </small>
+          </span>
+        </label>
         <label className="check">
           <input
             type="checkbox"

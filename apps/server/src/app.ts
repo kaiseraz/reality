@@ -65,7 +65,14 @@ export function buildApp(
     registerWorkspaceRoutes(app, runtime, config);
     registerProjectRoutes(app, runtime);
     registerCriteriaRoutes(app, { tasks: runtime.tasks, criteria: runtime.criteria });
-    registerBotRoutes(app, runtime.bots);
+    registerBotRoutes(
+      app,
+      runtime.bots,
+      runtime.equipment,
+      runtime.library,
+      runtime.models,
+      runtime.teamMemory,
+    );
     registerPageRoutes(app, {
       pages: runtime.pages,
       tasks: runtime.tasks,

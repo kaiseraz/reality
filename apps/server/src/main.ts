@@ -16,7 +16,7 @@ for (const dir of [config.ARTIFACT_DIR, config.CAPABILITY_DIR, config.RUN_DIR]) 
     process.exit(1);
   }
 }
-const runtime = await createRuntime(config);
+const runtime = await createRuntime(config, { keepAwake: true });
 const app = buildApp(config, runtime, { logger: true });
 
 app.log.info({ planner: runtime.planner.name }, 'planner configured');

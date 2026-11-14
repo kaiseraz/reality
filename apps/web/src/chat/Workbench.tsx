@@ -87,7 +87,13 @@ export function Workbench({
   // Newest first; the computers stay in front, a new result does not pull the view away.
   const results = state.messages
     .flatMap((m) => (m.role === 'card' && m.card ? [{ id: m.id, card: m.card }] : []))
-    .filter((r) => r.card.kind === 'lab' || r.card.kind === 'result')
+    .filter(
+      (r) =>
+        r.card.kind === 'lab' ||
+        r.card.kind === 'result' ||
+        // A contract someone looked at: the specialist itself, or an independent senior.
+        (r.card.kind === 'contract' && Boolean(r.card.review ?? r.card.selfReview)),
+    )
     .reverse();
   const visuals: Visual[] = state.messages.flatMap((m) =>
     m.role === 'card' && m.card?.kind === 'visual'

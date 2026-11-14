@@ -18,7 +18,8 @@
     "eval:desktop-drive": "tsx --env-file-if-exists=../../.env eval/desktop-drive-live.ts",
     "eval:adapt": "tsx --env-file-if-exists=../../.env eval/adapt-live.ts",
     "eval:servers": "tsx --env-file-if-exists=../../.env eval/servers-live.ts",
-    "eval:skills": "tsx --env-file-if-exists=../../.env eval/skills-compare.ts"
+    "eval:skills": "tsx --env-file-if-exists=../../.env eval/skills-compare.ts",
+    "eval:experts": "tsx --env-file-if-exists=../../.env eval/experts-compare.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "0.135.0",

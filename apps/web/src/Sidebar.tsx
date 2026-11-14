@@ -121,13 +121,15 @@ export function Sidebar({
 
   const who =
     user?.email ??
-    (health?.planner === 'meta'
-      ? 'Meta Muse Spark'
-      : health?.planner === 'anthropic'
-        ? 'Claude'
-        : health
-          ? 'Built-in planner'
-          : 'Connecting…');
+    (health?.planner === 'kimi'
+      ? 'Kimi K3'
+      : health?.planner === 'meta'
+        ? 'Meta Muse Spark'
+        : health?.planner === 'anthropic'
+          ? 'Claude'
+          : health
+            ? 'Built-in planner'
+            : 'Connecting…');
 
   // Collapsed: a narrow rail with the essentials; the drawer on phones is always full.
   if (collapsed && !open) {

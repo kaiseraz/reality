@@ -1,7 +1,10 @@
 import type {
   BoardTask,
   BoardTaskStatus,
+  BotLesson,
   BotView,
+  EquipmentItem,
+  OwnTool,
   ChatCard,
   ChatState,
   ChatSummary,
@@ -18,10 +21,33 @@ import type {
 } from '@reality/schemas';
 import type { Column } from '@reality/workspace';
 
+/** One bot with the Reality tasks it ran and what it learned in earlier jobs. */
+export type BotDetail = BotView & {
+  tasks: TaskSummary[];
+  lessons?: BotLesson[];
+  /** What it fetched for its work, and what a test showed. */
+  equipment?: EquipmentItem[];
+  /** Tools it built for itself. */
+  tools?: Omit<OwnTool, 'command'>[];
+  /** Its own lasting notes, from all its chats. */
+  notes?: { id: number; text: string }[];
+  /** The sources in its own library. */
+  library?: { id: number; title: string; origin: string; chars: number }[];
+  /** Worked examples from its sources that it reproduced, as compared by code. */
+  proofs?: { task: string; expected: number; got: number | null; passed: boolean }[];
+};
+
+/** Something the team keeps across chats: about the person, or about the work. */
+export interface TeamNote {
+  id: number;
+  scope: 'team' | 'person';
+  text: string;
+}
+
 export interface Health {
   status: 'ok';
   configured: { database: boolean; llm: boolean };
-  planner: 'anthropic' | 'meta' | 'rules' | 'fake';
+  planner: 'kimi' | 'anthropic' | 'meta' | 'rules' | 'fake';
   sandboxProblem: string | null;
 }
 
@@ -76,6 +102,8 @@ export interface Mission {
   hours: number;
   maxTasks: number;
   autoApprove: boolean;
+  /** Runs without the person: hires, installs and fetches by itself, judged by code only. */
+  fullAuto?: boolean;
   startedAt: string;
   endsAt: string;
   finishedAt: string | null;
@@ -398,8 +426,16 @@ export const api = {
   resumeProject: (id: string) => post(`/api/projects/${id}/resume`).then((r) => json<unknown>(r)),
   inbox: () => fetch('/api/inbox').then((r) => json<InboxItem[]>(r)),
   bots: () => fetch('/api/bots').then((r) => json<BotView[]>(r)),
-  bot: (id: string) =>
-    fetch(`/api/bots/${id}`).then((r) => json<BotView & { tasks: TaskSummary[] }>(r)),
+  /** The models a bot can be put on, from the keys the server has. */
+  models: () =>
+    fetch('/api/models').then((r) => json<{ models: { id: string; label: string }[] }>(r)),
+  /** What the team remembers about you and the work, across all chats. */
+  memory: () => fetch('/api/memory').then((r) => json<{ notes: TeamNote[] }>(r)),
+  deleteMemory: (id: number) =>
+    fetch(`/api/memory/${id}`, { method: 'DELETE' }).then((r) => json<unknown>(r)),
+  deleteBotNote: (botId: string, id: number) =>
+    fetch(`/api/bots/${botId}/notes/${id}`, { method: 'DELETE' }).then((r) => json<unknown>(r)),
+  bot: (id: string) => fetch(`/api/bots/${id}`).then((r) => json<BotDetail>(r)),
   createBot: (body: CreateBotRequest) => post('/api/bots', body).then((r) => json<BotView>(r)),
   deleteBot: (id: string) =>
     fetch(`/api/bots/${id}`, { method: 'DELETE' }).then((r) => json<unknown>(r)),
@@ -416,6 +452,7 @@ export const api = {
     hours: number;
     maxTasks: number;
     autoApprove: boolean;
+    fullAuto?: boolean;
     costBudget?: number;
     allowInstalls: string[];
     allowDomains: string[];
@@ -510,7 +547,18 @@ export const api = {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ title }),
     }).then((r) => json<ChatState>(r)),
-  updateBot: (id: string, body: { figure?: string; color?: string }) =>
+  updateBot: (
+    id: string,
+    body: {
+      figure?: string;
+      color?: string;
+      autonomy?: 'balanced' | 'autonomous';
+      model?: string | null;
+      title?: string | null;
+      persona?: string;
+      instructions?: string;
+    },
+  ) =>
     fetch(`/api/bots/${id}`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },

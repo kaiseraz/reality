@@ -15,6 +15,7 @@ if (!model) {
       '  No model configured. Reality runs on its built-in rules.',
       '  Put your key into .env, for example:',
       '',
+      '    KIMI_API_KEY=...              (Moonshot Kimi K3)',
       '    META_MODEL_API_KEY=...        (Meta Muse Spark)',
       '    META_MODEL=muse-spark-1.3     (optional, the model name)',
       '',

@@ -4,7 +4,7 @@ import { Icon } from '../ui/Icon.tsx';
 import { Markdown } from '../pages/markdown.tsx';
 import { LabView } from '../lab/LabView.tsx';
 import { citations } from '../workspace/Research.tsx';
-import { ContractView, TeamProposal } from './TeamCards.tsx';
+import { ContractView, EquipmentRequest, TeamProposal } from './TeamCards.tsx';
 
 /**
  * Cards that wait for the person (approve a plan or install, hire a team, answer a
@@ -22,6 +22,7 @@ export function isActionableCard(card: ChatCard): boolean {
     case 'install':
       return card.status === 'waiting';
     case 'team':
+    case 'equipment':
     case 'access':
     case 'skill':
     case 'question':
@@ -172,6 +173,9 @@ export function Card({
 
     case 'team':
       return <TeamProposal card={card} busy={busy} onAnswer={onAnswer} />;
+
+    case 'equipment':
+      return <EquipmentRequest card={card} busy={busy} onAnswer={onAnswer} />;
 
     case 'contract':
       return <ContractView card={card} busy={busy} onAnswer={onAnswer} />;

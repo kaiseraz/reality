@@ -1,4 +1,9 @@
 import { join } from 'node:path';
+import { EquipmentService } from './bots/equipment.ts';
+import { Notebook } from './chat/notebook.ts';
+import { Library } from './bots/library.ts';
+import { TeamMemory } from './bots/memory.ts';
+import { KeepAwake } from './keep-awake.ts';
 import { ProjectFolders } from './projects/folders.ts';
 import { createHash } from 'node:crypto';
 import { PostgresSaver } from '@langchain/langgraph-checkpoint-postgres';
@@ -38,7 +43,7 @@ import { RunStore } from './analysis/run-store.ts';
 import { SandboxService } from './analysis/sandbox-service.ts';
 import { ArtifactStore } from './artifacts/artifact-store.ts';
 import { FileStore } from './artifacts/file-store.ts';
-import { modelConfig, resolvePlannerKind, type Config } from './config.ts';
+import { availableModels, modelConfig, resolvePlannerKind, type Config } from './config.ts';
 import { migrate } from './db/migrate.ts';
 import { EventLog } from './events/event-log.ts';
 import { buildGraph, type CapabilityAgent, type Verifier } from './orchestrator/graph.ts';
@@ -89,6 +94,14 @@ export interface Runtime {
   missions: MissionService;
   /** Projects and their scheduler (call projects.start() to run it in the background). */
   projects: ProjectService;
+  /** What each bot fetched for its work and the tools it built. */
+  equipment: EquipmentService;
+  /** Each expert's sources and the skills it proved on them. */
+  library: Library;
+  /** What goes with the team into every chat: about the person, team knowledge, bots' notes. */
+  teamMemory: TeamMemory;
+  /** The models a bot can be put on (id and label), from the configured keys. */
+  models: { id: string; label: string }[];
   /** The lead's team: hiring, contracts judged by code, resting bots, skills. */
   team: TeamService;
   /** Each bot's own computer; null when switched off or Docker is missing. */
@@ -105,9 +118,11 @@ export function createPlanner(config: Config, metered: Metered = (m) => m): Plan
   const model = metered(modelConfig(config));
   if (!model) {
     throw new Error(
-      kind === 'meta'
-        ? 'PLANNER=meta requires META_MODEL_API_KEY.'
-        : 'PLANNER=anthropic requires ANTHROPIC_API_KEY.',
+      kind === 'kimi'
+        ? 'PLANNER=kimi requires KIMI_API_KEY.'
+        : kind === 'meta'
+          ? 'PLANNER=meta requires META_MODEL_API_KEY.'
+          : 'PLANNER=anthropic requires ANTHROPIC_API_KEY.',
     );
   }
   return new ModelPlanner(new StructuredModel(model));
@@ -129,6 +144,10 @@ export interface RuntimeOverrides {
   allowPrivateUrls?: boolean;
   /** The model bots converse with. Default: the configured model; null: built-in rules. */
   chatModel?: AgentModel | null;
+  /** Keeps the computer awake while a mission runs. Only the real server asks for it. */
+  keepAwake?: boolean;
+  /** How long a mission waits after an error before it tries again (tests: none). */
+  missionRetryMs?: number;
 }
 
 /** A model configuration whose calls are counted (for mission budgets). */
@@ -352,6 +371,20 @@ export async function createRuntime(
     overrides.chatModel === null
       ? null
       : (overrides.chatModel ?? (model ? new SdkAgentModel(model) : null));
+  // A bot put on a model of its own runs on that; the models come from the configured keys.
+  const choices = availableModels(config);
+  const ownModels = new Map<string, AgentModel>();
+  const modelFor = (bot: { model?: string | null | undefined }): AgentModel | null => {
+    const choice = bot.model ? choices.find((c) => c.id === bot.model) : undefined;
+    // A scripted model (tests) and a missing key leave every bot on the common one.
+    if (!choice || overrides.chatModel !== undefined) return chatModel;
+    let own = ownModels.get(choice.id);
+    if (!own) {
+      own = new SdkAgentModel(choice.config);
+      ownModels.set(choice.id, own);
+    }
+    return own;
+  };
   const missions = new MissionService({ pool, store: chatStore, tasks, pages, bots, usage });
   // The bots' turns are counted by the chat engine (it knows the chat and bot of each).
   const computers =
@@ -417,7 +450,21 @@ export async function createRuntime(
     ...(overrides.log ? { log: overrides.log } : {}),
   });
 
+  const equipment = new EquipmentService({ pool, computers });
+  const notebook = new Notebook(pool);
+  const library = new Library(pool);
+  const teamMemory = new TeamMemory(pool);
   const chatEngine = new ChatEngine({
+    reviewRounds: config.REVIEW_ROUNDS,
+    ...(overrides.keepAwake && config.KEEP_AWAKE === 'on'
+      ? { keepAwake: new KeepAwake(overrides.log) }
+      : {}),
+    ...(overrides.missionRetryMs !== undefined ? { missionRetryMs: overrides.missionRetryMs } : {}),
+    teamMemory,
+    modelFor,
+    notebook,
+    library,
+    equipment,
     team,
     routines,
     computers,
@@ -477,6 +524,10 @@ export async function createRuntime(
     pages,
     routines,
     sandboxProblem,
+    equipment,
+    library,
+    models: choices.map(({ id, label }) => ({ id, label })),
+    teamMemory,
     computers,
     team,
     async close() {

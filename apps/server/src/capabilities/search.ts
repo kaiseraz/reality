@@ -469,7 +469,10 @@ export async function fetchNpmFacts(
   };
 }
 
-async function fetchNpmDownloads(name: string, fetchImpl: typeof fetch): Promise<number | null> {
+export async function fetchNpmDownloads(
+  name: string,
+  fetchImpl: typeof fetch,
+): Promise<number | null> {
   const res = (await json(
     `https://api.npmjs.org/downloads/point/last-month/${name}`,
     fetchImpl,

@@ -2,11 +2,17 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
+import type { EquipmentService } from './equipment.ts';
+import type { Library } from './library.ts';
+import type { TeamMemory } from './memory.ts';
 import {
   CreateBotRequest,
   UpdateBotRequest,
   type BotFigure,
+  type BotLesson,
+  type BotAutonomy,
   type BotView,
+  type Expertise,
   type TaskStatus,
   type TaskSummary,
 } from '@reality/schemas';
@@ -27,6 +33,12 @@ interface BotRow {
   created_at: Date;
   is_main: boolean;
   resting: boolean;
+  expertise: Expertise | null;
+  autonomy: BotAutonomy;
+  onboarded_at: Date | null;
+  model: string | null;
+  title: string | null;
+  instructions: string;
 }
 
 /** A figure and colour that fit the role, so a hired team looks like one at a glance. */
@@ -39,6 +51,9 @@ export const ROLE_LOOK: Record<BotView['role'], { figure: BotFigure; color: stri
 };
 
 type Viewer = { id: string; role: 'admin' | 'member' } | undefined;
+
+/** Lessons and outcomes kept per bot, of each kind. */
+export const LESSONS_KEPT = 30;
 
 /** Bots as persistent team members. A bot's status is derived from its tasks, never stored. */
 export class BotService {
@@ -53,8 +68,8 @@ export class BotService {
     const id = randomUUID();
     const color = req.color ?? PALETTE[Number(rows[0]?.n ?? 0) % PALETTE.length] ?? PALETTE[0];
     await this.pool.query(
-      `INSERT INTO bots (id, owner_id, name, role, color, persona, figure)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      `INSERT INTO bots (id, owner_id, name, role, color, persona, figure, expertise, title)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
       [
         id,
         ownerId,
@@ -63,6 +78,8 @@ export class BotService {
         color,
         req.persona ?? '',
         req.figure ?? FIGURES[Number(rows[0]?.n ?? 0) % FIGURES.length] ?? 'orb',
+        req.expertise ? JSON.stringify(req.expertise) : null,
+        req.title || null,
       ],
     );
     const bot = await this.get(id);
@@ -96,13 +113,46 @@ export class BotService {
   /** How a bot presents itself: its figure (orb, cube, pill, cloud) and colour. */
   async updateLook(
     id: string,
-    look: { figure?: BotFigure | undefined; color?: string | undefined },
+    look: {
+      figure?: BotFigure | undefined;
+      color?: string | undefined;
+      autonomy?: BotAutonomy | undefined;
+      /** null takes the bot back to the model all bots run on; undefined leaves it. */
+      model?: string | null | undefined;
+      title?: string | null | undefined;
+      persona?: string | undefined;
+      instructions?: string | undefined;
+    },
   ): Promise<BotView | undefined> {
     await this.pool.query(
-      `UPDATE bots SET figure = COALESCE($2, figure), color = COALESCE($3, color) WHERE id = $1`,
-      [id, look.figure ?? null, look.color ?? null],
+      `UPDATE bots SET figure = COALESCE($2, figure), color = COALESCE($3, color),
+              autonomy = COALESCE($4, autonomy),
+              model = CASE WHEN $5 THEN $6 ELSE model END,
+              title = CASE WHEN $7 THEN $8 ELSE title END,
+              persona = COALESCE($9, persona), instructions = COALESCE($10, instructions)
+        WHERE id = $1`,
+      [
+        id,
+        look.figure ?? null,
+        look.color ?? null,
+        look.autonomy ?? null,
+        look.model !== undefined,
+        look.model || null,
+        look.title !== undefined,
+        look.title || null,
+        look.persona ?? null,
+        look.instructions ?? null,
+      ],
     );
     return this.get(id);
+  }
+
+  /** The bot has equipped itself for its field (or has nothing to equip, without a computer). */
+  async markOnboarded(id: string): Promise<void> {
+    await this.pool.query(
+      'UPDATE bots SET onboarded_at = COALESCE(onboarded_at, now()) WHERE id = $1',
+      [id],
+    );
   }
 
   async setResting(id: string, resting: boolean, hiredBy?: string): Promise<void> {
@@ -110,6 +160,59 @@ export class BotService {
       'UPDATE bots SET resting = $2, hired_by = COALESCE($3, hired_by) WHERE id = $1',
       [id, resting, hiredBy ?? null],
     );
+  }
+
+  /** A specialist's field and way of working, set when it is hired (or rehired without one). */
+  async setExpertise(id: string, expertise: Expertise): Promise<void> {
+    await this.pool.query('UPDATE bots SET expertise = $2 WHERE id = $1', [
+      id,
+      JSON.stringify(expertise),
+    ]);
+  }
+
+  /**
+   * Keeps something a bot learned, across all its later jobs. Only the newest
+   * LESSONS_KEPT of each kind stay, so the prompt never grows without end.
+   */
+  async addLesson(
+    botId: string,
+    kind: BotLesson['kind'],
+    text: string,
+    contractId: string | null = null,
+  ): Promise<void> {
+    const clean = text.replace(/\s+/g, ' ').trim().slice(0, 400);
+    if (!clean) return;
+    // The same lesson twice teaches nothing; it would only crowd out others.
+    const { rows } = await this.pool.query<{ n: string }>(
+      'SELECT COUNT(*) AS n FROM bot_lessons WHERE bot_id = $1 AND kind = $2 AND lower(text) = lower($3)',
+      [botId, kind, clean],
+    );
+    if (Number(rows[0]?.n ?? 0) > 0) return;
+    await this.pool.query(
+      'INSERT INTO bot_lessons (bot_id, contract_id, kind, text) VALUES ($1, $2, $3, $4)',
+      [botId, contractId, kind, clean],
+    );
+    await this.pool.query(
+      `DELETE FROM bot_lessons WHERE bot_id = $1 AND kind = $2 AND id NOT IN (
+         SELECT id FROM bot_lessons WHERE bot_id = $1 AND kind = $2 ORDER BY id DESC LIMIT $3)`,
+      [botId, kind, LESSONS_KEPT],
+    );
+  }
+
+  /** What the bot learned, newest first. */
+  async lessons(botId: string, limit = LESSONS_KEPT): Promise<BotLesson[]> {
+    const { rows } = await this.pool.query<{
+      id: string;
+      kind: BotLesson['kind'];
+      text: string;
+      created_at: Date;
+    }>('SELECT * FROM bot_lessons WHERE bot_id = $1 ORDER BY id DESC LIMIT $2', [botId, limit]);
+    return rows.map((r) => ({
+      id: Number(r.id),
+      kind: r.kind,
+      text: r.text,
+      createdAt: r.created_at.toISOString(),
+    }));
   }
 
   async list(viewer: Viewer): Promise<BotView[]> {
@@ -205,13 +308,47 @@ export class BotService {
       isMain: r.is_main,
       resting: r.resting,
       record: { met: Number(record[0]?.met ?? 0), failed: Number(record[0]?.failed ?? 0) },
+      expertise: r.expertise ?? null,
+      autonomy: r.autonomy,
+      onboarded: r.is_main || r.onboarded_at !== null,
+      model: r.model,
+      title: r.title,
+      instructions: r.instructions,
     };
   }
 }
 
 export class BotLimitError extends Error {}
 
-export function registerBotRoutes(app: FastifyInstance, bots: BotService) {
+export function registerBotRoutes(
+  app: FastifyInstance,
+  bots: BotService,
+  equipment?: EquipmentService,
+  library?: Library,
+  models: { id: string; label: string }[] = [],
+  memory?: TeamMemory,
+) {
+  /** What the team remembers about the person and the work: theirs to read and to delete. */
+  app.get('/api/memory', async (req) => ({
+    notes: (await memory?.list(req.user?.id ?? null)) ?? [],
+  }));
+  app.delete('/api/memory/:noteId', async (req, reply) => {
+    const { noteId } = z.object({ noteId: z.coerce.number().int().min(1) }).parse(req.params);
+    const gone = await memory?.remove(req.user?.id ?? null, noteId);
+    return gone ? { ok: true } : reply.code(404).send({ error: 'not_found' });
+  });
+  /** A bot's own lasting note, taken back by the person (access to the bot is checked before). */
+  app.delete('/api/bots/:id/notes/:noteId', async (req, reply) => {
+    const { id, noteId } = z
+      .object({ id: z.uuid(), noteId: z.coerce.number().int().min(1) })
+      .parse(req.params);
+    const gone = await memory?.removeOwn(id, noteId);
+    return gone ? { ok: true } : reply.code(404).send({ error: 'not_found' });
+  });
+
+  /** The models a bot can be put on, from the keys that are configured. */
+  app.get('/api/models', async () => ({ models }));
+
   const Params = z.object({ id: z.uuid() });
 
   app.get('/api/bots', async (req) => {
@@ -236,7 +373,16 @@ export function registerBotRoutes(app: FastifyInstance, bots: BotService) {
     const { id } = Params.parse(req.params);
     const bot = await bots.get(id);
     if (!bot) return reply.code(404).send({ error: 'not_found' });
-    return { ...bot, tasks: await bots.tasks(id) };
+    return {
+      ...bot,
+      tasks: await bots.tasks(id),
+      lessons: await bots.lessons(id),
+      equipment: (await equipment?.list(id)) ?? [],
+      tools: ((await equipment?.tools(id)) ?? []).map(({ command: _c, ...t }) => t),
+      library: (await library?.sources(id)) ?? [],
+      notes: (await memory?.own(id)) ?? [],
+      proofs: (await library?.proofs(id)) ?? [],
+    };
   });
 
   app.patch('/api/bots/:id', async (req, reply) => {
@@ -245,6 +391,12 @@ export function registerBotRoutes(app: FastifyInstance, bots: BotService) {
       return reply.code(404).send({ error: 'not_found' });
     }
     const body = UpdateBotRequest.parse(req.body);
+    if (body.model && !models.some((m) => m.id === body.model)) {
+      return reply.code(422).send({
+        error: 'rejected',
+        message: 'That model is not available: its provider has no key configured.',
+      });
+    }
     const bot = await bots.updateLook(id, body);
     return bot ?? reply.code(404).send({ error: 'not_found' });
   });

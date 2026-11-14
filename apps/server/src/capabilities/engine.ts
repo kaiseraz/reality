@@ -822,7 +822,15 @@ export class CapabilityEngine implements CapabilityAgent, CapabilityResolver {
     id: string,
     owner?: string | null,
   ): Promise<
-    { ok: true; tools: { name: string; description: string }[] } | { ok: false; detail: string }
+    | {
+        ok: true;
+        tools: {
+          name: string;
+          description: string;
+          inputSchema?: Record<string, unknown> | undefined;
+        }[];
+      }
+    | { ok: false; detail: string }
   > {
     const c = await this.deps.store.get(id);
     const launch = c ? this.launchOf(c) : undefined;

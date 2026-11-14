@@ -36,6 +36,13 @@ export const CreateMissionRequest = z.object({
   hours: z.number().min(0.05).max(24).default(8),
   maxTasks: z.number().int().min(1).max(50).default(10),
   autoApprove: z.boolean().default(true),
+  /**
+   * Nobody is there until it ends. The lead hires its team itself, installs go ahead when their
+   * inspection finds nothing to judge, the bots' computers get the domains they ask for, and
+   * every contract is checked by code. Keys, paid services and anything an inspection flags
+   * still wait for the person: on a list for the morning, never as a stop.
+   */
+  fullAuto: z.boolean().default(true),
   /** Most the mission may spend on model calls, in the configured unit; none: no limit. */
   costBudget: z.number().positive().max(1_000_000).optional(),
   /** Libraries it may install without asking (package names), after inspection passes. */
@@ -67,6 +74,7 @@ export interface MissionView {
   hours: number;
   maxTasks: number;
   autoApprove: boolean;
+  fullAuto: boolean;
   startedAt: string;
   endsAt: string;
   finishedAt: string | null;
@@ -96,6 +104,7 @@ interface MissionRow {
   hours: string;
   max_tasks: number;
   auto_approve: boolean;
+  full_auto: boolean;
   status: MissionStatus;
   verdict: Verdict | null;
   summary: string | null;
@@ -142,8 +151,8 @@ export class MissionService {
     const ends = new Date(this.now().getTime() + req.hours * 3_600_000);
     await this.deps.pool.query(
       `INSERT INTO missions (id, owner_id, chat_id, goal, criteria, hours, max_tasks, auto_approve, status, ends_at,
-                             cost_budget, allow_installs, allow_domains, max_rounds)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'running', $9, $10, $11, $12, $13)`,
+                             cost_budget, allow_installs, allow_domains, max_rounds, full_auto)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'running', $9, $10, $11, $12, $13, $14)`,
       [
         id,
         ownerId,
@@ -158,6 +167,7 @@ export class MissionService {
         JSON.stringify(req.allowInstalls.map((p) => p.toLowerCase())),
         JSON.stringify(req.allowDomains.map((d) => d.toLowerCase().replace(/^\*\./, ''))),
         req.maxRounds,
+        req.fullAuto,
       ],
     );
     await this.deps.store.add(chat.id, {
@@ -308,6 +318,16 @@ export class MissionService {
       const c = m.card;
       if (c?.kind === 'access' && c.status === 'open') out.push(`Web access to ${c.domain}`);
       if (c?.kind === 'question' && c.status === 'open') out.push(`Question: ${c.question}`);
+      if (c?.kind === 'team' && c.status === 'open') out.push(`Hire the team for: ${c.goal}`);
+      if (c?.kind === 'equipment' && c.status === 'open') {
+        out.push(`${c.botName} asks for: ${c.items.map((i) => i.name).join(', ')}`);
+      }
+      if (c?.kind === 'contract' && c.status === 'review') {
+        out.push(`Review ${c.botName}'s work: ${c.deliverable}`);
+      }
+      if (c?.kind === 'install' && c.status === 'waiting' && c.secrets?.length) {
+        out.push(`A key for ${c.package}: ${c.secrets.map((s) => s.name).join(', ')}`);
+      }
     }
     return out;
   }
@@ -409,6 +429,14 @@ export class MissionService {
     return this.finish(missionId, { by, summary: 'Stopped by the user.', kind: 'stopped' });
   }
 
+  /** The chats of missions that are running: picked up again when Reality starts. */
+  async runningChats(): Promise<string[]> {
+    const { rows } = await this.deps.pool.query<{ chat_id: string }>(
+      "SELECT chat_id FROM missions WHERE status = 'running' ORDER BY started_at",
+    );
+    return rows.map((r) => r.chat_id);
+  }
+
   /** Missions past their time budget, to close with an interim report. */
   async overdue(): Promise<string[]> {
     const { rows } = await this.deps.pool.query<{ id: string }>(
@@ -436,6 +464,7 @@ export class MissionService {
       hours: Number(r.hours),
       maxTasks: r.max_tasks,
       autoApprove: r.auto_approve,
+      fullAuto: r.full_auto,
       startedAt: r.started_at.toISOString(),
       endsAt: r.ends_at.toISOString(),
       finishedAt: r.finished_at?.toISOString() ?? null,

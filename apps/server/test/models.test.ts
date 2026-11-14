@@ -2,8 +2,15 @@ import { describe, expect, it } from 'vitest';
 import type Anthropic from '@anthropic-ai/sdk';
 import { TaskSpec } from '@reality/schemas';
 import { loadConfig, modelConfig, resolvePlannerKind } from '../src/config.ts';
-import { createClient, ModelCallError, StructuredModel } from '../src/llm/structured.ts';
+import {
+  createClient,
+  ModelCallError,
+  StructuredModel,
+  type ModelConfig,
+} from '../src/llm/structured.ts';
 import { ModelAnalyst } from '../src/analysis/model-analyst.ts';
+import { SdkAgentModel } from '../src/chat/model.ts';
+import { costOf, pricingOf } from '../src/llm/usage.ts';
 import { ModelPlanner } from '../src/planner/model-planner.ts';
 import { ModelProjectPlanner } from '../src/projects/project-planner.ts';
 
@@ -28,8 +35,77 @@ const CLAUDE = {
   apiKey: 'claude-test-key',
 };
 
+describe('what model use costs', () => {
+  it('counts tokens the provider had cached at a tenth of the input price, unless a price is set', () => {
+    const p = pricingOf({ MODEL_PRICE_INPUT: 2, MODEL_PRICE_OUTPUT: 8, MODEL_PRICE_UNIT: 'USD' });
+    expect(p.cachedPerMillion).toBe(0.2);
+    // A step deep in a turn: most of what is sent is the same instructions and tools again.
+    const cached = costOf(p, { inputTokens: 2_000, outputTokens: 500, cachedTokens: 28_000 });
+    const uncached = costOf(p, { inputTokens: 30_000, outputTokens: 500 });
+    expect(cached).toBeCloseTo(0.0136, 6);
+    expect(uncached).toBeCloseTo(0.064, 6);
+    expect(pricingOf({ MODEL_PRICE_INPUT: 2, MODEL_PRICE_CACHED: 0.5 }).cachedPerMillion).toBe(0.5);
+  });
+
+  it('sends what stays the same first, so a repeated start can be served from the cache', async () => {
+    const sent: { system?: unknown }[] = [];
+    const answer = {
+      content: [{ type: 'text', text: 'ok' }],
+      stop_reason: 'end_turn',
+      model: 'm',
+      usage: { input_tokens: 100, output_tokens: 5, cache_read_input_tokens: 900 },
+    };
+    const stub = (model: SdkAgentModel) => {
+      (model as unknown as { client: unknown }).client = {
+        messages: {
+          create: async (req: { system?: unknown }) => {
+            sent.push(req);
+            return answer;
+          },
+        },
+      };
+      return model;
+    };
+    const req = { system: 'STABLE', volatile: ' NOTEBOOK', messages: [], tools: [] };
+    // Kimi (and Meta) cache a repeated start by themselves: one string, stable part first.
+    const kimi = stub(new SdkAgentModel({ provider: 'kimi', model: 'kimi-k3.1-pro', apiKey: 'k' }));
+    const res = await kimi.turn(req);
+    expect(sent[0]?.system).toBe('STABLE NOTEBOOK');
+    expect(res.usage).toEqual({ inputTokens: 100, outputTokens: 5, cachedTokens: 900 });
+    // Claude caches what is marked: the stable part carries the marker, the rest follows it.
+    const claude = stub(new SdkAgentModel(CLAUDE));
+    await claude.turn(req);
+    expect(sent[1]?.system).toEqual([
+      { type: 'text', text: 'STABLE', cache_control: { type: 'ephemeral' } },
+      { type: 'text', text: ' NOTEBOOK' },
+    ]);
+  });
+});
+
 describe('choosing the model', () => {
   const env = { AUTH: 'off' };
+  it('runs on Kimi whenever a Kimi key is set, under either of its names', () => {
+    const all = loadConfig({
+      ...env,
+      KIMI_API_KEY: 'k',
+      META_MODEL_API_KEY: 'm',
+      ANTHROPIC_API_KEY: 'a',
+    });
+    expect(resolvePlannerKind(all)).toBe('kimi');
+    expect(modelConfig(all)).toMatchObject({
+      provider: 'kimi',
+      model: 'kimi-k3.1-pro',
+      apiKey: 'k',
+    });
+    const other = loadConfig({ ...env, MOONSHOT_API_KEY: 'k2', KIMI_MODEL: 'kimi-k3' });
+    expect(modelConfig(other)).toMatchObject({ provider: 'kimi', model: 'kimi-k3', apiKey: 'k2' });
+    // The key goes to Moonshot only, as a bearer token, never as an Anthropic key.
+    const client = createClient(modelConfig(all) as ModelConfig);
+    expect(client.baseURL).toBe('https://api.moonshot.ai/anthropic');
+    expect(client.apiKey).toBeNull();
+    expect(client.authToken).toBe('k');
+  });
+
   it('prefers Meta when a Meta key is set (the Meta hackathon requires Meta models)', () => {
     const both = loadConfig({ ...env, META_MODEL_API_KEY: 'm', ANTHROPIC_API_KEY: 'a' });
     expect(resolvePlannerKind(both)).toBe('meta');

@@ -103,6 +103,9 @@ export function fileCheckCommand(path: string, contains?: string): string {
 
 export class TeamError extends Error {}
 
+/** Shorter than this, a self-review cannot have gone through a quality bar. */
+export const SELF_REVIEW_MIN = 80;
+
 export class TeamService {
   constructor(
     private readonly deps: {
@@ -149,6 +152,12 @@ export class TeamService {
             b.name.toLowerCase() === m.name.trim().toLowerCase() &&
             !hired.some((h) => h.bot.id === b.id),
         );
+      // A rehired bot keeps the profile it has, with the lessons that belong to it; one
+      // that never had a profile gets this one.
+      if (again && !again.expertise && m.expertise) {
+        await this.deps.bots.setExpertise(again.id, m.expertise);
+        again.expertise = m.expertise;
+      }
       const bot =
         again ??
         (await this.deps.bots.create(
@@ -158,9 +167,11 @@ export class TeamService {
               owned.map((b) => b.name),
             ),
             role: m.role,
-            persona: m.mission.slice(0, 600),
+            // Its character; what it is to do is in its contract, not in who it is.
+            persona: (m.personality ?? '').slice(0, 600),
             figure: ROLE_LOOK[m.role].figure,
             color: ROLE_LOOK[m.role].color,
+            ...(m.expertise ? { expertise: m.expertise } : {}),
           },
           chat.ownerId,
         ));
@@ -260,10 +271,24 @@ export class TeamService {
    * A specialist hands in its work. Code runs the contract's check; the bot's own claim
    * counts for nothing. Returns what the bot is told.
    */
-  async submit(chat: Chat, bot: BotView, summary: string): Promise<string> {
+  async submit(chat: Chat, bot: BotView, summary: string, selfReview = ''): Promise<string> {
     const c = await this.openContract(chat.id, bot.id);
     if (!c) return 'You have no open contract in this chat.';
     if (c.status === 'review') return 'Your work is waiting for the person to review it.';
+    // An expert looks at its own work before anyone else does: point by point against
+    // its quality bar, with what is still weak. Without that, nothing is checked yet.
+    const review = selfReview.trim();
+    if (bot.expertise && review.length < SELF_REVIEW_MIN) {
+      const bar = bot.expertise.qualityBar;
+      return `Not handed in: review your work first, the way a senior ${bot.expertise.field} would. In selfReview go through ${bar.length ? `your quality bar (${bar.join('; ')})` : 'what good work in your field needs'} point by point: what you checked and how, and what is still weak. Fix what fails, then submit again.`;
+    }
+    if (review) {
+      await this.pool.query('UPDATE bot_contracts SET self_review = $2 WHERE id = $1', [
+        c.id,
+        review.slice(0, 2000),
+      ]);
+      await this.setCardReview(c, review.slice(0, 2000));
+    }
     const result = await this.runCheck(c, bot).catch((err: unknown) => ({
       passed: false,
       detail: `The check could not run: ${err instanceof Error ? err.message : String(err)}`,
@@ -276,7 +301,7 @@ export class TeamService {
     }
     if (result.passed) {
       await this.close(c, 'met', result.detail);
-      return `Contract met: ${result.detail}. Tell the lead in one sentence; then you are done.`;
+      return `Contract met: ${result.detail}. Before you finish, keep what this job taught you with record_lesson (one to three lessons a colleague in your field could use: a method that worked, a mistake you caught, a check worth repeating). Then tell the lead in one sentence; then you are done.`;
     }
     // Not met yet: the contract stays open while there is time.
     await this.pool.query('UPDATE bot_contracts SET evidence = $2 WHERE id = $1', [
@@ -284,7 +309,7 @@ export class TeamService {
       `Not yet: ${result.detail}`,
     ]);
     await this.updateCard(c, 'active', `Not yet: ${result.detail}`);
-    return `The check did not pass: ${result.detail}. Fix it and submit again before the deadline.`;
+    return `The check did not pass: ${result.detail}. Fix it and submit again before the deadline. Once you know why it failed, keep that with record_lesson so it does not happen again.`;
   }
 
   private async runCheck(c: Contract, bot: BotView): Promise<{ passed: boolean; detail: string }> {
@@ -358,12 +383,70 @@ export class TeamService {
       [c.id, status, evidence, final],
     );
     await this.updateCard(c, status, evidence);
+    // How a job ended goes with the bot to every later job, written by code, not by it.
+    if (status === 'met' || status === 'failed') {
+      await this.deps.bots
+        .addLesson(
+          c.botId,
+          'outcome',
+          `${status === 'met' ? 'Met' : 'Failed'}: ${c.deliverable} (${evidence})`,
+          c.id,
+        )
+        .catch((err: unknown) => this.deps.log?.error({ err }, 'contract outcome'));
+    }
     if (c.boardTaskId !== null) {
       await this.deps.store.updateTask(c.chatId, c.boardTaskId, {
         status: status === 'met' ? 'done' : status === 'review' ? 'waiting' : 'open',
         note: evidence.slice(0, 200),
       });
     }
+  }
+
+  /**
+   * Whether the contract's code check would pass now, without handing anything in. A review
+   * costs model calls; work that fails its own check is not worth one yet. A check only the
+   * person can make counts as passing here.
+   */
+  async precheck(c: Contract, bot: BotView): Promise<boolean> {
+    if (c.check.type === 'review' && !c.check.command) return true;
+    return this.runCheck(c, bot)
+      .then((r) => r.passed)
+      .catch(() => false);
+  }
+
+  /** How often an independent reviewer has looked at this contract's work. */
+  async reviews(contractId: string): Promise<number> {
+    const { rows } = await this.pool.query<{ reviews: number }>(
+      'SELECT reviews FROM bot_contracts WHERE id = $1',
+      [contractId],
+    );
+    return rows[0]?.reviews ?? 0;
+  }
+
+  /** An independent reviewer's verdict: counted, and shown on the contract card. */
+  async noteReview(c: Contract, faults: string[]): Promise<number> {
+    const { rows } = await this.pool.query<{ reviews: number }>(
+      'UPDATE bot_contracts SET reviews = reviews + 1 WHERE id = $1 RETURNING reviews',
+      [c.id],
+    );
+    const round = rows[0]?.reviews ?? 1;
+    if (c.cardMessageId !== null) {
+      const m = await this.deps.store.message(c.cardMessageId);
+      if (m?.card?.kind === 'contract') {
+        await this.deps.store.setCard(c.cardMessageId, {
+          ...m.card,
+          review: { round, faults: faults.slice(0, 12), passed: faults.length === 0 },
+        });
+      }
+    }
+    return round;
+  }
+
+  private async setCardReview(c: Contract, selfReview: string) {
+    if (c.cardMessageId === null) return;
+    const m = await this.deps.store.message(c.cardMessageId);
+    if (m?.card?.kind !== 'contract') return;
+    await this.deps.store.setCard(c.cardMessageId, { ...m.card, selfReview });
   }
 
   private async updateCard(c: Contract, status: ContractStatus, evidence: string) {

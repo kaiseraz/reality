@@ -9,8 +9,11 @@ import type pg from 'pg';
  */
 
 export interface Usage {
+  /** Tokens sent at the full price (including what was written to the cache). */
   inputTokens: number;
   outputTokens: number;
+  /** Tokens sent that the provider had cached: the repeated start of a prompt, at a fraction of the price. */
+  cachedTokens?: number | undefined;
 }
 
 export interface Pricing {
@@ -20,6 +23,8 @@ export interface Pricing {
   inputPerMillion: number;
   /** Cost per million tokens the model wrote. */
   outputPerMillion: number;
+  /** Cost per million tokens read from the provider's cache (a tenth of input, unless set). */
+  cachedPerMillion: number;
 }
 
 /** Prices from the configuration; without them, a call costs its tokens in thousands. */
@@ -27,19 +32,29 @@ export function pricingOf(cfg: {
   MODEL_PRICE_INPUT?: number | undefined;
   MODEL_PRICE_OUTPUT?: number | undefined;
   MODEL_PRICE_UNIT?: string | undefined;
+  MODEL_PRICE_CACHED?: number | undefined;
 }): Pricing {
   if (cfg.MODEL_PRICE_INPUT === undefined && cfg.MODEL_PRICE_OUTPUT === undefined) {
-    return { unit: 'k tokens', inputPerMillion: 1000, outputPerMillion: 1000 };
+    return {
+      unit: 'k tokens',
+      inputPerMillion: 1000,
+      outputPerMillion: 1000,
+      cachedPerMillion: 100,
+    };
   }
   return {
     unit: cfg.MODEL_PRICE_UNIT ?? 'credits',
     inputPerMillion: cfg.MODEL_PRICE_INPUT ?? 0,
     outputPerMillion: cfg.MODEL_PRICE_OUTPUT ?? 0,
+    cachedPerMillion: cfg.MODEL_PRICE_CACHED ?? (cfg.MODEL_PRICE_INPUT ?? 0) / 10,
   };
 }
 
 export const costOf = (p: Pricing, u: Usage) =>
-  (u.inputTokens * p.inputPerMillion + u.outputTokens * p.outputPerMillion) / 1_000_000;
+  (u.inputTokens * p.inputPerMillion +
+    (u.cachedTokens ?? 0) * p.cachedPerMillion +
+    u.outputTokens * p.outputPerMillion) /
+  1_000_000;
 
 /** Who a model call is for. */
 export interface UsageScope {
@@ -78,7 +93,7 @@ export class UsageLedger {
           s.botId ?? null,
           s.taskId ?? null,
           model,
-          usage.inputTokens,
+          usage.inputTokens + (usage.cachedTokens ?? 0),
           usage.outputTokens,
           cost,
         ],

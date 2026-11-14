@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { ChatCard, ContractCheck } from '@reality/schemas';
 import { BotFigure } from '../bots/BotFigure.tsx';
 import { ROLE } from '../bots/BotAvatar.tsx';
+import { ExpertiseView } from '../bots/ExpertiseView.tsx';
 import { Icon } from '../ui/Icon.tsx';
 
 type TeamCard = Extract<ChatCard, { kind: 'team' }>;
@@ -57,6 +58,7 @@ export function TeamProposal({
                   {m.reuseBotId ? ' · hired again' : ' · new'} · {budget(m.budgetMinutes)}
                 </span>
               </div>
+              {m.expertise && <ExpertiseView expertise={m.expertise} name={m.name} />}
               <p className="small">{m.mission}</p>
               <dl className="team-terms small">
                 <dt>Delivers</dt>
@@ -92,6 +94,86 @@ export function TeamProposal({
           </button>
           <span className="muted small">
             Each job is checked by code; nobody declares their own work done.
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+type EquipmentCard = Extract<ChatCard, { kind: 'equipment' }>;
+
+/**
+ * What a bot asks for at once after equipping itself: domains its computer would reach and tool
+ * servers it would call. Each is ticked on its own; nothing is allowed without a tick.
+ */
+export function EquipmentRequest({
+  card,
+  busy,
+  onAnswer,
+}: {
+  card: EquipmentCard;
+  busy: boolean;
+  onAnswer: (answer: string) => void;
+}) {
+  const [picked, setPicked] = useState<string[]>(() => card.items.map((i) => i.id));
+  const open = card.status === 'open';
+  const toggle = (id: string) =>
+    setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  return (
+    <div className={`chat-card equipment ${card.status}`}>
+      <div className="chat-card-head">
+        <Icon name="lock" size={15} />
+        <strong>{open ? `${card.botName} asks for` : `${card.botName}'s request`}</strong>
+        <span className="muted small">
+          {open
+            ? 'What reaches beyond its own computer. Everything else it fetched was checked and tested by code.'
+            : `${card.approved?.length ?? 0} of ${card.items.length} allowed`}
+        </span>
+      </div>
+      <ul className="plain equipment-items">
+        {card.items.map((i) => {
+          const allowed = card.approved?.includes(i.id);
+          return (
+            <li key={i.id}>
+              <label className="equipment-item">
+                {open ? (
+                  <input
+                    type="checkbox"
+                    checked={picked.includes(i.id)}
+                    onChange={() => toggle(i.id)}
+                    disabled={busy}
+                  />
+                ) : (
+                  <Icon name={allowed ? 'check' : 'x'} size={14} />
+                )}
+                <span>
+                  <strong>{i.name}</strong>{' '}
+                  <span className="muted small">
+                    {i.kind === 'domain' ? 'web access' : 'tool server'}
+                  </span>
+                  <br />
+                  <span className="small">{i.why}</span>
+                </span>
+              </label>
+            </li>
+          );
+        })}
+      </ul>
+      {open && (
+        <div className="row">
+          <button
+            className="btn-primary"
+            disabled={busy || picked.length === 0}
+            onClick={() => onAnswer(`Approve: ${picked.join('|')}`)}
+          >
+            Allow {picked.length === card.items.length ? 'all' : `${picked.length}`}
+          </button>
+          <button disabled={busy} onClick={() => onAnswer('Decline')}>
+            None
+          </button>
+          <span className="muted small">
+            A tool server still gets its own card if its inspection finds anything to judge.
           </span>
         </div>
       )}
@@ -146,6 +228,27 @@ export function ContractView({
       <p className="small">{card.deliverable}</p>
       <p className="muted small">Done when {card.check}.</p>
       {card.evidence && <p className={`small contract-evidence tone-${tone}`}>{card.evidence}</p>}
+      {card.review && (
+        <details className="self-review" open={!card.review.passed}>
+          <summary className="small">
+            Independent review, round {card.review.round}:{' '}
+            {card.review.passed ? 'no faults' : `${card.review.faults.length} to fix`}
+          </summary>
+          {card.review.faults.length > 0 && (
+            <ul className="plain lessons small">
+              {card.review.faults.map((f) => (
+                <li key={f}>{f}</li>
+              ))}
+            </ul>
+          )}
+        </details>
+      )}
+      {card.selfReview && (
+        <details className="self-review" open={card.status === 'review'}>
+          <summary className="small">{card.botName}&rsquo;s own review</summary>
+          <p className="small">{card.selfReview}</p>
+        </details>
+      )}
     </>
   );
   // A contract that waits for the person's verdict stays open; every other one is a

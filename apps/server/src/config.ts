@@ -41,7 +41,13 @@ const ConfigSchema = z.object({
    * auto = Claude when an API key is configured, otherwise the built-in rule-based
    * planner. fake = a trivial planner for tests.
    */
-  PLANNER: z.enum(['auto', 'anthropic', 'meta', 'rules', 'fake']).default('auto'),
+  PLANNER: z.enum(['auto', 'kimi', 'anthropic', 'meta', 'rules', 'fake']).default('auto'),
+  /** Moonshot's Kimi (K3): bearer token, sent only to KIMI_BASE_URL. Also read as MOONSHOT_API_KEY. */
+  KIMI_API_KEY: optionalString(),
+  MOONSHOT_API_KEY: optionalString(),
+  /** kimi-k3.1-pro or kimi-k3; GET /v1/models with your key lists what your account has. */
+  KIMI_MODEL: z.string().min(1).default('kimi-k3.1-pro'),
+  KIMI_BASE_URL: optionalString(),
   /** Meta Model API (Muse Spark): bearer token, sent only to META_BASE_URL. */
   META_MODEL_API_KEY: optionalString(),
   META_MODEL: z.string().min(1).default('muse-spark-1.3'),
@@ -53,6 +59,15 @@ const ConfigSchema = z.object({
    */
   MODEL_PRICE_INPUT: z.coerce.number().nonnegative().optional(),
   MODEL_PRICE_OUTPUT: z.coerce.number().nonnegative().optional(),
+  /** Per million tokens read from the provider's prompt cache; default: a tenth of input. */
+  MODEL_PRICE_CACHED: z.coerce.number().nonnegative().optional(),
+  /**
+   * How often an independent senior reviews a specialist's work before it is handed in.
+   * Each round is several model calls: 0 switches reviews off, 1 is the default.
+   */
+  REVIEW_ROUNDS: z.coerce.number().int().min(0).max(3).default(1),
+  /** Keeps this computer from sleeping while a mission runs. off: it may sleep. */
+  KEEP_AWAKE: z.enum(['on', 'off']).default('on'),
   MODEL_PRICE_UNIT: optionalString(),
   /** Literature search endpoint (default: the public OpenAlex API). */
   OPENALEX_URL: optionalString(),
@@ -94,21 +109,34 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return result.data;
 }
 
-export type PlannerKind = 'anthropic' | 'meta' | 'rules' | 'fake';
+export type PlannerKind = 'kimi' | 'anthropic' | 'meta' | 'rules' | 'fake';
+
+/** The Kimi key, under either of its names. */
+export const kimiKey = (config: Config) => config.KIMI_API_KEY ?? config.MOONSHOT_API_KEY;
 
 /**
- * auto: Meta's models when a Meta key is configured (the Meta hackathon requires them),
- * else Claude when an Anthropic key is configured, else the built-in rule-based planner.
+ * auto: Kimi when a Kimi key is configured (what Reality's bots run on), else Meta's models
+ * with a Meta key, else Claude with an Anthropic key, else the built-in rule-based planner.
  */
 export function resolvePlannerKind(config: Config): PlannerKind {
   if (config.PLANNER !== 'auto') return config.PLANNER;
+  if (kimiKey(config)) return 'kimi';
   if (config.META_MODEL_API_KEY) return 'meta';
   return config.ANTHROPIC_API_KEY ? 'anthropic' : 'rules';
 }
 
-/** The model behind the planner, analyst and project planner, or undefined without one. */
+/** The model behind the bots, the planner, analyst and project planner, or undefined without one. */
 export function modelConfig(config: Config): ModelConfig | undefined {
   const kind = resolvePlannerKind(config);
+  const kimi = kimiKey(config);
+  if (kind === 'kimi' && kimi) {
+    return {
+      provider: 'kimi',
+      model: config.KIMI_MODEL,
+      apiKey: kimi,
+      ...(config.KIMI_BASE_URL ? { baseURL: config.KIMI_BASE_URL } : {}),
+    };
+  }
   if (kind === 'meta' && config.META_MODEL_API_KEY) {
     return {
       provider: 'meta',
@@ -121,4 +149,60 @@ export function modelConfig(config: Config): ModelConfig | undefined {
     return { provider: 'anthropic', model: config.PLANNER_MODEL, apiKey: config.ANTHROPIC_API_KEY };
   }
   return undefined;
+}
+
+/** A model a bot can be put on: one per configured key and known model of that provider. */
+export interface ModelChoice {
+  /** provider:model, as a bot stores it. */
+  id: string;
+  label: string;
+  config: ModelConfig;
+}
+
+/**
+ * The models bots can run on, from the keys that are configured: nothing is offered that could
+ * not answer. Each key brings its configured model and the provider's other current ones.
+ */
+export function availableModels(config: Config): ModelChoice[] {
+  const out: ModelChoice[] = [];
+  const add = (c: ModelConfig, label: string) => {
+    const id = `${c.provider}:${c.model}`;
+    if (!out.some((o) => o.id === id)) out.push({ id, label, config: c });
+  };
+  const kimi = kimiKey(config);
+  if (kimi) {
+    for (const model of [config.KIMI_MODEL, 'kimi-k3.1-pro', 'kimi-k3']) {
+      add(
+        {
+          provider: 'kimi',
+          model,
+          apiKey: kimi,
+          ...(config.KIMI_BASE_URL ? { baseURL: config.KIMI_BASE_URL } : {}),
+        },
+        `Kimi · ${model}`,
+      );
+    }
+  }
+  if (config.ANTHROPIC_API_KEY) {
+    for (const model of [
+      config.PLANNER_MODEL,
+      'claude-opus-5-5',
+      'claude-sonnet-5-5',
+      'claude-haiku-5-5',
+    ]) {
+      add({ provider: 'anthropic', model, apiKey: config.ANTHROPIC_API_KEY }, `Claude · ${model}`);
+    }
+  }
+  if (config.META_MODEL_API_KEY) {
+    add(
+      {
+        provider: 'meta',
+        model: config.META_MODEL,
+        apiKey: config.META_MODEL_API_KEY,
+        ...(config.META_BASE_URL ? { baseURL: config.META_BASE_URL } : {}),
+      },
+      `Meta · ${config.META_MODEL}`,
+    );
+  }
+  return out;
 }

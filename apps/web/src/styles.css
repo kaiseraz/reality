@@ -4509,6 +4509,47 @@ body.resizing iframe {
 .chat-card.team.open {
   border-color: var(--border-strong);
 }
+/* A specialist's field and, folded, how a senior in that field works. */
+.expertise {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 4px;
+}
+.expertise-field {
+  align-self: flex-start;
+  padding: 1px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--fg-2);
+}
+.expertise summary,
+.self-review summary,
+.bot-profile details summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.expertise .team-terms {
+  margin-top: 4px;
+}
+.expertise-row {
+  display: contents;
+}
+.expertise-row ul,
+.lessons {
+  margin: 0;
+  padding-left: 14px;
+  list-style: disc;
+}
+.lessons li + li {
+  margin-top: 2px;
+}
+.self-review {
+  margin-top: 6px;
+}
+.self-review p {
+  white-space: pre-wrap;
+}
 .chat-card.contract .chat-card-head .pill {
   margin-left: 4px;
 }
@@ -4980,4 +5021,70 @@ body.resizing iframe {
   .md-table td {
     border-color: #bbb !important;
   }
+}
+/* What a bot fetched, its own tools, and what it asks the person for. */
+.equipment-list li {
+  line-height: 1.45;
+}
+.equipment-mark {
+  display: inline-block;
+  width: 1em;
+  text-align: center;
+  color: var(--faint);
+}
+.equipment-mark.state-ready {
+  color: var(--ok);
+}
+.equipment-mark.state-failed,
+.equipment-mark.state-refused {
+  color: var(--bad);
+}
+.autonomy-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.equipment-items {
+  gap: 8px;
+  margin: 8px 0 10px;
+}
+.equipment-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+.equipment-item input {
+  margin-top: 3px;
+}
+.chat-card.equipment.open {
+  border-color: var(--border-strong);
+}
+/* A bot's settings and what the team remembers. */
+.bot-settings label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 6px 0;
+  color: var(--muted);
+}
+.bot-settings input,
+.bot-settings textarea,
+.bot-settings select {
+  font: inherit;
+  color: var(--fg);
+}
+.memory-list li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.team-memory {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
 }

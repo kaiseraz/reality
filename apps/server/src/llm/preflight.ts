@@ -23,17 +23,24 @@ export interface PreflightStep {
 /** Turns an error into a plain next step. */
 export function hintFor(message: string, config: ModelConfig): string {
   const m = message.toLowerCase();
+  // Which settings to look at depends on who answers.
+  const [key, model, base, docs] =
+    config.provider === 'kimi'
+      ? ['KIMI_API_KEY', 'KIMI_MODEL', 'KIMI_BASE_URL', "Moonshot's model list (GET /v1/models)"]
+      : config.provider === 'meta'
+        ? ['META_MODEL_API_KEY', 'META_MODEL', 'META_BASE_URL', "Meta's docs"]
+        : ['ANTHROPIC_API_KEY', 'PLANNER_MODEL', 'the API address', "Anthropic's docs"];
   if (/401|403|auth|unauthori[sz]ed|invalid.*key|forbidden/.test(m)) {
-    return 'The key was refused: check META_MODEL_API_KEY in .env (no quotes, no spaces) and that it is active.';
+    return `The key was refused: check ${key} in .env (no quotes, no spaces) and that it is active.`;
   }
   if (/404|not.?found|model/.test(m) && /model|404/.test(m)) {
-    return `The model name may be wrong: META_MODEL is "${config.model}". Use the exact name from Meta's docs.`;
+    return `The model name may be wrong: ${model} is "${config.model}". Use the exact name from ${docs}.`;
   }
   if (/429|rate|quota|overloaded/.test(m)) {
     return 'Rate limit or quota: wait a minute and run the check again, or check the plan limits.';
   }
   if (/unreachable|connect|enotfound|econnrefused|timeout|fetch failed/.test(m)) {
-    return `Cannot reach ${config.baseURL ?? 'the API'}: check the internet connection and META_BASE_URL.`;
+    return `Cannot reach ${config.baseURL ?? 'the API'}: check the internet connection and ${base}.`;
   }
   if (/400|invalid|schema|tool/.test(m)) {
     return 'The request was rejected; the detail above names the field. Send it to your developer to adapt Reality.';

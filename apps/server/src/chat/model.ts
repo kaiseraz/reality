@@ -38,12 +38,25 @@ export interface TurnResult {
   /** cut: it ran out of room mid-answer, so a tool call in it may be incomplete. */
   stop: 'tool_use' | 'end' | 'cut';
   model: string;
-  usage: { inputTokens: number; outputTokens: number };
+  usage: { inputTokens: number; outputTokens: number; cachedTokens?: number | undefined };
+}
+
+/**
+ * What a model is asked. `system` is the part of the instructions that stays the same from
+ * step to step and turn to turn; `volatile` is what changes (a notebook, a budget). The stable
+ * part goes first so that the provider's prompt cache can serve it: a turn sends the same
+ * instructions and tools up to thirty times, and a cached start costs a tenth.
+ */
+export interface TurnRequest {
+  system: string;
+  volatile?: string | undefined;
+  messages: AgentMessage[];
+  tools: ToolSpec[];
 }
 
 export interface AgentModel {
   readonly name: string;
-  turn(req: { system: string; messages: AgentMessage[]; tools: ToolSpec[] }): Promise<TurnResult>;
+  turn(req: TurnRequest): Promise<TurnResult>;
 }
 
 export class SdkAgentModel implements AgentModel {
@@ -62,13 +75,21 @@ export class SdkAgentModel implements AgentModel {
    * JSON string, a tool call with the wrong stop reason, an empty tool list; and it retries a
    * call that failed for a passing reason (rate limit, server error, network).
    */
-  async turn(req: { system: string; messages: AgentMessage[]; tools: ToolSpec[] }) {
+  async turn(req: TurnRequest): Promise<TurnResult> {
     for (let attempt = 0; ; attempt++) {
       try {
         const res = await this.client.messages.create({
           model: this.config.model,
           max_tokens: 16000,
-          system: req.system,
+          // Claude caches what is marked; Kimi and Meta cache a repeated start by themselves (and
+          // ignore or refuse markers), so there the stable part simply comes first.
+          system:
+            this.config.provider === 'anthropic'
+              ? [
+                  { type: 'text', text: req.system, cache_control: { type: 'ephemeral' } },
+                  ...(req.volatile ? [{ type: 'text' as const, text: req.volatile }] : []),
+                ]
+              : req.system + (req.volatile ?? ''),
           messages: req.messages as Anthropic.MessageParam[],
           ...(req.tools.length ? { tools: req.tools as Anthropic.Tool[] } : {}),
         });
@@ -89,7 +110,12 @@ export class SdkAgentModel implements AgentModel {
                 ? ('tool_use' as const)
                 : ('end' as const),
           model: res.model,
-          usage: { inputTokens: res.usage.input_tokens, outputTokens: res.usage.output_tokens },
+          usage: {
+            // Written to the cache is sent at (about) the full price; read from it is not.
+            inputTokens: res.usage.input_tokens + (res.usage.cache_creation_input_tokens ?? 0),
+            outputTokens: res.usage.output_tokens,
+            cachedTokens: res.usage.cache_read_input_tokens ?? 0,
+          },
         };
       } catch (err) {
         const e = asModelError(err, this.config.provider);
@@ -104,7 +130,8 @@ export class SdkAgentModel implements AgentModel {
 }
 
 /** Waits before the retries of a call that failed for a passing reason. */
-const RETRIES = [800, 2500];
+// An overloaded endpoint at night needs minutes, not seconds: nobody is there to press again.
+const RETRIES = [800, 2500, 10_000, 30_000];
 
 /** Tool arguments as an object, also when an endpoint sends them as a JSON string. */
 function toolInput(raw: unknown): Record<string, unknown> {
