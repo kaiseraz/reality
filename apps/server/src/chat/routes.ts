@@ -1,6 +1,7 @@
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
@@ -83,6 +84,15 @@ export function registerChatRoutes(
     const chat = await chatOf(req);
     if (!chat) return notFound(reply);
     const body = SendMessageRequest.parse(req.body);
+    // The bots read the person's files as they are now; a slow copy does not hold the message.
+    if (folders && chat.hostFolder) {
+      await Promise.race([
+        folders.refresh(chat).catch((err: unknown) => {
+          req.log.error({ err, chatId: chat.id }, 'project folder copy in');
+        }),
+        new Promise((r) => setTimeout(r, 20_000).unref()),
+      ]);
+    }
     await engine.userMessage(chat, body.text, body.sample);
     return reply.code(202).send(await stateFor(req, chat));
   });
@@ -180,6 +190,19 @@ export function registerChatRoutes(
   app.get('/api/folders/available', async (req) => ({
     available: !!folders && mayUseFolders(req),
   }));
+
+  /** The project folders this person worked in, for "open a project" on the start screen. */
+  app.get('/api/folders/recent', async (req, reply) => {
+    if (!folders || !mayUseFolders(req)) return notFound(reply);
+    const recent = await store.recentFolders(owner(req));
+    return {
+      folders: recent.map((f) => ({
+        ...f,
+        name: basename(f.path) || f.path,
+        exists: existsSync(f.path),
+      })),
+    };
+  });
 
   app.get('/api/folders', async (req, reply) => {
     if (!folders || !mayUseFolders(req)) return notFound(reply);

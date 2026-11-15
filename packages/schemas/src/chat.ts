@@ -350,6 +350,18 @@ export interface ChatSummary {
   homeBot?: string | null;
   updatedAt: string;
   last: string;
+  /** The project folder on the person's computer this chat works in, if any. */
+  folder?: string | null;
+}
+
+/** A project folder the person worked in, newest first. */
+export interface RecentFolder {
+  path: string;
+  name: string;
+  chats: number;
+  usedAt: string;
+  /** Still there on this computer. */
+  exists: boolean;
 }
 
 export interface ChatState extends ChatSummary {

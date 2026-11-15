@@ -4,7 +4,7 @@ import { api, type Health } from './api.ts';
 import { BotAvatar } from './bots/BotAvatar.tsx';
 import { BotFigure } from './bots/BotFigure.tsx';
 import { CommandMenu, matchingCommands, parseCommand, startMission } from './chat/commands.tsx';
-import { FolderChooser } from './chat/ProjectFolder.tsx';
+import { ProjectPicker, rememberedProject } from './ProjectPicker.tsx';
 import { BrandMark, Icon } from './ui/Icon.tsx';
 
 type FirstJob =
@@ -63,19 +63,25 @@ export function Home({
   const [submitting, setSubmitting] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [lead, setLead] = useState<BotView | null>(null);
-  // Like Claude Code: with the first message the explorer asks where the work is saved,
-  // and the message waits (the draft stays) until the folder is chosen.
-  const [awaitFolder, setAwaitFolder] = useState<FirstJob | null>(null);
-  // Only where a folder can be chosen (not on a server, not for other accounts) is it
-  // asked for; elsewhere the first message goes out at once. Until the server answers,
-  // the old behaviour (ask) holds.
-  const foldersCheck = useRef<Promise<boolean> | null>(null);
+  // Like Claude Code: the project is chosen before the first words, at the input. Only where
+  // folders can be chosen (not on a server, not for other accounts); null is a new project.
+  const [foldersOn, setFoldersOn] = useState(false);
+  const [project, setProject] = useState<string | null>(rememberedProject);
   const fileInput = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
-    foldersCheck.current = api.foldersAvailable().catch(() => true);
+    api
+      .foldersAvailable()
+      .then(setFoldersOn)
+      .catch(() => setFoldersOn(false));
   }, []);
+  // "New chat" in a project of the sidebar picks that project.
+  const [seenFocus, setSeenFocus] = useState(focusKey);
+  if (seenFocus !== focusKey) {
+    setSeenFocus(focusKey);
+    setProject(rememberedProject());
+  }
 
   useEffect(() => {
     api
@@ -131,19 +137,10 @@ export function Home({
       cmd?.name === 'mission'
         ? { kind: 'mission', goal: cmd.rest, botIds: lead ? [lead.id] : [] }
         : { kind: 'start', request: { request: draft.trim(), file: file ?? undefined } };
-    // The first message asks for its folder first where one can be chosen; then it goes
-    // out with it. Elsewhere it goes out at once.
-    setSubmitting('composer');
-    void (foldersCheck.current ?? Promise.resolve(true)).then((ask) => {
-      if (ask) {
-        setSubmitting(null);
-        setAwaitFolder(job);
-        return;
-      }
-      run(job).catch((err: unknown) =>
-        setSubmitError(err instanceof Error ? err.message : String(err)),
-      );
-    });
+    // The project chosen at the input goes with it; a new project gets its folder by itself.
+    run(job, foldersOn && project ? project : undefined).catch((err: unknown) =>
+      setSubmitError(err instanceof Error ? err.message : String(err)),
+    );
   };
 
   const onDrop = (e: DragEvent) => {
@@ -167,14 +164,6 @@ export function Home({
           <span className="home-word">Reality</span>
         </div>
         <p className="home-sub">{greeting()} How can I help?</p>
-
-        {awaitFolder && (
-          <FolderChooser
-            confirm={(path) => run(awaitFolder, path)}
-            onConfirmed={() => setAwaitFolder(null)}
-            onClose={() => setAwaitFolder(null)}
-          />
-        )}
 
         {healthError && (
           <p className="callout tone-bad home-notices" role="alert">
@@ -240,6 +229,7 @@ export function Home({
               aria-label="Dataset (CSV, optional)"
               onChange={(e) => setFile(e.target.files?.[0] ?? null)}
             />
+            {foldersOn && <ProjectPicker value={project} onChange={setProject} />}
             {file ? (
               <span className="file-chip">
                 <Icon name="file" />
@@ -256,7 +246,7 @@ export function Home({
                 </button>
               </span>
             ) : (
-              <span className="hint">Attach a CSV or drop it here</span>
+              !foldersOn && <span className="hint">Attach a CSV or drop it here</span>
             )}
             <span className="grow" />{' '}
             {lead && (

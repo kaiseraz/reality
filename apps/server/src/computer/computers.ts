@@ -108,6 +108,72 @@ json.dump(out, open('/to/out.json', 'w'))
 `;
 
 /**
+ * Copies the person's project folder into the chat's folder in the shared volume, so the bots
+ * work on their files. It sees the person's folder read-only, never follows a link, and runs
+ * without network. A file the bots changed since the last copy stays theirs: it comes back out
+ * beside the person's version. known.json holds the stamp of each file as the last copy left it.
+ */
+const IMPORT_SCRIPT = `
+import hashlib, json, os, shutil, sys
+os.umask(0)
+src, vol = '/src', '/vol'
+root = os.path.join(vol, sys.argv[1])
+known = json.load(open('/out/known.json'))
+SKIP = {'node_modules', '.git', '__pycache__', '.venv', 'venv', '.cache', '.reality'}
+MAX, TOTAL = 200 * 1024 * 1024, 2 * 1024 * 1024 * 1024
+owner = os.stat(vol)
+def own(p):
+    try:
+        os.chown(p, owner.st_uid, owner.st_gid)
+    except OSError:
+        pass
+def sha(p):
+    h = hashlib.sha256()
+    with open(p, 'rb') as c:
+        for b in iter(lambda: c.read(1 << 20), b''):
+            h.update(b)
+    return h.hexdigest()
+def dirs_to(d):
+    if os.path.isdir(d):
+        return
+    dirs_to(os.path.dirname(d))
+    os.mkdir(d)
+    own(d)
+def stamp(p):
+    st = os.lstat(p)
+    return '%d:%d' % (st.st_size, st.st_mtime_ns)
+out, total = [], 0
+for d, dirs, files in os.walk(src, followlinks=False):
+    dirs[:] = [x for x in dirs if x not in SKIP and not os.path.islink(os.path.join(d, x))]
+    for f in files:
+        p = os.path.join(d, f)
+        if os.path.islink(p) or not os.path.isfile(p) or f.endswith('.reality-tmp'):
+            continue
+        size = os.lstat(p).st_size
+        if size > MAX or total + size > TOTAL:
+            continue
+        rel = os.path.relpath(p, src)
+        to = os.path.join(root, rel)
+        h = sha(p)
+        if os.path.lexists(to):
+            if os.path.islink(to) or not os.path.isfile(to):
+                continue
+            if sha(to) == h:
+                out.append({'path': rel, 'size': size, 'stamp': stamp(to), 'sha': h})
+                continue
+            if known.get(rel) != stamp(to):
+                continue
+        dirs_to(os.path.dirname(to))
+        tmp = to + '.reality-tmp'
+        shutil.copyfile(p, tmp)
+        own(tmp)
+        os.replace(tmp, to)
+        out.append({'path': rel, 'size': size, 'stamp': stamp(to), 'sha': h})
+        total += size
+json.dump(out, open('/out/out.json', 'w'))
+`;
+
+/**
  * Hosts the browser contacts on its own (sign-in checks, updates, safe browsing). They stay
  * blocked unless allowed, but are not reported: the bot did not ask for them.
  */
@@ -790,6 +856,54 @@ export class BotComputers {
       300_000,
     );
     if (r.code !== 0) throw new ComputerError(`Project copy: ${r.stderr.trim().slice(0, 300)}`);
+  }
+
+  /**
+   * Copies the person's folder `from` into a chat's project folder (known.json in `dir`, out.json
+   * out). The container sees their folder read-only, the owner's shared volume and `dir`.
+   */
+  async importProject(
+    ownerId: string | null,
+    chatId: string,
+    from: string,
+    dir: string,
+  ): Promise<void> {
+    const r = await this.run(
+      [
+        'run',
+        '--rm',
+        '--network',
+        'none',
+        '--read-only',
+        '--user',
+        '0',
+        '--cap-drop',
+        'ALL',
+        '--cap-add',
+        'DAC_READ_SEARCH',
+        '--cap-add',
+        'DAC_OVERRIDE',
+        '--cap-add',
+        'CHOWN',
+        '--memory',
+        '512m',
+        '--label',
+        `reality.ns=${this.config.namespace}`,
+        '-v',
+        `${from}:/src:ro`,
+        '-v',
+        `${this.sharedVolume(ownerId)}:/vol`,
+        '-v',
+        `${dir}:/out`,
+        this.config.gatewayImage,
+        'python3',
+        '-c',
+        IMPORT_SCRIPT,
+        projectFolder(chatId).split('/').pop() ?? '',
+      ],
+      300_000,
+    );
+    if (r.code !== 0) throw new ComputerError(`Project copy in: ${r.stderr.trim().slice(0, 300)}`);
   }
 
   async stop(botId: string): Promise<void> {

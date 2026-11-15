@@ -145,8 +145,27 @@ export class ChatStore {
         homeBot: r.home_bot,
         updatedAt: r.updated_at.toISOString(),
         last: (r.last ?? '').slice(0, 140),
+        folder: r.host_folder,
       };
     });
+  }
+
+  /** The folders this person's chats worked in, the most recently used first. */
+  async recentFolders(
+    ownerId: string | null,
+    limit = 12,
+  ): Promise<{ path: string; chats: number; usedAt: string }[]> {
+    const { rows } = await this.pool.query<{ path: string; chats: string; used: Date }>(
+      `SELECT host_folder AS path, count(*) AS chats, max(updated_at) AS used
+         FROM chats WHERE owner_id IS NOT DISTINCT FROM $1 AND host_folder IS NOT NULL
+        GROUP BY host_folder ORDER BY used DESC LIMIT $2`,
+      [ownerId, limit],
+    );
+    return rows.map((r) => ({
+      path: r.path,
+      chats: Number(r.chats),
+      usedAt: r.used.toISOString(),
+    }));
   }
 
   /** Who takes part: hiring a team turns a direct chat with the lead into a group. */

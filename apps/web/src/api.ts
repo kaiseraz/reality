@@ -13,6 +13,7 @@ import type {
   CreateProjectRequest,
   ProjectSummary,
   ProjectTask,
+  RecentFolder,
   TaskEvent,
   TaskSpec,
   TaskStatus,
@@ -483,6 +484,11 @@ export const api = {
     fetch(`/api/folders${path ? `?path=${encodeURIComponent(path)}` : ''}`).then((r) =>
       json<FolderListing>(r),
     ),
+  /** The project folders this person worked in, newest first. */
+  recentFolders: () =>
+    fetch('/api/folders/recent')
+      .then((r) => json<{ folders: RecentFolder[] }>(r))
+      .then((r) => (Array.isArray(r.folders) ? r.folders : [])),
   chat: (id: string) => fetch(`/api/chats/${id}`).then((r) => json<ChatState>(r)),
   computers: () => fetch('/api/computers').then((r) => json<{ running: string[] }>(r)),
   computer: (botId: string) =>

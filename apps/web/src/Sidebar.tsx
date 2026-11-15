@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { BotView, ChatSummary } from '@reality/schemas';
 import { api, type Health } from './api.ts';
 import { BotAvatar, ROLE } from './bots/BotAvatar.tsx';
+import { nameOfPath, rememberProject } from './ProjectPicker.tsx';
 import { BrandMark, Icon } from './ui/Icon.tsx';
 import type { Route, ThemePref } from './ui/hooks.ts';
 import { relativeTime } from './ui/status.ts';
@@ -34,9 +35,45 @@ function useTeam() {
   return { bots, chats, loaded };
 }
 
+/** Chats by the project folder they work in, the most recently used project first. */
+export function byProject(chats: ChatSummary[]): {
+  projects: { path: string; name: string; chats: ChatSummary[] }[];
+  loose: ChatSummary[];
+} {
+  const groups = new Map<string, ChatSummary[]>();
+  const loose: ChatSummary[] = [];
+  for (const c of chats) {
+    if (!c.folder) {
+      loose.push(c);
+      continue;
+    }
+    groups.set(c.folder, [...(groups.get(c.folder) ?? []), c]);
+  }
+  return {
+    // Chats come newest first, so a project's first chat is its newest.
+    projects: [...groups.entries()].map(([path, list]) => ({
+      path,
+      name: nameOfPath(path),
+      chats: list,
+    })),
+    loose,
+  };
+}
+
+/** Projects stay folded (or not) across visits. */
+const FOLDED_KEY = 'reality.folded-projects';
+function foldedAtStart(): string[] {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(FOLDED_KEY) ?? '[]') as unknown;
+    return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Astra's sidebar: brand row, search, the team (bots with their figures and last words) or
- * the task history, a short navigation and the person at the bottom.
+ * Astra's sidebar: brand row, search, the chats by project (like Claude Code), a short
+ * navigation and the person at the bottom.
  */
 export function Sidebar({
   route,
@@ -78,6 +115,7 @@ export function Sidebar({
   const [gone, setGone] = useState<string[]>([]);
   const [menuChat, setMenuChat] = useState<string | null>(null);
   const [renamed, setRenamed] = useState<Record<string, string>>({});
+  const [folded, setFolded] = useState<string[]>(foldedAtStart);
   const byId = new Map(bots.map((b) => [b.id, b]));
   // Every conversation with words in it belongs in the list, not only the lead's jobs:
   // a direct chat with one employee (opened from its bot page) has no lead in botIds
@@ -92,9 +130,11 @@ export function Sidebar({
       (c) =>
         !needle ||
         c.title.toLowerCase().includes(needle) ||
-        (c.last ?? '').toLowerCase().includes(needle),
+        (c.last ?? '').toLowerCase().includes(needle) ||
+        (c.folder ?? '').toLowerCase().includes(needle),
     )
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  const { projects, loose } = byProject(leadChats);
   // Close the small menus on any click elsewhere.
   useEffect(() => {
     if (!menu && !menuChat) return;
@@ -105,6 +145,17 @@ export function Sidebar({
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
   }, [menu, menuChat]);
+
+  const fold = (path: string) =>
+    setFolded((f) => {
+      const next = f.includes(path) ? f.filter((x) => x !== path) : [...f, path];
+      try {
+        window.localStorage.setItem(FOLDED_KEY, JSON.stringify(next));
+      } catch {
+        // Private window: folding holds for this visit.
+      }
+      return next;
+    });
 
   const nav = (
     page: Route['page'],
@@ -204,6 +255,98 @@ export function Sidebar({
     );
   }
 
+  const chatRow = (c: ChatSummary, inProject: boolean) => {
+    const crew = c.botIds
+      .map((id) => byId.get(id))
+      .filter((b): b is BotView => b !== undefined)
+      .sort((a, b) => Number(b.isMain) - Number(a.isMain));
+    const title = renamed[c.id] ?? (c.title || c.last || 'New chat');
+    const firstBot = crew[0];
+    const sub =
+      c.botIds.length > 1
+        ? `${c.botIds.length} bots${c.last && c.last !== title ? ` · ${c.last}` : ''}`
+        : firstBot && !firstBot.isMain
+          ? `${firstBot.name} · direct`
+          : 'Your lead';
+    const chatActive = route.page === 'chat' && route.id === c.id;
+    return (
+      <li key={c.id} className={`chat-row ${inProject ? 'in-project' : ''}`}>
+        <button
+          className={`bot-row ${chatActive ? 'selected' : ''}`}
+          aria-current={chatActive ? 'page' : undefined}
+          onClick={() => go({ page: 'chat', id: c.id })}
+          title={title}
+        >
+          {crew.length <= 1 ? (
+            <span className="bot-row-fig">
+              {crew[0] && <BotAvatar bot={crew[0]} size={inProject ? 30 : 40} />}
+            </span>
+          ) : (
+            <span className="fig-stack" aria-hidden>
+              {crew.slice(0, 3).map((b) => (
+                <span key={b.id} className="fig-stack-item">
+                  <BotAvatar bot={b} size={23} showStatus={false} />
+                </span>
+              ))}
+              {crew.length > 3 && <span className="fig-stack-more">+{crew.length - 3}</span>}
+            </span>
+          )}
+          <span className="bot-row-text">
+            <span className="bot-row-name">
+              <span className="bot-row-title">{title}</span>
+            </span>
+            <span className="bot-row-line">{sub}</span>
+          </span>
+          <span className="meta">{relativeTime(c.updatedAt)}</span>
+        </button>
+        <button
+          className="chat-del"
+          aria-label="Chat options"
+          aria-expanded={menuChat === c.id}
+          title="Rename, change the bot or delete"
+          onClick={(e) => {
+            e.stopPropagation();
+            setMenuChat(menuChat === c.id ? null : c.id);
+          }}
+        >
+          <span className="dots-glyph" aria-hidden>
+            •••
+          </span>
+        </button>
+        {menuChat === c.id && (
+          <div className="chat-menu" role="menu" onClick={(e) => e.stopPropagation()}>
+            <button
+              role="menuitem"
+              onClick={() => {
+                setMenuChat(null);
+                const next = window.prompt('Rename this chat', title);
+                if (next?.trim() && next.trim() !== title) {
+                  setRenamed((r) => ({ ...r, [c.id]: next.trim() }));
+                  void api.renameChat(c.id, next.trim()).catch(() => undefined);
+                }
+              }}
+            >
+              <Icon name="edit" size={14} /> Rename chat
+            </button>
+            <button
+              role="menuitem"
+              className="danger"
+              onClick={() => {
+                setMenuChat(null);
+                if (!window.confirm('Delete this chat?')) return;
+                setGone((g) => [...g, c.id]);
+                void api.deleteChat(c.id).catch(() => undefined);
+                if (chatActive) go({ page: 'home' });
+              }}
+            >
+              <Icon name="x" size={14} /> Delete chat
+            </button>
+          </div>
+        )}
+      </li>
+    );
+  };
+
   return (
     <aside className={`sidebar ${open ? 'open' : ''}`} aria-label="navigation">
       <div className="side-top">
@@ -252,110 +395,59 @@ export function Sidebar({
       </label>
 
       <nav className="task-list" aria-label="conversations">
-        <>
-          <ul aria-label="Your conversations">
-            {leadChats.slice(0, 12).map((c) => {
-              const crew = c.botIds
-                .map((id) => byId.get(id))
-                .filter((b): b is BotView => b !== undefined)
-                .sort((a, b) => Number(b.isMain) - Number(a.isMain));
-              const title = renamed[c.id] ?? (c.title || c.last || 'New chat');
-              const firstBot = crew[0];
-              const sub =
-                c.botIds.length > 1
-                  ? `${c.botIds.length} bots${c.last && c.last !== title ? ` · ${c.last}` : ''}`
-                  : firstBot && !firstBot.isMain
-                    ? `${firstBot.name} · direct`
-                    : 'Your lead';
-              const chatActive = route.page === 'chat' && route.id === c.id;
-              return (
-                <li key={c.id} className="chat-row">
-                  <button
-                    className={`bot-row ${chatActive ? 'selected' : ''}`}
-                    aria-current={chatActive ? 'page' : undefined}
-                    onClick={() => go({ page: 'chat', id: c.id })}
-                    title={title}
-                  >
-                    {crew.length <= 1 ? (
-                      <span className="bot-row-fig">
-                        {crew[0] && <BotAvatar bot={crew[0]} size={40} />}
-                      </span>
-                    ) : (
-                      <span className="fig-stack" aria-hidden>
-                        {crew.slice(0, 3).map((b) => (
-                          <span key={b.id} className="fig-stack-item">
-                            <BotAvatar bot={b} size={23} showStatus={false} />
-                          </span>
-                        ))}
-                        {crew.length > 3 && (
-                          <span className="fig-stack-more">+{crew.length - 3}</span>
-                        )}
-                      </span>
-                    )}
-                    <span className="bot-row-text">
-                      <span className="bot-row-name">
-                        <span className="bot-row-title">{title}</span>
-                      </span>
-                      <span className="bot-row-line">{sub}</span>
-                    </span>
-                    <span className="meta">{relativeTime(c.updatedAt)}</span>
-                  </button>
-                  <button
-                    className="chat-del"
-                    aria-label="Chat options"
-                    aria-expanded={menuChat === c.id}
-                    title="Rename, change the bot or delete"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setMenuChat(menuChat === c.id ? null : c.id);
-                    }}
-                  >
-                    <span className="dots-glyph" aria-hidden>
-                      •••
-                    </span>
-                  </button>
-                  {menuChat === c.id && (
-                    <div className="chat-menu" role="menu" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        role="menuitem"
-                        onClick={() => {
-                          setMenuChat(null);
-                          const next = window.prompt('Rename this chat', title);
-                          if (next?.trim() && next.trim() !== title) {
-                            setRenamed((r) => ({ ...r, [c.id]: next.trim() }));
-                            void api.renameChat(c.id, next.trim()).catch(() => undefined);
-                          }
-                        }}
-                      >
-                        <Icon name="edit" size={14} /> Rename chat
-                      </button>
-                      <button
-                        role="menuitem"
-                        className="danger"
-                        onClick={() => {
-                          setMenuChat(null);
-                          if (!window.confirm('Delete this chat?')) return;
-                          setGone((g) => [...g, c.id]);
-                          void api.deleteChat(c.id).catch(() => undefined);
-                          if (chatActive) go({ page: 'home' });
-                        }}
-                      >
-                        <Icon name="x" size={14} /> Delete chat
-                      </button>
-                    </div>
+        {projects.map((p) => {
+          // A search opens every project that has a match.
+          const shut = !needle && folded.includes(p.path);
+          const shown = needle ? p.chats : p.chats.slice(0, 5);
+          return (
+            <section key={p.path} className="project-group" aria-label={`Project ${p.name}`}>
+              <div className="project-head">
+                <button
+                  className="project-head-name"
+                  aria-expanded={!shut}
+                  title={p.path}
+                  onClick={() => fold(p.path)}
+                >
+                  <span className={`project-head-caret ${shut ? 'shut' : ''}`} aria-hidden>
+                    ▾
+                  </span>
+                  <Icon name="folder" size={14} />
+                  <span className="project-head-title">{p.name}</span>
+                </button>
+                <button
+                  className="btn-ghost btn-icon project-head-new"
+                  aria-label={`New chat in ${p.name}`}
+                  title={`New chat in ${p.name}`}
+                  onClick={() => {
+                    rememberProject(p.path);
+                    onNewTask();
+                  }}
+                >
+                  <Icon name="plus" size={14} />
+                </button>
+              </div>
+              {!shut && (
+                <ul aria-label={`Chats in ${p.name}`}>
+                  {shown.map((c) => chatRow(c, true))}
+                  {p.chats.length > shown.length && (
+                    <li className="bot-tasks-more">+{p.chats.length - shown.length} more</li>
                   )}
-                </li>
-              );
-            })}
-            {leadChats.length > 12 && (
-              <li className="bot-tasks-more">+{leadChats.length - 12} more</li>
-            )}
-          </ul>
-          {teamLoaded && leadChats.length === 0 && !needle && (
-            <p className="empty-list">No chats yet — start one with +.</p>
-          )}
-          {needle && leadChats.length === 0 && <p className="empty-list">Nothing matches “{q}”.</p>}
-        </>
+                </ul>
+              )}
+            </section>
+          );
+        })}
+        {projects.length > 0 && loose.length > 0 && (
+          <span className="project-loose-head">Chats</span>
+        )}
+        <ul aria-label="Your conversations">
+          {loose.slice(0, 12).map((c) => chatRow(c, false))}
+          {loose.length > 12 && <li className="bot-tasks-more">+{loose.length - 12} more</li>}
+        </ul>
+        {teamLoaded && leadChats.length === 0 && !needle && (
+          <p className="empty-list">No chats yet — start one with +.</p>
+        )}
+        {needle && leadChats.length === 0 && <p className="empty-list">Nothing matches “{q}”.</p>}
       </nav>
 
       <div className="sidebar-foot">

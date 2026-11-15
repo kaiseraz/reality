@@ -40,7 +40,19 @@ interface Remembered {
   /** Where it is in the person's folder, relative to it. */
   as: string;
   state: FileState;
+  /** The person's own file, copied in for the bots: not news in the list of what arrived. */
+  imported?: boolean;
 }
+
+interface Imported {
+  path: string;
+  size: number;
+  stamp: string;
+  sha: string;
+}
+
+/** The person's folder is copied in again on a message at most this often. */
+const MIRROR_MS = 15_000;
 type FileState = 'copied' | 'beside-yours' | 'too-big' | 'waiting';
 
 interface Exported {
@@ -124,6 +136,8 @@ export class ProjectFolders {
       dataDir: string;
       /** Where a new project's folder goes; by default the person's documents. */
       root?: string;
+      /** How often a message copies the person's folder in again (default 15 s). */
+      mirrorMs?: number;
       log?: { error: (o: object, m: string) => void };
     },
   ) {}
@@ -152,12 +166,70 @@ export class ProjectFolders {
 
   /** One copy at a time per chat. */
   sync(chatId: string): Promise<void> {
+    return this.queue(chatId, () => this.syncNow(chatId));
+  }
+
+  private queue(chatId: string, work: () => Promise<void>): Promise<void> {
     const before = this.running.get(chatId) ?? Promise.resolve();
-    const run = before.catch(() => undefined).then(() => this.syncNow(chatId));
+    const run = before.catch(() => undefined).then(work);
     this.running.set(chatId, run);
     return run.finally(() => {
       if (this.running.get(chatId) === run) this.running.delete(chatId);
     });
+  }
+
+  private mirrored = new Map<string, number>();
+
+  /**
+   * Before the bots read: what the person changed in their folder is copied in. Called on every
+   * message; a copy that just ran (or is running) counts.
+   */
+  refresh(chat: Chat): Promise<void> {
+    if (!chat.hostFolder) return Promise.resolve();
+    const last = this.mirrored.get(chat.id) ?? 0;
+    if (Date.now() - last < (this.deps.mirrorMs ?? MIRROR_MS))
+      return this.running.get(chat.id) ?? Promise.resolve();
+    this.mirrored.set(chat.id, Date.now());
+    return this.queue(chat.id, () => this.mirrorNow(chat.id));
+  }
+
+  /**
+   * Copies the person's folder into the bots' project folder. What came in is remembered as
+   * Reality's own copy of it: when the bots change it, it goes back over the original, unless the
+   * person changed that too; then it lands beside it.
+   */
+  private async mirrorNow(chatId: string): Promise<void> {
+    const chat = await this.deps.store.get(chatId);
+    const host = chat?.hostFolder;
+    if (!chat || !host || !existsSync(host)) return;
+    const known = await this.remembered(chat.id);
+    const stamps = Object.fromEntries(
+      Object.entries(known).flatMap(([path, r]) => (r.stamp ? [[path, r.stamp]] : [])),
+    );
+    const temp = await mkdtemp(join(tmpdir(), 'reality-import-'));
+    try {
+      await chmod(temp, 0o777);
+      await writeFile(join(temp, 'known.json'), JSON.stringify(stamps));
+      await this.deps.computers.importProject(chat.ownerId, chat.id, host, temp);
+      const list = JSON.parse(await readFile(join(temp, 'out.json'), 'utf8')) as Imported[];
+      for (const e of list) {
+        const was = known[e.path];
+        // Reality's own file, unchanged by the person, stays Reality's.
+        const ours = was && !was.imported && was.written === e.sha;
+        known[e.path] = {
+          ...(was ?? {}),
+          stamp: e.stamp,
+          written: e.sha,
+          size: e.size,
+          as: was?.as ?? e.path,
+          state: ours ? was.state : 'copied',
+          ...(ours ? {} : { imported: true }),
+        };
+      }
+      await this.remember(chat.id, known);
+    } finally {
+      await rm(temp, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 
   private async syncNow(chatId: string): Promise<void> {
@@ -192,6 +264,7 @@ export class ProjectFolders {
             e.sha,
             known[e.path],
           );
+          // Changed by the bots: no longer only the person's own file.
           known[e.path] = { ...placed, stamp: e.stamp, size: e.size };
         }
       }
@@ -304,7 +377,10 @@ export class ProjectFolders {
     await this.remember(chat.id, known);
   }
 
-  /** A folder the person chose. Everything is copied there on the next round. */
+  /**
+   * A folder the person chose: what is in it is copied in for the bots first, then what the bots
+   * made goes out to it.
+   */
   async choose(chat: Chat, path: string): Promise<string> {
     const problem = folderProblem(path);
     if (problem) throw new FolderError(problem);
@@ -314,9 +390,12 @@ export class ProjectFolders {
     });
     await this.deps.store.setHostFolder(chat.id, clean);
     await this.remember(chat.id, {});
-    void this.sync(chat.id).catch((err: unknown) => {
-      this.deps.log?.error({ err, chatId: chat.id }, 'project folder sync');
-    });
+    this.mirrored.set(chat.id, Date.now());
+    void this.queue(chat.id, () => this.mirrorNow(chat.id))
+      .then(() => this.sync(chat.id))
+      .catch((err: unknown) => {
+        this.deps.log?.error({ err, chatId: chat.id }, 'project folder sync');
+      });
     return clean;
   }
 
@@ -325,6 +404,7 @@ export class ProjectFolders {
     return {
       path: chat.hostFolder,
       files: Object.values(known)
+        .filter((r) => !r.imported)
         .map((r) => ({ path: r.as, size: r.size, state: r.state }))
         .sort((a, b) => a.path.localeCompare(b.path)),
     };

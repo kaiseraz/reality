@@ -1,3 +1,4 @@
+import { basename } from 'node:path';
 import {
   TERMINAL_STATUSES,
   type BotLesson,
@@ -2671,7 +2672,12 @@ ${folder} is shared by everyone in this chat, on every computer, and what is in 
 - Read what a teammate made here instead of asking for it to be sent.
 - A checked board or assembly from the lab lands in results/<engine>/ here by itself, the newest one replacing the one before.
 - When a contract names a file, give its full path in this folder.
-- Do not say where a file is on your computer; say what you made. The person finds it in their folder.`;
+- Do not say where a file is on your computer; say what you made. The person finds it in their folder.${
+    chat.hostFolder
+      ? `
+- This chat works in the person's own project "${basename(chat.hostFolder)}": its files are already in this folder, copied in fresh before each of their messages. Look at what is there before you start, and work on those files instead of starting over. What you change goes back to their folder; a file they changed themselves meanwhile is never overwritten, your version lands beside it.`
+      : ''
+  }`;
 }
 
 function transcriptLine(m: ChatMessage, team: BotView[]): string {

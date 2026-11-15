@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type pg from 'pg';
@@ -132,5 +133,113 @@ describe('copying to the person', () => {
     expect(chat.hostFolder).toBeNull();
     chat = before;
     expect(existsSync(before.hostFolder ?? '')).toBe(true);
+  });
+});
+
+describe('working in the person’s own project', () => {
+  let base = '';
+  let host = '';
+  let folders: ProjectFolders;
+  let chat: Chat;
+  /** What the copy-in container would report, and what the bots changed for the copy-out. */
+  let imported: { path: string; text: string; stamp: string }[] = [];
+  let changed: { path: string; text: string; stamp: string }[] = [];
+  let seenKnown: Record<string, string> = {};
+  const sha = (t: string) => createHash('sha256').update(t).digest('hex');
+
+  beforeAll(async () => {
+    base = await mkdtemp(join(tmpdir(), 'reality-project-'));
+    host = join(base, 'my-app');
+    await mkdir(host, { recursive: true });
+    await writeFile(join(host, 'notes.md'), 'v1');
+    chat = {
+      id: '22222222-bbbb',
+      ownerId: null,
+      kind: 'dm',
+      title: 'App',
+      botIds: [],
+      hostFolder: null,
+      updatedAt: '',
+    };
+    const computers = {
+      importProject: async (_o: unknown, _c: string, from: string, dir: string) => {
+        expect(from).toBe(host);
+        seenKnown = JSON.parse(await readFile(join(dir, 'known.json'), 'utf8')) as Record<
+          string,
+          string
+        >;
+        const out = imported.map((f) => ({
+          path: f.path,
+          size: f.text.length,
+          stamp: f.stamp,
+          sha: sha(f.text),
+        }));
+        await writeFile(join(dir, 'out.json'), JSON.stringify(out));
+      },
+      exportProject: async (_o: unknown, _c: string, dir: string) => {
+        const out = await Promise.all(
+          changed.map(async (f, i) => {
+            await writeFile(join(dir, 'files', String(i)), f.text);
+            return {
+              path: f.path,
+              size: f.text.length,
+              stamp: f.stamp,
+              sha: sha(f.text),
+              file: i,
+            };
+          }),
+        );
+        await writeFile(join(dir, 'out.json'), JSON.stringify(out));
+      },
+    } as unknown as BotComputers;
+    folders = new ProjectFolders({
+      pool: { query: () => Promise.resolve({ rows: [] }) } as unknown as pg.Pool,
+      store: {
+        get: () => Promise.resolve(chat),
+        subject: () => Promise.resolve(chat.title),
+        setHostFolder: (_: string, path: string) => {
+          chat = { ...chat, hostFolder: path };
+          return Promise.resolve();
+        },
+      } as unknown as ChatStore,
+      computers,
+      files: {} as FileStore,
+      dataDir: join(base, 'data'),
+      root: join(base, 'Reality'),
+      mirrorMs: 0,
+    });
+  });
+  afterAll(async () => {
+    await rm(base, { recursive: true, force: true });
+  });
+
+  it('gives the bots the person’s files, without listing them as something that arrived', async () => {
+    imported = [{ path: 'notes.md', text: 'v1', stamp: 's1' }];
+    await folders.choose(chat, host);
+    // choose copies in, then out, in the background; a sync after it waits for both.
+    await folders.sync(chat.id);
+    expect((await folders.status(chat)).files).toEqual([]);
+    expect(await readFile(join(host, 'notes.md'), 'utf8')).toBe('v1');
+  });
+
+  it('brings a file the bots changed back over the original', async () => {
+    changed = [{ path: 'notes.md', text: 'v2', stamp: 's2' }];
+    await folders.sync(chat.id);
+    expect(await readFile(join(host, 'notes.md'), 'utf8')).toBe('v2');
+    expect((await folders.status(chat)).files).toEqual([
+      { path: 'notes.md', size: 2, state: 'copied' },
+    ]);
+  });
+
+  it('tells the copy-in what the bots last left, and keeps what the person changed', async () => {
+    imported = [];
+    await folders.refresh(chat);
+    // The copy-in learns the bots' last stamp: a file still like that may take the person's version.
+    expect(seenKnown).toMatchObject({ 'notes.md': 's2' });
+    await writeFile(join(host, 'notes.md'), 'mine');
+    changed = [{ path: 'notes.md', text: 'v3', stamp: 's3' }];
+    await folders.sync(chat.id);
+    expect(await readFile(join(host, 'notes.md'), 'utf8')).toBe('mine');
+    expect(await readFile(join(host, 'notes (Reality).md'), 'utf8')).toBe('v3');
   });
 });

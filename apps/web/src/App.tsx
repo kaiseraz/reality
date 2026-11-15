@@ -131,20 +131,13 @@ export function App({
     return () => clearInterval(timer);
   }, [loadTasks]);
 
-  /** The one entry point: a fresh chat with the lead, which decides what the job needs. */
+  /**
+   * The one entry point, like Claude Code: the start screen, where the project is chosen at the
+   * input; the first message makes a fresh chat with the lead there.
+   */
   const newTask = useCallback(() => {
-    void (async () => {
-      try {
-        const bots = await api.bots();
-        const lead = bots.find((b) => b.isMain) ?? bots[0];
-        if (!lead) throw new Error('No lead bot yet.');
-        const chat = await api.createChat('New chat', lead.id);
-        go({ page: 'chat', id: chat.id });
-      } catch {
-        go({ page: 'home' });
-        setFocusKey((k) => k + 1);
-      }
-    })();
+    go({ page: 'home' });
+    setFocusKey((k) => k + 1);
   }, [go]);
 
   /**

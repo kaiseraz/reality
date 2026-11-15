@@ -3,21 +3,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TaskEvent } from '@reality/schemas';
 import type { TaskDetail } from './api.ts';
 import { App } from './App.tsx';
+import { byProject } from './Sidebar.tsx';
 import { relativeTime } from './ui/status.ts';
 import { formatCell } from './workspace/components/DataTable.tsx';
 import { progressOf } from './workspace/TaskHeader.tsx';
-
-/** "Use this folder" in the folder dialog, once its listing has loaded. */
-async function useFolder() {
-  const use = await screen.findByRole('button', { name: 'Use this folder' });
-  await waitFor(() => expect((use as HTMLButtonElement).disabled).toBe(false));
-  fireEvent.click(use);
-}
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   window.location.hash = '';
+  window.localStorage.clear();
 });
 
 const task = (status: string, extra: Partial<TaskDetail> = {}) =>
@@ -73,8 +68,33 @@ describe('display formatting', () => {
   });
 });
 
+describe('the sidebar by project', () => {
+  it('groups chats under the folder they work in, the newest project first', () => {
+    const chat = (id: string, folder: string | null) => ({
+      id,
+      kind: 'dm' as const,
+      title: id,
+      botIds: [],
+      updatedAt: '',
+      last: '',
+      folder,
+    });
+    const { projects, loose } = byProject([
+      chat('a', 'C:\\work\\app'),
+      chat('b', null),
+      chat('c', '/home/me/site'),
+      chat('d', 'C:\\work\\app'),
+    ]);
+    expect(projects.map((p) => [p.name, p.chats.map((c) => c.id)])).toEqual([
+      ['app', ['a', 'd']],
+      ['site', ['c']],
+    ]);
+    expect(loose.map((c) => c.id)).toEqual(['b']);
+  });
+});
+
 describe('start screen', () => {
-  it('picks the folder with the first message, sends a question to a fresh lead chat, and a /mission starts the team on its goal', async () => {
+  it('works in the project chosen at the input: a question goes to a fresh lead chat there, and a /mission starts the team on its goal', async () => {
     const calls: string[] = [];
     const leadId = '22222222-2222-4222-8222-222222222222';
     const chatId = '33333333-3333-4333-8333-333333333333';
@@ -88,8 +108,10 @@ describe('start screen', () => {
         if (url === '/api/health')
           return Response.json({ status: 'ok', planner: 'rules', sandboxProblem: null });
         if (url === '/api/folders/available') return Response.json({ available: true });
-        if (url === '/api/folders')
-          return Response.json({ path: 'C:\\proj', parent: null, dirs: [], roots: [] });
+        if (url === '/api/folders/recent')
+          return Response.json({
+            folders: [{ path: 'C:\\proj', name: 'proj', chats: 1, usedAt: '', exists: true }],
+          });
         if (url === '/api/samples')
           return Response.json([
             { id: 'bike', title: 'Bike sharing', description: 'd', question: 'Q?', source: 's' },
@@ -127,15 +149,18 @@ describe('start screen', () => {
     expect(screen.queryByText('Bike sharing')).toBeNull();
     expect((await screen.findAllByRole('img', { name: /^Reality/ })).length).toBeGreaterThan(0);
     expect(document.querySelector('.home-hero .bot-figure')).toBeTruthy();
+    // Like Claude Code: the project first, at the input.
+    fireEvent.click(await screen.findByRole('button', { name: /new project/i }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /^proj/ }));
     fireEvent.change(box, { target: { value: 'How strong is the seasonal cycle?' } });
-    // Enter opens the folder explorer first, like in Claude Code; nothing runs yet.
     fireEvent.keyDown(box, { key: 'Enter' });
-    expect(posts(calls)).toEqual([]);
-    // The chosen folder goes on the fresh chat, then the message goes out — never in an older chat.
-    await useFolder();
+    // The project goes on the fresh chat, then the message goes out — never in an older chat.
     await waitFor(() => expect(window.location.hash).toBe(`#/chat/${chatId}`));
     expect(posts(calls)).toEqual(['POST /api/chats', `POST /api/chats/${chatId}/messages`]);
-    expect(calls).toContain(`PUT /api/chats/${chatId}/folder`);
+    expect(calls.indexOf(`PUT /api/chats/${chatId}/folder`)).toBeLessThan(
+      calls.indexOf(`POST /api/chats/${chatId}/messages`),
+    );
+    expect(calls.indexOf(`PUT /api/chats/${chatId}/folder`)).toBeGreaterThan(-1);
     expect(calls.some((c) => c.includes(`/api/bots/${leadId}/chat`))).toBe(false);
 
     window.location.hash = '';
@@ -144,8 +169,7 @@ describe('start screen', () => {
     expect(await screen.findByText('Work on it overnight')).toBeTruthy();
     fireEvent.change(again, { target: { value: '/mission Find the best lipase for biodiesel' } });
     fireEvent.keyDown(again, { key: 'Enter' });
-    // The mission asks for its folder too, before the team works.
-    await useFolder();
+    // The project stays chosen: the mission works in it too.
     await waitFor(() => expect(window.location.hash).toBe(`#/chat/${missionChat}`));
     expect(missionBody).toMatchObject({
       goal: 'Find the best lipase for biodiesel',

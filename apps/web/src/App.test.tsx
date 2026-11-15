@@ -5,6 +5,7 @@ import { App } from './App.tsx';
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  window.localStorage.clear();
 });
 
 describe('App', () => {
@@ -38,21 +39,24 @@ describe('App', () => {
 });
 
 describe('task composer', () => {
-  it('asks for the folder with the first message, shows a failed submission and keeps the draft', async () => {
-    const { fireEvent, waitFor } = await import('@testing-library/react');
-    const folders = {
-      path: 'C:\\proj',
-      parent: null,
-      dirs: [],
-      roots: [{ name: 'C:\\', path: 'C:\\' }],
-    };
+  it('chooses the project at the input before the first words; a failed send keeps the draft', async () => {
+    const { fireEvent } = await import('@testing-library/react');
+    const calls: string[] = [];
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        if (String(input) === '/api/folders/available') return Response.json({ available: true });
-        if (String(input) === '/api/folders') return Response.json(folders);
+        const url = String(input);
+        calls.push(`${init?.method ?? 'GET'} ${url}`);
+        if (url === '/api/folders/available') return Response.json({ available: true });
+        if (url === '/api/folders/recent')
+          return Response.json({
+            folders: [
+              { path: 'C:\\proj', name: 'proj', chats: 2, usedAt: '', exists: true },
+              { path: 'C:\\gone', name: 'gone', chats: 1, usedAt: '', exists: false },
+            ],
+          });
         if (init?.method === 'POST') return new Response('{}', { status: 502 });
-        return String(input) === '/api/health'
+        return url === '/api/health'
           ? Response.json({
               status: 'ok',
               configured: { database: true, llm: true },
@@ -62,14 +66,19 @@ describe('task composer', () => {
       }),
     );
     render(<App />);
+    // A new project until one is chosen; a recent one is picked from the input itself.
+    fireEvent.click(await screen.findByRole('button', { name: /new project/i }));
+    expect(
+      (screen.getByRole('menuitemradio', { name: /gone/ }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /^proj/ }));
+    expect(screen.getByRole('button', { name: /^proj/ })).toBeTruthy();
     const box = screen.getByLabelText(/what do you want/i);
     fireEvent.change(box, { target: { value: 'Analyse my data' } });
-    // Enter opens the folder explorer first; nothing is sent until a folder is chosen.
+    // No dialog after the words: the message goes straight out (and here the server refuses it).
     fireEvent.click(screen.getByRole('button', { name: 'Send to your lead' }));
-    const use = await screen.findByRole('button', { name: 'Use this folder' });
-    await waitFor(() => expect((use as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(use);
     expect((await screen.findByRole('alert')).textContent).toMatch(/could not send/i);
+    expect(screen.queryByRole('button', { name: 'Use this folder' })).toBeNull();
     expect((box as HTMLTextAreaElement).value).toBe('Analyse my data');
   });
 
