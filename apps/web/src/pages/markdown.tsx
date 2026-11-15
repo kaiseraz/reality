@@ -107,9 +107,22 @@ export function Markdown({ text }: { text: string }) {
     }
     if (/^\s*([-*]|\d+\.)\s+/.test(line)) {
       const ordered = /^\s*\d+\./.test(line);
+      const first = Number(/^\s*(\d+)\./.exec(line)?.[1] ?? 1);
       const items: ReactNode[][] = [];
-      while (i < lines.length && /^\s*([-*]|\d+\.)\s+|^\s{2,}\S/.test(lines[i] ?? '')) {
-        const l = lines[i] ?? '';
+      const sameKind = (l: string) => (ordered ? /^\s*\d+\.\s+/.test(l) : /^\s*[-*]\s+/.test(l));
+      while (i < lines.length) {
+        let l = lines[i] ?? '';
+        // Items written with a blank line between them are still one list: "1. … 2. … 3."
+        // must not show as three lists that each start at 1.
+        if (!l.trim()) {
+          let j = i;
+          while (j < lines.length && !(lines[j] ?? '').trim()) j++;
+          if (j < lines.length && sameKind(lines[j] ?? '')) {
+            i = j;
+            l = lines[i] ?? '';
+          } else break;
+        }
+        if (!/^\s*([-*]|\d+\.)\s+|^\s{2,}\S/.test(l)) break;
         const k = key();
         if (/^\s*([-*]|\d+\.)\s+/.test(l)) {
           items.push(inline(l.replace(/^\s*([-*]|\d+\.)\s+/, ''), k));
@@ -122,7 +135,15 @@ export function Markdown({ text }: { text: string }) {
       }
       const k = key();
       const lis = items.map((c, j) => <li key={`${k}-${j}`}>{c}</li>);
-      blocks.push(ordered ? <ol key={k}>{lis}</ol> : <ul key={k}>{lis}</ul>);
+      blocks.push(
+        ordered ? (
+          <ol key={k} {...(first !== 1 ? { start: first } : {})}>
+            {lis}
+          </ol>
+        ) : (
+          <ul key={k}>{lis}</ul>
+        ),
+      );
       continue;
     }
     if (line.startsWith('>')) {

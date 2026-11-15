@@ -143,10 +143,34 @@ const MAKES = new Set(['computer_write', 'computer_open', 'share_file']);
 const PROVE_IT =
   'You made something on your computer and are about to report it, but code has not checked it. First call check_work with a command that tests the result from the raw file (count, parse, recompute, run it), not only that a file exists. Then report what passed and what the check showed.';
 const CLOSE_TURN =
-  'Stop here and write to the person now, without tools: what you found, or what you did and how far it got, and what is missing if it is not finished. Plain words, no plans for later unless you say it is unfinished.';
+  'Stop here and write to the person now, without tools. They have seen none of your words from this turn: nothing you wrote is above, so write the whole answer, never "see above". What you found, or what you did and how far it got, and what is missing if it is not finished. Plain words, no plans for later unless you say it is unfinished.';
 /** When even that brings no words. A person must never be left with silence. */
 const NO_WORDS =
   'I stopped before I had an answer for you. Tell me to go on and I will pick it up.';
+
+/** A paragraph that is the bot thinking about its work, not telling the person anything. */
+const THOUGHT =
+  /^(?:(?:ok(?:ay)?|alright|great|good|so)[,.!]?\s+)?(?:i (?:now )?(?:have|got|['’]ve got|['’]ve) enough\b|(?:let me|now i['’]?ll|i['’]?ll now|next,? i['’]?ll)\b|(?:here['’]?s|here is|below is) (?:the|my|a) [^\n]{0,60}:\s*$)/i;
+
+/**
+ * The answer without the thoughts the model wrote before it. Only whole paragraphs at the very
+ * start go, only while an answer remains after them: a message that is all one paragraph stays
+ * as it is.
+ */
+export function withoutPreamble(text: string): string {
+  const parts = text.split(/\n\s*\n/);
+  let start = 0;
+  const thought = (p: string) => p.length <= 400 && THOUGHT.test(p);
+  while (start < parts.length - 1 && thought((parts[start] ?? '').trim())) start++;
+  return start ? parts.slice(start).join('\n\n').trim() : text;
+}
+/** The pass marker belongs to Reality, never to the person: "Nothing left to do — [PASS]." */
+export function withoutPass(text: string): string {
+  return text
+    .replace(/\s*[—–-]?\s*\[PASS\][.!]?/gu, '')
+    .replace(/[\s—–-]+$/u, '')
+    .trim();
+}
 const LOOK_BACK =
   'You worked on your desktop. Look at the screen (the newest picture, or computer_screen if you have none). Did it do what you meant? A click that changed nothing has missed: use click_text, or aim again at the centre of the button. If the job you were given is not finished, go on with the next action now, with tools. Reply in words only when it is finished or you cannot go on, and then say exactly what the screen shows.';
 /**
@@ -1701,6 +1725,9 @@ export class ChatEngine {
           .trim();
         finalText = words && !words.startsWith(PASS) ? words : NO_WORDS;
       }
+      // A model that may not think aloud says its thoughts first ("I have enough material.
+      // Here's the answer:"): the person gets the answer, not the thoughts.
+      if (finalText) finalText = withoutPreamble(withoutPass(finalText)) || NO_WORDS;
       // One message per turn: the last thing the bot had to say, and only if it is not
       // a repeat of what it already said (retry turns tend to re-post the same line).
       const addressed = finalText ? mentions(finalText, team).filter((x) => x.id !== bot.id) : [];
@@ -2654,6 +2681,7 @@ This is a team room, not a queue of assistants: the others read every message, a
 # How you write
 - The way people text each other: one or two short sentences, everyday words, in the language the user writes in. No headings, no long lists, no dashes between clauses.
 - Write only when someone needs it: an answer to what was asked, a result, a question for a teammate, or a problem you cannot solve alone. Otherwise reply only ${PASS}.
+- The person reads your message exactly as you write it: start with the answer itself. No words about your work before it ("I have enough material", "Here's the short answer:", "Let me sum up"), and no switching languages for them.
 - Say what came of the work, never what you are about to do or what is running. "Board's done, 0 DRC errors" is a message. "I'm rebuilding it now" or "the task is running" is not: the person sees your work on your screen.
 - Repair quietly. Paths, retries and failed checks are not news. Read the reason a check gives and fix that; never copy a file to many places to see what sticks. If the same check fails twice, tell the lead in one sentence exactly what is wrong.
 - In a group, a message from a teammate is a message to you: reply to it directly, in your own words, without waiting for the user to route it. A specialist's message must go to someone (@Name) or answer someone: anything else stays out of the chat.

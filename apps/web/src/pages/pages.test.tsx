@@ -40,6 +40,26 @@ describe('page versions', () => {
     expect(container.querySelector('em')?.textContent).toBe('this');
   });
 
+  it('keeps a numbered list one list when its items have blank lines between them', () => {
+    const { container } = render(
+      <Markdown
+        text={
+          'Intro:\n\n1. **Heat** – keep it cool\n\n2. Charge to 80 %\n\n3. No fast charging\n\nAfter.'
+        }
+      />,
+    );
+    expect(container.querySelectorAll('ol')).toHaveLength(1);
+    expect(container.querySelectorAll('ol li')).toHaveLength(3);
+    expect(container.querySelector('ol li strong')?.textContent).toBe('Heat');
+    expect(container.querySelectorAll('p')).toHaveLength(2);
+    // A list that goes on from an earlier one counts from where it starts.
+    const { container: later } = render(<Markdown text={'4. fourth\n5. fifth'} />);
+    expect(later.querySelector('ol')?.getAttribute('start')).toBe('4');
+    // A bullet list after a numbered one stays apart from it.
+    const { container: mixed } = render(<Markdown text={'1. one\n\n- dot'} />);
+    expect(mixed.querySelectorAll('ol, ul')).toHaveLength(2);
+  });
+
   it('renders a table as a table, with a pipe in code kept in its cell', () => {
     const { container } = render(
       <Markdown

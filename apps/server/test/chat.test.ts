@@ -7,6 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { BotView, ChatState } from '@reality/schemas';
 import { buildApp } from '../src/app.ts';
+import { withoutPass, withoutPreamble } from '../src/chat/engine.ts';
 import type { AgentMessage, AgentModel, Block, TurnResult } from '../src/chat/model.ts';
 import { loadConfig } from '../src/config.ts';
 import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
@@ -61,6 +62,36 @@ const WORKS = {
     },
   ],
 };
+
+describe('what a bot says', () => {
+  it('never shows the pass marker to the person', () => {
+    expect(withoutPass('Die Antwort steht. Es gibt nichts mehr zu tun — [PASS].')).toBe(
+      'Die Antwort steht. Es gibt nichts mehr zu tun',
+    );
+    expect(withoutPass('[PASS]')).toBe('');
+    expect(withoutPass('Plain answer.')).toBe('Plain answer.');
+  });
+
+  it('drops the thoughts before an answer, and only those', () => {
+    expect(withoutPreamble('I have enough material.\n\nHere is the answer:\n\nDrei Punkte.')).toBe(
+      'Drei Punkte.',
+    );
+    expect(withoutPreamble('Okay, let me sum up.\n\n42 studies found it.')).toBe(
+      '42 studies found it.',
+    );
+    // One paragraph is the answer, however it starts.
+    expect(withoutPreamble('I have enough to say: it works.')).toBe(
+      'I have enough to say: it works.',
+    );
+    // A paragraph that says something stays, also when it begins like one.
+    expect(withoutPreamble('Here is the result: 42 °C.\n\nMore below.')).toBe(
+      'Here is the result: 42 °C.\n\nMore below.',
+    );
+    expect(withoutPreamble('Die Antwort.\n\nHere’s the rest:\n\nx')).toBe(
+      'Die Antwort.\n\nHere’s the rest:\n\nx',
+    );
+  });
+});
 
 describe('chats with bots', () => {
   let runtime: Runtime;
@@ -144,6 +175,44 @@ describe('chats with bots', () => {
     expect(JSON.stringify(model.calls[0]?.messages)).toContain('What does research say');
   });
 
+  it('numbers sources through the whole chat, and the person gets the answer without the thoughts before it', async () => {
+    const pia = await newBot(app, 'Pia');
+    model.script('Pia', [
+      tool('search_literature', { query: 'street trees heat' }),
+      (messages) => {
+        // The second search goes on from the first: its study is S2, also in what the bot reads.
+        expect(JSON.stringify(messages)).toContain('[S1]');
+        return [
+          { type: 'tool_use', id: 't2', name: 'search_literature', input: { query: 'more' } },
+        ];
+      },
+      (messages) => {
+        expect(JSON.stringify(messages.at(-1))).toContain('[S2]');
+        return [
+          {
+            type: 'text',
+            text: 'I have enough well-cited material for a concise answer.\n\nHere’s the short answer:\n\nBäume kühlen Straßen deutlich [S1, S2].',
+          },
+        ];
+      },
+    ]);
+    const chat = (await app.inject({ url: `/api/bots/${pia.id}/chat` })).json<ChatState>();
+    await app.inject({
+      method: 'POST',
+      url: `/api/chats/${chat.id}/messages`,
+      payload: { text: 'Was sagt die Forschung zu Stadtbäumen?' },
+    });
+    await settle(runtime, chat.id);
+    const state = (await app.inject({ url: `/api/chats/${chat.id}` })).json<ChatState>();
+    const refs = state.messages
+      .flatMap((m) => (m.card?.kind === 'sources' ? m.card.items : []))
+      .map((i) => i.ref);
+    expect(refs).toEqual(['S1', 'S2']);
+    expect(state.messages.filter((m) => m.role === 'bot').at(-1)?.text).toBe(
+      'Bäume kühlen Straßen deutlich [S1, S2].',
+    );
+  });
+
   it('a person can put a file into a chat, and the bot is told of it', async () => {
     const ina = await newBot(app, 'Ina');
     const chat = (await app.inject({ url: `/api/bots/${ina.id}/chat` })).json<ChatState>();
@@ -200,6 +269,10 @@ describe('chats with bots', () => {
       say('I found one study on street trees.'),
     ]);
     expect(await ask('What is known?')).toBe('I found one study on street trees.');
+    // Words it wrote on the way were never shown: it is told so, so it does not say "see above".
+    expect(JSON.stringify(model.calls.at(-1)?.messages)).toContain(
+      'They have seen none of your words from this turn',
+    );
     // Out of steps: what stands is its report, not "now I look at the next page".
     model.script('Ivo', [
       ...Array.from({ length: 30 }, () =>

@@ -239,6 +239,19 @@ export class ChatStore {
     return toMessage(row);
   }
 
+  /**
+   * How many sources this chat has numbered so far. A new search goes on from there, so that
+   * [S7] means one study in the whole chat, not one per search.
+   */
+  async sourceCount(chatId: string): Promise<number> {
+    const { rows } = await this.pool.query<{ n: string }>(
+      `SELECT coalesce(sum(jsonb_array_length(card->'items')), 0) AS n FROM chat_messages
+        WHERE chat_id = $1 AND card->>'kind' = 'sources' AND jsonb_typeof(card->'items') = 'array'`,
+      [chatId],
+    );
+    return Number(rows[0]?.n ?? 0);
+  }
+
   async setCard(messageId: number, card: ChatCard): Promise<void> {
     await this.pool.query('UPDATE chat_messages SET card = $2 WHERE id = $1', [messageId, card]);
   }

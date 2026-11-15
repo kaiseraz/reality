@@ -648,6 +648,13 @@ export const TOOL_PRESENCE: Record<string, ['working' | 'searching' | 'reading',
   post_card: ['working', 'prepares a card'],
   remember: ['working', 'takes a note'],
   record_lesson: ['working', 'keeps a lesson'],
+  // The engine's own tools: without a word of their own, they showed as a bare "works".
+  note: ['working', 'notes what it found'],
+  request_equipment: ['working', 'asks for equipment'],
+  finish_onboarding: ['working', 'is ready for its field'],
+  study: ['reading', 'studies a source'],
+  consult: ['reading', 'looks in its library'],
+  prove_skill: ['working', 'proves a skill'],
   equip: ['working', 'equips itself'],
   register_tool: ['working', 'builds itself a tool'],
   computer_run: ['working', 'works on its computer'],
@@ -1009,8 +1016,11 @@ export async function runTool(
           limit,
           ...(deps.openAlexUrl ? { baseUrl: deps.openAlexUrl } : {}),
         });
+        // Numbered on from the chat's earlier searches: two searches never both have an S1.
+        const from = works.length ? await deps.store.sourceCount(chat.id) : 0;
+        const ref = (i: number) => `S${from + i + 1}`;
         const items = works.map((w, i) => ({
-          ref: `S${i + 1}`,
+          ref: ref(i),
           title: w.title,
           year: w.year,
           authors: w.authors,
@@ -1023,7 +1033,7 @@ export async function runTool(
           text: works
             .map(
               (w, i) =>
-                `[S${i + 1}] ${w.title} (${w.year ?? 'n.d.'}; ${w.authors || 'unknown authors'}; ${w.citedBy} citations${w.doi ? `; DOI ${w.doi}` : ''})\n${w.abstract.slice(0, 700) || '(no abstract)'}`,
+                `[${ref(i)}] ${w.title} (${w.year ?? 'n.d.'}; ${w.authors || 'unknown authors'}; ${w.citedBy} citations${w.doi ? `; DOI ${w.doi}` : ''})\n${w.abstract.slice(0, 700) || '(no abstract)'}`,
             )
             .join('\n\n'),
         };
