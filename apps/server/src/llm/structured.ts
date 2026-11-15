@@ -20,9 +20,13 @@ import { z } from 'zod';
  *   path: bearer key that goes only to Moonshot, a forced tool call for structured output, and
  *   the same token floor, since K3 thinks before it answers by default.
  *
+ * - deepseek: DeepSeek's models through its Anthropic-compatible endpoint, the same way: bearer
+ *   key that goes only to DeepSeek, a forced tool call. Thinking is switched off there: with it
+ *   on, DeepSeek wants every thinking block of a turn sent back, which Reality does not keep.
+ *
  * Either way, the result is validated by the caller's schema; nothing is trusted unparsed.
  */
-export type Provider = 'anthropic' | 'meta' | 'kimi';
+export type Provider = 'anthropic' | 'meta' | 'kimi' | 'deepseek';
 
 export interface ModelConfig {
   provider: Provider;
@@ -37,18 +41,27 @@ export interface ModelConfig {
 export const META_BASE_URL = 'https://api.meta.ai';
 /** Moonshot's endpoint for Kimi that speaks the Anthropic Messages format. */
 export const KIMI_BASE_URL = 'https://api.moonshot.ai/anthropic';
+/** DeepSeek's endpoint that speaks the Anthropic Messages format. */
+export const DEEPSEEK_BASE_URL = 'https://api.deepseek.com/anthropic';
 
 /** Endpoints that speak the Messages format but are not Anthropic's: bearer key, no betas. */
 export const isCompatible = (p: Provider) => p !== 'anthropic';
 const DEFAULT_BASE: Record<Exclude<Provider, 'anthropic'>, string> = {
   meta: META_BASE_URL,
   kimi: KIMI_BASE_URL,
+  deepseek: DEEPSEEK_BASE_URL,
 };
 const WHO: Record<Provider, string> = {
   anthropic: 'Claude API',
   meta: 'Meta Model API',
   kimi: 'Kimi API',
+  deepseek: 'DeepSeek API',
 };
+
+/** What a provider needs on every request beyond the shared shape. */
+export function providerExtras(p: Provider): { thinking?: { type: 'disabled' } } {
+  return p === 'deepseek' ? { thinking: { type: 'disabled' } } : {};
+}
 
 export class ModelCallError extends Error {
   constructor(
@@ -178,6 +191,7 @@ export class StructuredModel {
             },
           ],
           tool_choice,
+          ...providerExtras(this.config.provider),
         });
         this.workingChoice = tool_choice;
         break;

@@ -41,7 +41,14 @@ const ConfigSchema = z.object({
    * auto = Claude when an API key is configured, otherwise the built-in rule-based
    * planner. fake = a trivial planner for tests.
    */
-  PLANNER: z.enum(['auto', 'kimi', 'anthropic', 'meta', 'rules', 'fake']).default('auto'),
+  PLANNER: z
+    .enum(['auto', 'kimi', 'deepseek', 'anthropic', 'meta', 'rules', 'fake'])
+    .default('auto'),
+  /** DeepSeek (Anthropic-compatible endpoint): bearer token, sent only to DEEPSEEK_BASE_URL. */
+  DEEPSEEK_API_KEY: optionalString(),
+  /** deepseek-v4-pro or deepseek-flash (cheaper, faster). */
+  DEEPSEEK_MODEL: z.string().min(1).default('deepseek-v4-pro'),
+  DEEPSEEK_BASE_URL: optionalString(),
   /** Moonshot's Kimi (K3): bearer token, sent only to KIMI_BASE_URL. Also read as MOONSHOT_API_KEY. */
   KIMI_API_KEY: optionalString(),
   MOONSHOT_API_KEY: optionalString(),
@@ -109,21 +116,30 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return result.data;
 }
 
-export type PlannerKind = 'kimi' | 'anthropic' | 'meta' | 'rules' | 'fake';
+export type PlannerKind = 'kimi' | 'deepseek' | 'anthropic' | 'meta' | 'rules' | 'fake';
 
 /** The Kimi key, under either of its names. */
 export const kimiKey = (config: Config) => config.KIMI_API_KEY ?? config.MOONSHOT_API_KEY;
 
 /**
- * auto: Kimi when a Kimi key is configured (what Reality's bots run on), else Meta's models
- * with a Meta key, else Claude with an Anthropic key, else the built-in rule-based planner.
+ * auto: Kimi when a Kimi key is configured (what Reality's bots run on), else DeepSeek with a
+ * DeepSeek key, else Meta's models with a Meta key, else Claude with an Anthropic key, else the
+ * built-in rule-based planner. PLANNER=deepseek picks DeepSeek even when other keys are there.
  */
 export function resolvePlannerKind(config: Config): PlannerKind {
   if (config.PLANNER !== 'auto') return config.PLANNER;
   if (kimiKey(config)) return 'kimi';
+  if (config.DEEPSEEK_API_KEY) return 'deepseek';
   if (config.META_MODEL_API_KEY) return 'meta';
   return config.ANTHROPIC_API_KEY ? 'anthropic' : 'rules';
 }
+
+const deepseekConfig = (config: Config, key: string, model = config.DEEPSEEK_MODEL) => ({
+  provider: 'deepseek' as const,
+  model,
+  apiKey: key,
+  ...(config.DEEPSEEK_BASE_URL ? { baseURL: config.DEEPSEEK_BASE_URL } : {}),
+});
 
 /** The model behind the bots, the planner, analyst and project planner, or undefined without one. */
 export function modelConfig(config: Config): ModelConfig | undefined {
@@ -136,6 +152,9 @@ export function modelConfig(config: Config): ModelConfig | undefined {
       apiKey: kimi,
       ...(config.KIMI_BASE_URL ? { baseURL: config.KIMI_BASE_URL } : {}),
     };
+  }
+  if (kind === 'deepseek' && config.DEEPSEEK_API_KEY) {
+    return deepseekConfig(config, config.DEEPSEEK_API_KEY);
   }
   if (kind === 'meta' && config.META_MODEL_API_KEY) {
     return {
@@ -181,6 +200,11 @@ export function availableModels(config: Config): ModelChoice[] {
         },
         `Kimi · ${model}`,
       );
+    }
+  }
+  if (config.DEEPSEEK_API_KEY) {
+    for (const model of [config.DEEPSEEK_MODEL, 'deepseek-v4-pro', 'deepseek-flash']) {
+      add(deepseekConfig(config, config.DEEPSEEK_API_KEY, model), `DeepSeek · ${model}`);
     }
   }
   if (config.ANTHROPIC_API_KEY) {

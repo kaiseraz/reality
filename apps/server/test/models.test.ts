@@ -106,6 +106,63 @@ describe('choosing the model', () => {
     expect(client.authToken).toBe('k');
   });
 
+  it('runs on DeepSeek with a DeepSeek key, or when told to, with the key going to DeepSeek only', async () => {
+    const ds = loadConfig({ ...env, DEEPSEEK_API_KEY: 'd', META_MODEL_API_KEY: 'm' });
+    expect(resolvePlannerKind(ds)).toBe('deepseek');
+    expect(modelConfig(ds)).toMatchObject({
+      provider: 'deepseek',
+      model: 'deepseek-v4-pro',
+      apiKey: 'd',
+    });
+    // For tests while a Kimi key is still there: PLANNER=deepseek picks it anyway.
+    const forced = loadConfig({
+      ...env,
+      PLANNER: 'deepseek',
+      KIMI_API_KEY: 'k',
+      DEEPSEEK_API_KEY: 'd',
+      DEEPSEEK_MODEL: 'deepseek-flash',
+    });
+    expect(modelConfig(forced)).toMatchObject({ provider: 'deepseek', model: 'deepseek-flash' });
+    expect(
+      resolvePlannerKind(loadConfig({ ...env, KIMI_API_KEY: 'k', DEEPSEEK_API_KEY: 'd' })),
+    ).toBe('kimi');
+    const client = createClient(modelConfig(ds) as ModelConfig);
+    expect(client.baseURL).toBe('https://api.deepseek.com/anthropic');
+    expect(client.apiKey).toBeNull();
+    expect(client.authToken).toBe('d');
+    // Thinking off: DeepSeek would want every thinking block sent back, which Reality drops.
+    const sent: Record<string, unknown>[] = [];
+    const bot = new SdkAgentModel(modelConfig(ds) as ModelConfig);
+    (bot as unknown as { client: unknown }).client = {
+      messages: {
+        create: async (req: Record<string, unknown>) => {
+          sent.push(req);
+          return {
+            content: [{ type: 'text', text: 'ok' }],
+            stop_reason: 'end_turn',
+            model: 'deepseek-v4-pro',
+            usage: { input_tokens: 1, output_tokens: 1 },
+          };
+        },
+      },
+    };
+    await bot.turn({ system: 's', messages: [], tools: [] });
+    expect(sent[0]?.thinking).toEqual({ type: 'disabled' });
+    const { client: fake, calls } = fakeClient({
+      stop_reason: 'tool_use',
+      content: [{ type: 'tool_use', id: 't', name: 'answer', input: { a: 1 } }],
+    });
+    const z = (await import('zod')).z;
+    await new StructuredModel(modelConfig(ds) as ModelConfig, fake).call({
+      system: 's',
+      user: 'u',
+      schema: z.object({ a: z.number() }),
+      toolName: 'answer',
+      toolDescription: 'd',
+    });
+    expect(calls[0]?.params.thinking).toEqual({ type: 'disabled' });
+  });
+
   it('prefers Meta when a Meta key is set (the Meta hackathon requires Meta models)', () => {
     const both = loadConfig({ ...env, META_MODEL_API_KEY: 'm', ANTHROPIC_API_KEY: 'a' });
     expect(resolvePlannerKind(both)).toBe('meta');

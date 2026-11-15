@@ -1,5 +1,11 @@
 import type Anthropic from '@anthropic-ai/sdk';
-import { asModelError, createClient, ModelCallError, type ModelConfig } from '../llm/structured.ts';
+import {
+  asModelError,
+  createClient,
+  ModelCallError,
+  providerExtras,
+  type ModelConfig,
+} from '../llm/structured.ts';
 
 /**
  * One step of a bot's turn: the model sees the conversation and the tools and answers with
@@ -92,6 +98,7 @@ export class SdkAgentModel implements AgentModel {
               : req.system + (req.volatile ?? ''),
           messages: req.messages as Anthropic.MessageParam[],
           ...(req.tools.length ? { tools: req.tools as Anthropic.Tool[] } : {}),
+          ...providerExtras(this.config.provider),
         });
         const content: Block[] = [];
         for (const b of res.content) {

@@ -120,9 +120,11 @@ export function createPlanner(config: Config, metered: Metered = (m) => m): Plan
     throw new Error(
       kind === 'kimi'
         ? 'PLANNER=kimi requires KIMI_API_KEY.'
-        : kind === 'meta'
-          ? 'PLANNER=meta requires META_MODEL_API_KEY.'
-          : 'PLANNER=anthropic requires ANTHROPIC_API_KEY.',
+        : kind === 'deepseek'
+          ? 'PLANNER=deepseek requires DEEPSEEK_API_KEY.'
+          : kind === 'meta'
+            ? 'PLANNER=meta requires META_MODEL_API_KEY.'
+            : 'PLANNER=anthropic requires ANTHROPIC_API_KEY.',
     );
   }
   return new ModelPlanner(new StructuredModel(model));

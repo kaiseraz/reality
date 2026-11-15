@@ -27,9 +27,11 @@ export function hintFor(message: string, config: ModelConfig): string {
   const [key, model, base, docs] =
     config.provider === 'kimi'
       ? ['KIMI_API_KEY', 'KIMI_MODEL', 'KIMI_BASE_URL', "Moonshot's model list (GET /v1/models)"]
-      : config.provider === 'meta'
-        ? ['META_MODEL_API_KEY', 'META_MODEL', 'META_BASE_URL', "Meta's docs"]
-        : ['ANTHROPIC_API_KEY', 'PLANNER_MODEL', 'the API address', "Anthropic's docs"];
+      : config.provider === 'deepseek'
+        ? ['DEEPSEEK_API_KEY', 'DEEPSEEK_MODEL', 'DEEPSEEK_BASE_URL', "DeepSeek's API docs"]
+        : config.provider === 'meta'
+          ? ['META_MODEL_API_KEY', 'META_MODEL', 'META_BASE_URL', "Meta's docs"]
+          : ['ANTHROPIC_API_KEY', 'PLANNER_MODEL', 'the API address', "Anthropic's docs"];
   if (/401|403|auth|unauthori[sz]ed|invalid.*key|forbidden/.test(m)) {
     return `The key was refused: check ${key} in .env (no quotes, no spaces) and that it is active.`;
   }

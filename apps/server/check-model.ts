@@ -16,6 +16,7 @@ if (!model) {
       '  Put your key into .env, for example:',
       '',
       '    KIMI_API_KEY=...              (Moonshot Kimi K3)',
+      '    DEEPSEEK_API_KEY=...          (DeepSeek; PLANNER=deepseek to prefer it)',
       '    META_MODEL_API_KEY=...        (Meta Muse Spark)',
       '    META_MODEL=muse-spark-1.3     (optional, the model name)',
       '',
@@ -27,7 +28,7 @@ if (!model) {
 }
 
 console.log(
-  `\n  Checking ${model.provider === 'meta' ? 'Meta' : 'Claude'} model "${model.model}"` +
+  `\n  Checking ${{ meta: 'Meta', kimi: 'Kimi', deepseek: 'DeepSeek', anthropic: 'Claude' }[model.provider]} model "${model.model}"` +
     `${model.baseURL ? ` at ${model.baseURL}` : ''} (planner: ${resolvePlannerKind(config)}) …\n`,
 );
 const steps = await runPreflight(model);

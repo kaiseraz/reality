@@ -49,7 +49,7 @@ export interface TeamNote {
 export interface Health {
   status: 'ok';
   configured: { database: boolean; llm: boolean };
-  planner: 'kimi' | 'anthropic' | 'meta' | 'rules' | 'fake';
+  planner: 'kimi' | 'deepseek' | 'anthropic' | 'meta' | 'rules' | 'fake';
   sandboxProblem: string | null;
 }
 
