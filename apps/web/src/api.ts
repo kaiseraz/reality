@@ -4,6 +4,7 @@ import type {
   BotLesson,
   BotView,
   EquipmentItem,
+  Expertise,
   OwnTool,
   ChatCard,
   ChatState,
@@ -557,6 +558,8 @@ export const api = {
       title?: string | null;
       persona?: string;
       instructions?: string;
+      /** Its expert profile, written by hand; null takes it away. */
+      expertise?: Expertise | null;
     },
   ) =>
     fetch(`/api/bots/${id}`, {

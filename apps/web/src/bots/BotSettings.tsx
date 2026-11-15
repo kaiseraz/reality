@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, type BotDetail } from '../api.ts';
 import { Icon } from '../ui/Icon.tsx';
+import { draftOf, ExpertiseEditor, expertiseOf } from './ExpertiseEditor.tsx';
 
 /**
  * What makes a bot yours: its job title in your words, its character, how you want it to work,
@@ -11,6 +12,7 @@ export function BotSettings({ bot, onSaved }: { bot: BotDetail; onSaved: () => v
   const [persona, setPersona] = useState(bot.persona);
   const [instructions, setInstructions] = useState(bot.instructions ?? '');
   const [model, setModel] = useState(bot.model ?? '');
+  const [draft, setDraft] = useState(() => draftOf(bot.expertise));
   const [models, setModels] = useState<{ id: string; label: string }[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -26,7 +28,8 @@ export function BotSettings({ bot, onSaved }: { bot: BotDetail; onSaved: () => v
     title !== (bot.title ?? '') ||
     persona !== bot.persona ||
     instructions !== (bot.instructions ?? '') ||
-    model !== (bot.model ?? '');
+    model !== (bot.model ?? '') ||
+    JSON.stringify(expertiseOf(draft)) !== JSON.stringify(bot.expertise ?? null);
 
   const save = async () => {
     setBusy(true);
@@ -37,6 +40,7 @@ export function BotSettings({ bot, onSaved }: { bot: BotDetail; onSaved: () => v
         persona: persona.trim(),
         instructions: instructions.trim(),
         model: model || null,
+        expertise: expertiseOf(draft),
       });
       onSaved();
     } catch (err) {
@@ -48,7 +52,7 @@ export function BotSettings({ bot, onSaved }: { bot: BotDetail; onSaved: () => v
 
   return (
     <details className="bot-settings">
-      <summary className="small">Job title, character, instructions, model</summary>
+      <summary className="small">Job title, character, expertise, instructions, model</summary>
       <label className="small">
         Job title
         <input
@@ -78,6 +82,15 @@ export function BotSettings({ bot, onSaved }: { bot: BotDetail; onSaved: () => v
           onChange={(e) => setInstructions(e.target.value)}
         />
       </label>
+      <details className="bot-builder-more">
+        <summary className="small">
+          Expert profile
+          <span className="muted">
+            {expertiseOf(draft) ? ` · ${expertiseOf(draft)?.field}` : ' · none yet'}
+          </span>
+        </summary>
+        <ExpertiseEditor draft={draft} onChange={setDraft} />
+      </details>
       {models.length > 0 && (
         <label className="small">
           Model

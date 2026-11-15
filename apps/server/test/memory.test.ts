@@ -96,6 +96,64 @@ describe('a bot that is yours: title, character, instructions, model, memory (da
     });
   });
 
+  it('is made by hand as a whole expert: profile, instructions, model and autonomy at once', async () => {
+    const expertise = {
+      field: 'RF engineer for 2.4 GHz antennas',
+      methods: ['FDTD simulation with openEMS'],
+      qualityBar: ['S11 below -10 dB across the band'],
+      pitfalls: [],
+      sanityChecks: [],
+      tools: ['openEMS'],
+    };
+    const made = await app.inject({
+      method: 'POST',
+      url: '/api/bots',
+      payload: {
+        name: 'Nova',
+        role: 'engineer',
+        title: 'Antenna lead',
+        persona: 'Dry and exact.',
+        expertise,
+        instructions: 'Cite every number.',
+        model: 'kimi:kimi-k3',
+        autonomy: 'autonomous',
+      },
+    });
+    expect(made.statusCode).toBe(201);
+    const nova = made.json<BotView>();
+    expect(nova).toMatchObject({
+      title: 'Antenna lead',
+      expertise,
+      instructions: 'Cite every number.',
+      model: 'kimi:kimi-k3',
+      autonomy: 'autonomous',
+      // A bot made by hand equips itself like one the lead hired.
+      onboarded: false,
+    });
+    // A model whose provider has no key is refused before anything is created.
+    const refused = await app.inject({
+      method: 'POST',
+      url: '/api/bots',
+      payload: { name: 'Ghost', role: 'analyst', model: 'anthropic:claude-opus-5-5' },
+    });
+    expect(refused.statusCode).toBe(422);
+    const names = (await app.inject({ url: '/api/bots' })).json<BotView[]>().map((b) => b.name);
+    expect(names).not.toContain('Ghost');
+    // The person rewrites the profile later, or takes it away.
+    const changed = await app.inject({
+      method: 'PATCH',
+      url: `/api/bots/${nova.id}`,
+      payload: { expertise: { ...expertise, field: 'Antenna engineer' } },
+    });
+    expect(changed.json<BotView>().expertise?.field).toBe('Antenna engineer');
+    const cleared = await app.inject({
+      method: 'PATCH',
+      url: `/api/bots/${nova.id}`,
+      payload: { expertise: null },
+    });
+    expect(cleared.json<BotView>()).toMatchObject({ expertise: null, title: 'Antenna lead' });
+  });
+
   it('can be put on a model of its own, but only one whose provider has a key', async () => {
     const offered = (await app.inject({ url: '/api/models' })).json<{ models: { id: string }[] }>();
     expect(offered.models.map((m) => m.id)).toContain('kimi:kimi-k3');

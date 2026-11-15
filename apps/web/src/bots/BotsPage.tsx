@@ -1,36 +1,56 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { TeamMemoryPanel } from './TeamMemoryPanel.tsx';
-import type { BotRole, BotView, ChatSummary, Presence } from '@reality/schemas';
+import type { BotView, ChatSummary } from '@reality/schemas';
 import { api } from '../api.ts';
 import { Icon } from '../ui/Icon.tsx';
 import { relativeTime } from '../ui/status.ts';
 import { BotAvatar, ROLE } from './BotAvatar.tsx';
-import { BotFigure, PRESENCE_TEXT } from './BotFigure.tsx';
+import { BotBuilder } from './BotBuilder.tsx';
+import { TeamBuilder } from './TeamBuilder.tsx';
 
 const NAMES = ['Mila', 'Jonas', 'Ada', 'Theo', 'Noor', 'Lina', 'Emil', 'Zoe'];
-const PREVIEW: Presence[] = [
-  'idle',
-  'thinking',
-  'talking',
-  'working',
-  'searching',
-  'reading',
-  'waiting',
-  'celebrate',
-];
-const COLORS = ['#7a1f35', '#3f2557', '#5b2448', '#1b1b20', '#ececee'];
-const PERSONA: Record<BotRole, string> = {
-  analyst: 'Precise and calm. Lets the data speak and says plainly what it cannot show.',
-  researcher: 'Curious and thorough. Always names the source and how strong it is.',
-  engineer: 'Practical. Builds the simplest thing that works and tests it.',
-  reviewer: 'Friendly but sceptical. Asks for the evidence behind every claim.',
-  lead: 'Organised. Splits work, hands it to the right person and keeps everyone moving.',
-};
 
 export function statusText(b: BotView): string {
   if (b.status === 'working') return `Working on “${b.current?.request ?? ''}”`;
   if (b.status === 'waiting') return `Waiting for you: “${b.current?.request ?? ''}”`;
   return b.done > 0 ? `Free · ${b.done} done` : 'Free';
+}
+
+/** What a bot is, in the words that say most: its own title, its field, or its role. */
+const subtitleOf = (b: BotView) => b.title ?? b.expertise?.field ?? ROLE[b.role].label;
+
+/** A dialog over the page: closes on Escape and on a click beside it. */
+function Dialog({
+  title,
+  onClose,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return createPortal(
+    <div className="folder-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="folder-dialog team-dialog" role="dialog" aria-label={title}>
+        <div className="team-dialog-head">
+          <h2>{title}</h2>
+          <button type="button" className="btn-ghost btn-icon" aria-label="Close" onClick={onClose}>
+            <Icon name="x" size={16} />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>,
+    document.body,
+  );
 }
 
 /** Your team: persistent bots you talk to, alone or in groups. */
@@ -43,14 +63,7 @@ export function BotsPage({
 }) {
   const [bots, setBots] = useState<BotView[] | null>(null);
   const [groups, setGroups] = useState<ChatSummary[]>([]);
-  const [name, setName] = useState('');
-  const [role, setRole] = useState<BotRole>('analyst');
-  const [persona, setPersona] = useState('');
-  const [title, setTitle] = useState('');
-  const [preview, setPreview] = useState<Presence>('idle');
-  const [groupTitle, setGroupTitle] = useState('');
-  const [members, setMembers] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
+  const [dialog, setDialog] = useState<'bot' | 'group' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [menuGroup, setMenuGroup] = useState<string | null>(null);
 
@@ -81,253 +94,199 @@ export function BotsPage({
     return () => clearInterval(t);
   }, [load]);
 
+  const closeDialog = useCallback(() => {
+    setDialog(null);
+    setError(null);
+  }, []);
+
   const suggestion = NAMES.find((n) => !(bots ?? []).some((b) => b.name === n)) ?? 'Bot';
-  const add = async (e: FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      await api.createBot({
-        name: name.trim() || suggestion,
-        role,
-        persona: persona.trim() || PERSONA[role],
-        ...(title.trim() ? { title: title.trim() } : {}),
-        figure: 'orb',
-        color: COLORS[0] ?? '#7a1f35',
-      });
-      setName('');
-      setTitle('');
-      setPersona('');
-      load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const createGroup = async (e: FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      const chat = await api.createGroup(groupTitle.trim() || 'Team', members);
-      openChat(chat.id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const working = (bots ?? []).filter((b) => b.status === 'working').length;
+  const all = bots ?? [];
+  const working = all.filter((b) => b.status === 'working').length;
 
   return (
-    <div className="page">
-      <header className="page-head">
+    <div className="page team-page">
+      <header className="team-head">
         <div className="grow">
-          <h1>Your team</h1>
-          <p>
-            Bots you talk to like colleagues. They work with tools until a job is done, hand work to
-            each other in groups, and ask you before anything runs that needs your decision.
-            {bots && bots.length > 0 && ` ${working} of ${bots.length} working right now.`}
+          <h1>Team</h1>
+          <p className="muted">
+            <strong className="team-count">{all.length}</strong> {all.length === 1 ? 'bot' : 'bots'}
+            {working > 0 && ` · ${working} working right now`}
           </p>
+        </div>
+        <div className="team-actions">
+          <button type="button" onClick={() => setDialog('group')}>
+            <Icon name="users" size={16} /> New team
+          </button>
+          <button type="button" className="btn-primary" onClick={() => setDialog('bot')}>
+            <Icon name="userPlus" size={16} /> Add bot
+          </button>
         </div>
       </header>
 
-      <div className="bot-grid">
-        {(bots ?? []).map((b) => (
-          <button key={b.id} className="bot-card" onClick={() => openBot(b.id)}>
-            <BotAvatar bot={b} size={56} />
-            <span className="bot-text">
+      <div className="team-grid">
+        {all.map((b) => (
+          <div
+            key={b.id}
+            className="team-card"
+            role="button"
+            tabIndex={0}
+            aria-label={`Open ${b.name}`}
+            onClick={() => openBot(b.id)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                openBot(b.id);
+              }
+            }}
+          >
+            <BotAvatar bot={b} size={104} />
+            <div className="team-card-name">
               <strong>{b.name}</strong>
-              <span className="muted">{b.expertise?.field ?? b.title ?? ROLE[b.role].label}</span>
-              <span className={`bot-status ${b.status}`}>{statusText(b)}</span>
+              {b.isMain && <span className="badge">Lead</span>}
+              {b.resting && <span className="badge muted">Resting</span>}
+            </div>
+            <span className="team-card-role" title={subtitleOf(b)}>
+              {subtitleOf(b)}
             </span>
-            <Icon name="arrow" size={16} />
-          </button>
-        ))}
-      </div>
-
-      <div className="team-forms">
-        <form className="card bot-new" onSubmit={(e) => void add(e)}>
-          <div className="bot-new-preview">
-            <BotFigure name={name.trim() || suggestion} state={preview} size={96} />
-            <div className="preview-states" role="radiogroup" aria-label="Try a state">
-              {PREVIEW.map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  role="radio"
-                  aria-checked={preview === p}
-                  className={preview === p ? 'on' : ''}
-                  onClick={() => setPreview(p)}
-                >
-                  {PRESENCE_TEXT[p]}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="bot-new-fields">
-            <strong>New team member</strong>
-            <div className="row">
-              <input
-                aria-label="Name"
-                placeholder={suggestion}
-                value={name}
-                maxLength={40}
-                onChange={(e) => setName(e.target.value)}
-              />
-              <select
-                aria-label="Role"
-                value={role}
-                onChange={(e) => setRole(e.target.value as BotRole)}
-              >
-                {(Object.keys(ROLE) as BotRole[]).map((r) => (
-                  <option key={r} value={r}>
-                    {ROLE[r].label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="row">
-              <input
-                aria-label="Job title"
-                placeholder="Job title in your words, e.g. Head of research (optional)"
-                value={title}
-                maxLength={60}
-                onChange={(e) => setTitle(e.target.value)}
-              />
-            </div>
-            <textarea
-              aria-label="Personality"
-              rows={2}
-              placeholder={PERSONA[role]}
-              value={persona}
-              maxLength={600}
-              onChange={(e) => setPersona(e.target.value)}
-            />
-            <div>
-              <button type="submit" className="btn-primary" disabled={busy}>
-                <Icon name="plus" /> Add {name.trim() || suggestion}
-              </button>
-            </div>
-          </div>
-        </form>
-
-        <form className="card group-new" onSubmit={(e) => void createGroup(e)}>
-          <strong>Groups</strong>
-          {groups.length > 0 && (
-            <ul className="plain group-list">
-              {groups.map((g) => (
-                <li key={g.id} className="chat-row">
-                  <button className="task-item" onClick={() => openChat(g.id)}>
-                    <span className="group-figs">
-                      {g.botIds.slice(0, 4).map((id) => {
-                        const b = (bots ?? []).find((x) => x.id === id);
-                        return b ? <BotAvatar key={id} bot={b} size={22} /> : null;
-                      })}
-                    </span>
-                    <span className="title">
-                      {g.title}
-                      {g.last && <small className="muted"> · {g.last}</small>}
-                    </span>
-                    <span className="meta">{relativeTime(g.updatedAt)}</span>
-                  </button>
-                  <button
-                    className="chat-del"
-                    aria-label="Team options"
-                    aria-expanded={menuGroup === g.id}
-                    title="Open, rename or delete this team"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setMenuGroup(menuGroup === g.id ? null : g.id);
-                    }}
-                  >
-                    <span className="dots-glyph" aria-hidden>
-                      •••
-                    </span>
-                  </button>
-                  {menuGroup === g.id && (
-                    <div className="chat-menu" role="menu" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        role="menuitem"
-                        onClick={() => {
-                          setMenuGroup(null);
-                          openChat(g.id);
-                        }}
-                      >
-                        <Icon name="arrow" size={14} /> Open team
-                      </button>
-                      <button
-                        role="menuitem"
-                        onClick={() => {
-                          setMenuGroup(null);
-                          const next = window.prompt('Rename this team', g.title);
-                          if (next?.trim() && next.trim() !== g.title) {
-                            const title = next.trim();
-                            setGroups((gs) => gs.map((x) => (x.id === g.id ? { ...x, title } : x)));
-                            void api.renameChat(g.id, title).catch(() => undefined);
-                          }
-                        }}
-                      >
-                        <Icon name="edit" size={14} /> Rename team
-                      </button>
-                      <button
-                        role="menuitem"
-                        className="danger"
-                        onClick={() => {
-                          setMenuGroup(null);
-                          if (!window.confirm('Delete this team chat?')) return;
-                          setGroups((gs) => gs.filter((x) => x.id !== g.id));
-                          void api.deleteChat(g.id).catch(() => undefined);
-                        }}
-                      >
-                        <Icon name="x" size={14} /> Delete team
-                      </button>
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-          <input
-            aria-label="Group name"
-            placeholder="New group, e.g. Heat study"
-            value={groupTitle}
-            onChange={(e) => setGroupTitle(e.target.value)}
-          />
-          <div className="row">
-            {(bots ?? []).map((b) => (
-              <label key={b.id} className={`chip-check ${members.includes(b.id) ? 'on' : ''}`}>
-                <input
-                  type="checkbox"
-                  checked={members.includes(b.id)}
-                  onChange={(e) =>
-                    setMembers((m) =>
-                      e.target.checked ? [...m, b.id] : m.filter((x) => x !== b.id),
-                    )
-                  }
-                />
-                <BotAvatar bot={b} size={20} showStatus={false} /> {b.name}
-              </label>
-            ))}
-          </div>
-          <div>
-            <button type="submit" className="btn-primary" disabled={busy || members.length < 2}>
-              <Icon name="plus" /> Start group chat
+            <span className={`team-card-status ${b.status}`}>{statusText(b)}</span>
+            <button
+              type="button"
+              className="team-card-message"
+              onClick={(e) => {
+                e.stopPropagation();
+                openBot(b.id);
+              }}
+            >
+              <Icon name="message" size={14} /> Message
             </button>
-            {members.length < 2 && <small className="muted"> Pick at least two bots.</small>}
           </div>
-        </form>
+        ))}
+        <button type="button" className="team-card add" onClick={() => setDialog('bot')}>
+          <span className="team-card-add-icon">
+            <Icon name="userPlus" size={22} />
+          </span>
+          <strong>Add bot</strong>
+          <span className="muted small">Build it yourself: role, field, character</span>
+        </button>
       </div>
+
+      <section className="team-section">
+        <h2>Teams</h2>
+        {groups.length === 0 ? (
+          <p className="muted small">
+            No teams yet. A team is a chat where several bots work together and hand work to each
+            other.{' '}
+            <button type="button" className="link" onClick={() => setDialog('group')}>
+              Start one
+            </button>
+          </p>
+        ) : (
+          <ul className="plain group-list">
+            {groups.map((g) => (
+              <li key={g.id} className="chat-row">
+                <button className="task-item" onClick={() => openChat(g.id)}>
+                  <span className="group-figs">
+                    {g.botIds.slice(0, 4).map((id) => {
+                      const b = all.find((x) => x.id === id);
+                      return b ? <BotAvatar key={id} bot={b} size={22} /> : null;
+                    })}
+                  </span>
+                  <span className="title">
+                    {g.title}
+                    {g.last && <small className="muted"> · {g.last}</small>}
+                  </span>
+                  <span className="meta">{relativeTime(g.updatedAt)}</span>
+                </button>
+                <button
+                  className="chat-del"
+                  aria-label="Team options"
+                  aria-expanded={menuGroup === g.id}
+                  title="Open, rename or delete this team"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMenuGroup(menuGroup === g.id ? null : g.id);
+                  }}
+                >
+                  <span className="dots-glyph" aria-hidden>
+                    •••
+                  </span>
+                </button>
+                {menuGroup === g.id && (
+                  <div className="chat-menu" role="menu" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuGroup(null);
+                        openChat(g.id);
+                      }}
+                    >
+                      <Icon name="arrow" size={14} /> Open team
+                    </button>
+                    <button
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuGroup(null);
+                        const next = window.prompt('Rename this team', g.title);
+                        if (next?.trim() && next.trim() !== g.title) {
+                          const title = next.trim();
+                          setGroups((gs) => gs.map((x) => (x.id === g.id ? { ...x, title } : x)));
+                          void api.renameChat(g.id, title).catch(() => undefined);
+                        }
+                      }}
+                    >
+                      <Icon name="edit" size={14} /> Rename team
+                    </button>
+                    <button
+                      role="menuitem"
+                      className="danger"
+                      onClick={() => {
+                        setMenuGroup(null);
+                        if (!window.confirm('Delete this team chat?')) return;
+                        setGroups((gs) => gs.filter((x) => x.id !== g.id));
+                        void api.deleteChat(g.id).catch(() => undefined);
+                      }}
+                    >
+                      <Icon name="x" size={14} /> Delete team
+                    </button>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       <TeamMemoryPanel />
 
-      {error && (
+      {error && !dialog && (
         <p className="callout tone-bad" role="alert" style={{ marginTop: 12 }}>
           <Icon name="alert" /> <span>{error}</span>
         </p>
+      )}
+
+      {dialog === 'bot' && (
+        <Dialog title="Add bot" onClose={closeDialog}>
+          <BotBuilder
+            suggestion={suggestion}
+            onCreated={(bot) => {
+              setDialog(null);
+              load();
+              openBot(bot.id);
+            }}
+          />
+        </Dialog>
+      )}
+
+      {dialog === 'group' && (
+        <Dialog title="New team" onClose={closeDialog}>
+          <TeamBuilder
+            bots={all}
+            onStarted={(chatId) => {
+              setDialog(null);
+              openChat(chatId);
+            }}
+          />
+        </Dialog>
       )}
     </div>
   );

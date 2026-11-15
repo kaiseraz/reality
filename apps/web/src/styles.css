@@ -5088,3 +5088,309 @@ body.resizing iframe {
   gap: 8px;
   margin-top: 16px;
 }
+/* The team page: every bot as a card with its figure, the way you meet a team. */
+.team-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 24px;
+}
+.team-head h1 {
+  margin: 0;
+}
+.team-head p {
+  margin: 4px 0 0;
+}
+.team-count {
+  color: var(--fg);
+}
+.team-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.team-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 999px;
+  padding: 0 18px;
+}
+.team-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 14px;
+}
+.team-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: auto;
+  padding: 28px 16px 20px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--surface);
+  color: var(--fg);
+  font-weight: 400;
+  text-align: center;
+  white-space: normal;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    transform 0.15s;
+}
+.team-card:hover,
+.team-card:focus-visible {
+  border-color: var(--border-strong);
+  transform: translateY(-2px);
+}
+.team-card > .bot-figure {
+  margin-bottom: 14px;
+}
+.team-card-name {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+}
+.team-card-name strong {
+  font-size: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-card-role {
+  max-width: 100%;
+  color: var(--muted);
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-card-status {
+  font-size: 12px;
+  color: var(--faint);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-card-status.working {
+  color: var(--ok);
+}
+.team-card-status.waiting {
+  color: var(--warn);
+}
+.team-card-message {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 14px;
+  border-radius: 999px;
+  padding: 0 14px;
+  height: 34px;
+}
+.team-card.add {
+  justify-content: center;
+  gap: 8px;
+  min-height: 260px;
+  border-style: dashed;
+  color: var(--muted);
+}
+.team-card.add:hover {
+  color: var(--fg);
+}
+.team-card-add-icon {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  margin-bottom: 8px;
+  border-radius: 50%;
+  background: var(--bg-sunken);
+}
+.team-section {
+  margin-top: 36px;
+}
+.team-section h2 {
+  font-size: 17px;
+  margin: 0 0 10px;
+}
+.team-dialog {
+  width: min(640px, 100%);
+}
+.team-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.team-dialog .bot-new {
+  display: flex;
+  gap: 14px;
+}
+@media (max-width: 560px) {
+  .team-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .team-card {
+    padding: 20px 10px 14px;
+  }
+  .team-card.add {
+    min-height: 200px;
+  }
+  .team-dialog .bot-new {
+    flex-direction: column;
+  }
+}
+/* Building a bot and a team by hand. */
+.bot-builder,
+.team-builder {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.bot-builder label,
+.team-builder label,
+.expertise-editor label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--muted);
+}
+.bot-builder label.check {
+  flex-direction: row;
+  gap: 8px;
+  color: var(--fg);
+}
+.bot-builder input,
+.bot-builder textarea,
+.bot-builder select,
+.team-builder input,
+.team-builder textarea,
+.expertise-editor input,
+.expertise-editor textarea {
+  font: inherit;
+  color: var(--fg);
+  width: 100%;
+  resize: vertical;
+}
+.bot-builder-top {
+  display: flex;
+  gap: 14px;
+}
+.bot-builder-who {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+.bot-builder-label {
+  color: var(--muted);
+}
+.role-pick {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.role-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  height: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: transparent;
+  text-align: left;
+  white-space: normal;
+  font-weight: 400;
+}
+.role-option.on,
+.team-pick-card.on {
+  border-color: var(--fg);
+  background: var(--bg-sunken);
+}
+.bot-builder-more {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 8px 12px;
+}
+.bot-builder-more summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.bot-builder-more[open] summary {
+  margin-bottom: 8px;
+}
+.bot-builder-more > label,
+.expertise-editor {
+  margin-bottom: 8px;
+}
+.expertise-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.team-pick {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 8px;
+}
+.team-pick-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  height: auto;
+  padding: 14px 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: transparent;
+  text-align: center;
+  white-space: normal;
+  font-weight: 400;
+}
+.team-pick-card .small {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-pick-check {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--fg);
+  color: var(--bg);
+}
+.team-dialog {
+  max-height: min(88vh, 860px);
+}
+@media (max-width: 560px) {
+  .bot-builder-top {
+    flex-direction: column;
+    align-items: center;
+  }
+  .bot-builder-who {
+    width: 100%;
+  }
+  .role-pick {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

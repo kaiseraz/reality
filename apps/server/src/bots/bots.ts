@@ -162,11 +162,14 @@ export class BotService {
     );
   }
 
-  /** A specialist's field and way of working, set when it is hired (or rehired without one). */
-  async setExpertise(id: string, expertise: Expertise): Promise<void> {
+  /**
+   * A specialist's field and way of working: set when it is hired (or rehired without one),
+   * or written by the person. null takes the profile away.
+   */
+  async setExpertise(id: string, expertise: Expertise | null): Promise<void> {
     await this.pool.query('UPDATE bots SET expertise = $2 WHERE id = $1', [
       id,
-      JSON.stringify(expertise),
+      expertise ? JSON.stringify(expertise) : null,
     ]);
   }
 
@@ -359,8 +362,25 @@ export function registerBotRoutes(
 
   app.post('/api/bots', async (req, reply) => {
     const body = CreateBotRequest.parse(req.body);
+    if (body.model && !models.some((m) => m.id === body.model)) {
+      return reply.code(422).send({
+        error: 'rejected',
+        message: 'That model is not available: its provider has no key configured.',
+      });
+    }
     try {
-      return reply.code(201).send(await bots.create(body, req.user?.id ?? null));
+      const made = await bots.create(body, req.user?.id ?? null);
+      // What the person set beyond name and role: all of it is theirs to give a bot by hand.
+      const extras =
+        body.instructions !== undefined || body.model !== undefined || body.autonomy !== undefined;
+      const bot = extras
+        ? await bots.updateLook(made.id, {
+            instructions: body.instructions,
+            model: body.model,
+            autonomy: body.autonomy,
+          })
+        : made;
+      return reply.code(201).send(bot ?? made);
     } catch (err) {
       if (err instanceof BotLimitError) {
         return reply.code(422).send({ error: 'rejected', message: err.message });
@@ -397,6 +417,7 @@ export function registerBotRoutes(
         message: 'That model is not available: its provider has no key configured.',
       });
     }
+    if (body.expertise !== undefined) await bots.setExpertise(id, body.expertise);
     const bot = await bots.updateLook(id, body);
     return bot ?? reply.code(404).send({ error: 'not_found' });
   });

@@ -95,6 +95,11 @@ export const CreateBotRequest = z.object({
     .regex(/^#[0-9a-fA-F]{6}$/)
     .optional(),
   expertise: Expertise.optional(),
+  /** Standing instructions it follows in every chat. */
+  instructions: z.string().trim().max(4000).optional(),
+  /** Its own model as provider:model (see /api/models). */
+  model: z.string().trim().max(120).optional(),
+  autonomy: BotAutonomy.optional(),
 });
 export type CreateBotRequest = z.infer<typeof CreateBotRequest>;
 
@@ -108,6 +113,8 @@ export const UpdateBotRequest = z.object({
   persona: z.string().trim().max(600).optional(),
   /** How you want this bot to work: standing instructions it follows in every chat. */
   instructions: z.string().trim().max(4000).optional(),
+  /** Its field and how a professional there works, written by the person; null takes it away. */
+  expertise: Expertise.nullable().optional(),
   figure: BotFigure.optional(),
   color: z
     .string()

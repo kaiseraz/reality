@@ -62,7 +62,7 @@ export function BotPage({
         <span className="muted small">Equips itself for its field before its first job.</span>
       )}
       <BotSettings
-        key={`${bot.id}:${bot.title ?? ''}:${bot.model ?? ''}`}
+        key={`${bot.id}:${bot.title ?? ''}:${bot.model ?? ''}:${bot.expertise?.field ?? ''}`}
         bot={bot}
         onSaved={load}
       />
