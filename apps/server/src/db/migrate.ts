@@ -682,40 +682,6 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
       CREATE INDEX bot_notebook_idx ON bot_notebook (bot_id, chat_id, id);
       -- How often an independent senior reviewer looked at the work before it was handed in.
       ALTER TABLE bot_contracts ADD COLUMN reviews integer NOT NULL DEFAULT 0;
-      -- An expert's own library: the sources of its field (standards, handbooks, papers,
-      -- documentation, worked examples), read in full and searched by passage.
-      CREATE TABLE bot_library_sources (
-        id        bigserial PRIMARY KEY,
-        bot_id    text NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
-        title     text NOT NULL,
-        origin    text NOT NULL,
-        chars     integer NOT NULL,
-        added_at  timestamptz NOT NULL DEFAULT now(),
-        UNIQUE (bot_id, origin)
-      );
-      CREATE TABLE bot_library_chunks (
-        id        bigserial PRIMARY KEY,
-        source_id bigint NOT NULL REFERENCES bot_library_sources (id) ON DELETE CASCADE,
-        bot_id    text NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
-        n         integer NOT NULL,
-        text      text NOT NULL,
-        tsv       tsvector GENERATED ALWAYS AS (to_tsvector('english', text)) STORED
-      );
-      CREATE INDEX bot_library_chunks_tsv ON bot_library_chunks USING gin (tsv);
-      CREATE INDEX bot_library_chunks_bot ON bot_library_chunks (bot_id, source_id, n);
-      -- Skills an expert proved: a worked example from one of its sources, reproduced with its
-      -- own tools, compared by code with the answer the source gives.
-      CREATE TABLE bot_proofs (
-        bot_id     text NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
-        task       text NOT NULL,
-        source_id  bigint REFERENCES bot_library_sources (id) ON DELETE SET NULL,
-        expected   double precision NOT NULL,
-        got        double precision,
-        passed     boolean NOT NULL,
-        detail     text NOT NULL DEFAULT '',
-        created_at timestamptz NOT NULL DEFAULT now(),
-        PRIMARY KEY (bot_id, task)
-      );
     `,
   },
   {
@@ -746,6 +712,50 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
       -- Nobody is there until the mission ends: the team hires itself, installs what passes
       -- inspection, fetches the domains it needs, and is judged by code only.
       ALTER TABLE missions ADD COLUMN full_auto boolean NOT NULL DEFAULT true;
+    `,
+  },
+  {
+    // These tables were once added to 0027 after that migration had already run on a database
+    // in use, which then never got them. A migration that ran is never changed again: what is
+    // new gets a migration of its own. IF NOT EXISTS, because databases created while 0027
+    // still carried them have them already.
+    id: '0030_bot_library_proofs',
+    sql: `
+      -- An expert's own library: the sources of its field (standards, handbooks, papers,
+      -- documentation, worked examples), read in full and searched by passage.
+      CREATE TABLE IF NOT EXISTS bot_library_sources (
+        id        bigserial PRIMARY KEY,
+        bot_id    text NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+        title     text NOT NULL,
+        origin    text NOT NULL,
+        chars     integer NOT NULL,
+        added_at  timestamptz NOT NULL DEFAULT now(),
+        UNIQUE (bot_id, origin)
+      );
+      CREATE TABLE IF NOT EXISTS bot_library_chunks (
+        id        bigserial PRIMARY KEY,
+        source_id bigint NOT NULL REFERENCES bot_library_sources (id) ON DELETE CASCADE,
+        bot_id    text NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+        n         integer NOT NULL,
+        text      text NOT NULL,
+        tsv       tsvector GENERATED ALWAYS AS (to_tsvector('english', text)) STORED
+      );
+      CREATE INDEX IF NOT EXISTS bot_library_chunks_tsv ON bot_library_chunks USING gin (tsv);
+      CREATE INDEX IF NOT EXISTS bot_library_chunks_bot
+        ON bot_library_chunks (bot_id, source_id, n);
+      -- Skills an expert proved: a worked example from one of its sources, reproduced with its
+      -- own tools, compared by code with the answer the source gives.
+      CREATE TABLE IF NOT EXISTS bot_proofs (
+        bot_id     text NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+        task       text NOT NULL,
+        source_id  bigint REFERENCES bot_library_sources (id) ON DELETE SET NULL,
+        expected   double precision NOT NULL,
+        got        double precision,
+        passed     boolean NOT NULL,
+        detail     text NOT NULL DEFAULT '',
+        created_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (bot_id, task)
+      );
     `,
   },
 ];

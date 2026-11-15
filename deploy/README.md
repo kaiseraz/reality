@@ -33,7 +33,9 @@ Fill in `deploy/.env`:
 - `POSTGRES_PASSWORD`: long and random, e.g. `openssl rand -base64 32`.
 - `DOCKER_GID`: `getent group docker | cut -d: -f3`.
 - `SANDBOX_RUNTIME=runsc` after installing gVisor (https://gvisor.dev/docs/user_guide/install/).
-- `ANTHROPIC_API_KEY`: optional, enables the Claude planner.
+- `KIMI_API_KEY`: the model the bots run on (Moonshot's Kimi; `KIMI_MODEL` if yours is not
+  `kimi-k3.1-pro`). Without it, `META_MODEL_API_KEY` or `ANTHROPIC_API_KEY` is used; without
+  any key, Reality runs on its built-in rule-based planner and bots do not think.
 
 Create the data directory and start:
 

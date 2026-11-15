@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import type { BotView, EquipmentItem, OwnTool } from '@reality/schemas';
-import { fetchFacts } from '../capabilities/catalog.ts';
+import { factsFromPyPi } from '../capabilities/catalog.ts';
 import { queryOsv } from '../capabilities/engine.ts';
 import {
   fetchDownloads,
@@ -45,6 +45,14 @@ export interface Vetting {
   /** Where its documentation is. */
   docs: string;
 }
+
+/**
+ * A version as it may stand in a shell command: what a registry sends is somebody else's text,
+ * and a version is installed by name. Anything that is not plainly a version is dropped, and
+ * the package is then installed without one.
+ */
+export const safeVersion = (v: unknown): string | null =>
+  typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._+!-]{0,63}$/.test(v) ? v : null;
 
 const days = (since: string | null | undefined, now: number) => {
   const t = since ? Date.parse(since) : NaN;
@@ -100,14 +108,27 @@ export async function vetPackage(
     docs: '',
   });
   if (!NAME[manager].test(name)) return no(`"${name}" is not a valid ${manager} name`);
+  // "Not there" and "could not ask" are different answers: a registry that is down must not
+  // read as a package that does not exist, and must not let an unchecked package through.
+  const unreachable = (what: string) =>
+    no(
+      `${what} could not be reached, so ${name} cannot be checked right now. Try again in a moment; do not install it another way meanwhile`,
+    );
+  const unchecked =
+    'the vulnerability database could not be reached, so this version cannot be checked right now; try again in a moment';
   const reasons: string[] = [];
   switch (manager) {
     case 'apt':
       // The distribution's own archive: built and signed by Ubuntu, nothing to check from here.
       return { ok: true, version: null, reasons, summary: '', docs: `man ${name}` };
     case 'pip': {
-      const facts = await fetchFacts(name, fetchImpl);
-      if (!facts) return no(`${name} is not on PyPI`);
+      const doc = await getJson(
+        `https://pypi.org/pypi/${encodeURIComponent(name)}/json`,
+        fetchImpl,
+      );
+      if (doc === null) return no(`${name} is not on PyPI`);
+      if (doc === undefined) return unreachable('PyPI');
+      const facts = factsFromPyPi(name, doc as Parameters<typeof factsFromPyPi>[1]);
       if (days(facts.firstReleased, now) < MIN_AGE_DAYS) {
         reasons.push(`first published less than ${MIN_AGE_DAYS} days ago`);
       }
@@ -118,20 +139,27 @@ export async function vetPackage(
         );
       }
       const vulns = await advisories(name, facts.version, 'PyPI', fetchImpl);
+      if (vulns === null) reasons.push(unchecked);
       if (vulns?.length) {
         reasons.push(`version ${facts.version} has known vulnerabilities (${vulns.join(', ')})`);
       }
       return {
         ok: reasons.length === 0,
-        version: facts.version,
+        version: safeVersion(facts.version),
         reasons,
         summary: facts.summary,
         docs: `https://pypi.org/project/${name}/`,
       };
     }
     case 'npm': {
+      const listed = await getJson(
+        `https://registry.npmjs.org/${name.replace('/', '%2F')}`,
+        fetchImpl,
+      );
+      if (listed === null) return no(`${name} is not on npm`);
+      if (listed === undefined) return unreachable('The npm registry');
       const facts = await fetchNpmFacts(name, fetchImpl);
-      if (!facts) return no(`${name} is not on npm`);
+      if (!facts) return unreachable('The npm registry');
       if (days(facts.firstReleased, now) < MIN_AGE_DAYS) {
         reasons.push(`first published less than ${MIN_AGE_DAYS} days ago`);
       }
@@ -142,12 +170,13 @@ export async function vetPackage(
         );
       }
       const vulns = await advisories(name, facts.version, 'npm', fetchImpl);
+      if (vulns === null) reasons.push(unchecked);
       if (vulns?.length) {
         reasons.push(`version ${facts.version} has known vulnerabilities (${vulns.join(', ')})`);
       }
       return {
         ok: reasons.length === 0,
-        version: facts.version,
+        version: safeVersion(facts.version),
         reasons,
         summary: facts.summary,
         docs: `https://www.npmjs.com/package/${name}`,
@@ -159,14 +188,15 @@ export async function vetPackage(
         fetchImpl,
       )) as { latest_version?: string; summary?: string; created_at?: string } | null | undefined;
       if (doc === null) return no(`${name} is not on conda-forge`);
-      if (doc && days(doc.created_at, now) < MIN_AGE_DAYS) {
+      if (doc === undefined) return unreachable('conda-forge');
+      if (days(doc.created_at, now) < MIN_AGE_DAYS) {
         reasons.push(`on conda-forge for less than ${MIN_AGE_DAYS} days`);
       }
       return {
         ok: reasons.length === 0,
-        version: doc?.latest_version ?? null,
+        version: safeVersion(doc.latest_version),
         reasons,
-        summary: doc?.summary ?? '',
+        summary: typeof doc.summary === 'string' ? doc.summary : '',
         docs: `https://anaconda.org/conda-forge/${name}`,
       };
     }
@@ -183,7 +213,8 @@ export async function vetPackage(
         | null
         | undefined;
       if (repo === null) return no(`github.com/${name} does not exist`);
-      if (repo) {
+      if (repo === undefined) return unreachable('GitHub');
+      {
         if (days(repo.created_at, now) < MIN_AGE_DAYS) {
           reasons.push(`the repository is less than ${MIN_AGE_DAYS} days old`);
         }
@@ -195,10 +226,10 @@ export async function vetPackage(
       }
       return {
         ok: reasons.length === 0,
-        version: repo?.default_branch ?? null,
+        version: safeVersion(repo.default_branch),
         reasons,
-        summary: `${repo?.description ?? ''}${repo?.archived ? ' (archived: no longer maintained)' : ''}`,
-        docs: repo?.html_url ?? `https://github.com/${name}`,
+        summary: `${repo.description ?? ''}${repo.archived ? ' (archived: no longer maintained)' : ''}`,
+        docs: `https://github.com/${name}`,
       };
     }
   }

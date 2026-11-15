@@ -30,7 +30,13 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://reality:${POSTGRES_PASSWORD}@postgres:5432/reality
+      # The model the bots run on: Kimi when its key is set, else Meta, else Claude.
+      KIMI_API_KEY: ${KIMI_API_KEY:-}
+      KIMI_MODEL: ${KIMI_MODEL:-kimi-k3.1-pro}
+      META_MODEL_API_KEY: ${META_MODEL_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # A server does not sleep; the helper that keeps a desktop awake has nothing to do here.
+      KEEP_AWAKE: 'off'
       AUTH: 'on'
       PROJECT_FOLDERS: 'off'
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
