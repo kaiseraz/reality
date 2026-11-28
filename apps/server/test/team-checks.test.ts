@@ -23,7 +23,10 @@ describe('every contract has a check that code runs', () => {
     const cards: unknown[] = [];
     const deps = {
       team: { roster: async () => [] },
-      store: { add: async (_c: string, m: { card: unknown }) => void cards.push(m.card) },
+      store: {
+        add: async (_c: string, m: { card: unknown }) => void cards.push(m.card),
+        messages: async () => [],
+      },
       computers: computers ? ({} as BotComputers) : null,
     } as unknown as TeamToolDeps;
     const out = await teamTool(deps, { chat, bot: lead, team: [lead] }, 'propose_team', {
@@ -84,7 +87,10 @@ describe('a check must test the work, not only find the file', () => {
     const cards: unknown[] = [];
     const deps = {
       team: { roster: async () => [] },
-      store: { add: async (_c: string, m: { card: unknown }) => void cards.push(m.card) },
+      store: {
+        add: async (_c: string, m: { card: unknown }) => void cards.push(m.card),
+        messages: async () => [],
+      },
       computers: {} as BotComputers,
     } as unknown as TeamToolDeps;
     const out = await teamTool(deps, { chat, bot: lead, team: [lead] }, 'propose_team', {
@@ -136,6 +142,7 @@ describe('ready deep-tech experts', () => {
       store: {
         add: async (_c: string, m: { card: { members?: Record<string, unknown>[] } }) =>
           void cards.push(m.card),
+        messages: async () => [],
       },
       computers: {} as BotComputers,
     } as unknown as TeamToolDeps;
@@ -207,5 +214,30 @@ describe('ready deep-tech experts', () => {
     expect(out?.isError).toBe(true);
     expect(out?.text).toContain('power_electronics');
     expect(cards).toHaveLength(0);
+  });
+});
+
+describe('a new proposal', () => {
+  it('replaces a team card still open, so there is one Hire button', async () => {
+    const set: { id: number; status: unknown }[] = [];
+    const deps = {
+      team: { roster: async () => [] },
+      store: {
+        add: async () => undefined,
+        messages: async () => [
+          { id: 7, card: { kind: 'team', status: 'open', goal: 'half', members: [] } },
+          { id: 8, card: { kind: 'team', status: 'hired', goal: 'old', members: [] } },
+        ],
+        setCard: async (id: number, card: { status: unknown }) =>
+          void set.push({ id, status: card.status }),
+      },
+      computers: {} as BotComputers,
+    } as unknown as TeamToolDeps;
+    const out = await teamTool(deps, { chat, bot: lead, team: [lead] }, 'propose_team', {
+      goal: 'A drone',
+      members: [member({ type: 'command', command: 'python3 check.py' })],
+    });
+    expect(out?.isError).toBeFalsy();
+    expect(set).toEqual([{ id: 7, status: 'declined' }]);
   });
 });

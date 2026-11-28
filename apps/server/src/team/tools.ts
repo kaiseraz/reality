@@ -332,6 +332,13 @@ export async function teamTool(
             ? {}
             : { reuseBotId: undefined }),
         }));
+        // A new proposal replaces one still open: two Hire buttons, one of them half a team,
+        // left the person to guess which was meant.
+        for (const m of await deps.store.messages(chat.id)) {
+          if (m.card?.kind === 'team' && m.card.status === 'open') {
+            await deps.store.setCard(m.id, { ...m.card, status: 'declined' });
+          }
+        }
         await card({ kind: 'team', goal: parsed.data.goal, members, status: 'open' });
         return {
           text: 'Proposed. The user decides with the team card; wait for it.',
