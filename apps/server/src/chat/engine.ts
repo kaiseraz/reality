@@ -665,9 +665,37 @@ export class ChatEngine {
 
   start(intervalMs = 2000) {
     this.timer ??= setInterval(() => this.kick(), intervalMs);
-    void this.resumeMissions().catch((err: unknown) =>
-      this.deps.log?.error({ err }, 'resume missions'),
-    );
+    void this.resumeMissions()
+      .then(() => this.resumeContracts())
+      .catch((err: unknown) => this.deps.log?.error({ err }, 'resume after a restart'));
+  }
+
+  /**
+   * Specialists whose turn a restart cut off go on: each open contract of a chat that was active
+   * just before is woken, with a note. Before this a team sat still until someone wrote to it.
+   * Missions are left to resumeMissions.
+   */
+  async resumeContracts(): Promise<number> {
+    const team = this.deps.team;
+    if (!team) return 0;
+    const missions = new Set((await this.deps.missions?.runningChats()) ?? []);
+    const byChat = new Map<string, string[]>();
+    for (const c of await team.interrupted()) {
+      if (missions.has(c.chatId)) continue;
+      byChat.set(c.chatId, [...(byChat.get(c.chatId) ?? []), c.botId]);
+    }
+    for (const [chatId, botIds] of byChat) {
+      const chat = await this.deps.store.get(chatId);
+      if (!chat) continue;
+      await this.deps.store.add(chat.id, {
+        role: 'system',
+        text: 'Reality was restarted while you worked. Go on from where your work stands: your notebook, the board and the project folder say what is done.',
+      });
+      this.runner(chat.id).stopped = false;
+      for (const botId of botIds) this.queue(chat.id, botId, true);
+      this.pump(chat);
+    }
+    return [...byChat.values()].reduce((n, b) => n + b.length, 0);
   }
 
   /**

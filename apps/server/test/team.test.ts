@@ -426,4 +426,21 @@ describe('the lead hires a team under contracts judged by code (database)', () =
     await rt.bots.markOnboarded(fresh.bot.id);
     expect(await rt.team.onboarded(fresh.bot.id)).toBe(true);
   });
+
+  it('after a restart, wakes the specialists whose work was open, with a note', async () => {
+    const open = await rt.team.interrupted();
+    expect(open.length).toBeGreaterThan(0);
+    // Nobody is woken who waits for a teammate whose work is still open.
+    for (const c of open) expect(await rt.team.waitingOn(c)).toEqual([]);
+    const chatIds = [...new Set(open.map((c) => c.chatId))];
+    const woken = await rt.chats.engine.resumeContracts();
+    expect(woken).toBe(open.length);
+    for (const id of chatIds) {
+      await settle(id);
+      const state = (await app.inject({ url: `/api/chats/${id}` })).json<ChatState>();
+      expect(state.messages.map((m) => m.text)).toContain(
+        'Reality was restarted while you worked. Go on from where your work stands: your notebook, the board and the project folder say what is done.',
+      );
+    }
+  });
 });

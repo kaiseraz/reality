@@ -316,6 +316,24 @@ export class TeamService {
     return rows[0] ? toContract(rows[0]) : undefined;
   }
 
+  /**
+   * Contracts whose turn a restart may have cut off: open, in time, in a chat that was active in
+   * the last half hour, and with nothing they build on still open. What each bot was doing lived
+   * in memory; these are the bots to wake.
+   */
+  async interrupted(): Promise<Contract[]> {
+    const { rows } = await this.pool.query<ContractRow>(
+      `SELECT c.* FROM bot_contracts c
+        WHERE c.status = 'active' AND c.deadline > now()
+          AND EXISTS (SELECT 1 FROM chat_messages m
+                       WHERE m.chat_id = c.chat_id AND m.created_at > now() - interval '30 minutes')
+        ORDER BY c.created_at`,
+    );
+    const out: Contract[] = [];
+    for (const c of rows.map(toContract)) if (!(await this.waitingOn(c)).length) out.push(c);
+    return out;
+  }
+
   /** Whether the bot is equipped now: it may have finished its onboarding during this turn. */
   async onboarded(botId: string): Promise<boolean> {
     return (await this.deps.bots.get(botId))?.onboarded !== false;
