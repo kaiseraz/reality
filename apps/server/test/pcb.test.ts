@@ -136,6 +136,24 @@ describe('pcb design (database, sandbox)', () => {
     expect(checks[0]?.detail).not.toMatch(/clearance violation/);
   }, 600_000);
 
+  it('packs parts that nearly fit instead of making the board much larger (a drone power board)', async () => {
+    // A bot asked for 55 x 45 mm: two small capacitors left touching made it grow a quarter at a
+    // time, to 115 x 95 mm. Overlaps are now resolved where they are; only what does not route grows.
+    const params = JSON.parse(
+      await readFile(new URL('./fixtures/pdb-compact.json', import.meta.url), 'utf8'),
+    ) as Record<string, unknown>;
+    const { sim, checks } = await design(params);
+    expect(sim?.status, sim?.detail).toBe('done');
+    const s = sim?.summary as Record<string, number>;
+    expect(s.board_width_mm).toBeLessThanOrEqual(70);
+    expect(s.board_height_mm).toBeLessThanOrEqual(55);
+    expect(s.nets_routed).toBe(s.nets);
+    expect(s.drc_violations).toBe(0);
+    // When it grows, it says why.
+    if ((s.board_width_mm ?? 0) > 55) expect(sim?.detail).toMatch(/where [A-Z0-9_, ]+ did not route/);
+    expect(checks[0]?.detail).not.toMatch(/clearance violation/);
+  }, 600_000);
+
   it('fails a board whose circuit is wrong, however well it is routed', async () => {
     const { task, sim, checks } = await design({
       board: { width_mm: 40, height_mm: 30 },

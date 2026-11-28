@@ -256,6 +256,46 @@ def place():
                 else: p.x, p.y, p.rot = old
         for p in free:
             p.x = round(p.x * 2) / 2; p.y = round(p.y * 2) / 2; snap_edge(p); p.x = round(p.x * 2) / 2; p.y = round(p.y * 2) / 2
+        legalize()
+def clashes(a, others):
+    ax, ay = a.half()
+    if a.x - ax < 0 or a.x + ax > W or a.y - ay < 0 or a.y + ay > H: return True
+    for b in others:
+        bx, by = b.half()
+        if abs(a.x - b.x) < ax + bx and abs(a.y - b.y) < ay + by: return True
+    return False
+def legalize():
+    # The annealing leaves parts nearly apart; two small resistors touching used to make the whole
+    # board a quarter larger, again and again (55 x 45 became 115 x 95). Here every part that still
+    # clashes goes to the nearest free spot, in 0.5 mm steps: an edge part slides along its edge,
+    # any other part may also turn. Fixed parts stay; the largest parts find their place first.
+    done = [p for p in parts if p not in free]
+    order = sorted(free, key=lambda p: (0 if p.spec.get("edge") else 1, -p.half()[0] * p.half()[1]))
+    for p in order:
+        if not clashes(p, done): done.append(p); continue
+        x0, y0, r0 = p.x, p.y, p.rot
+        e = p.spec.get("edge")
+        rots = [r0] if p.spec.get("rot_locked") or e else [r0, (r0 + 90) % 360]
+        found = None
+        reach = int(max(W, H) / 0.5) + 1
+        for ring in range(1, reach):
+            for rot in rots:
+                p.rot = rot
+                if e in ("left", "right"): steps = [(0, -ring), (0, ring)]
+                elif e in ("top", "bottom"): steps = [(-ring, 0), (ring, 0)]
+                else:
+                    steps = [(dx, dy) for dx in range(-ring, ring + 1) for dy in (-ring, ring)]
+                    steps += [(dx, dy) for dy in range(-ring + 1, ring) for dx in (-ring, ring)]
+                    steps.sort(key=lambda d: d[0] * d[0] + d[1] * d[1])
+                for dx, dy in steps:
+                    p.x, p.y = x0 + dx * 0.5, y0 + dy * 0.5
+                    snap_edge(p)
+                    if not clashes(p, done): found = (p.x, p.y, rot); break
+                if found: break
+            if found: break
+        if found: p.x, p.y, p.rot = found
+        else: p.x, p.y, p.rot = x0, y0, r0
+        done.append(p)
 def placement_problem():
     for i, a in enumerate(parts):
         ax, ay = a.half()
@@ -266,6 +306,7 @@ def placement_problem():
 # Parts that do not fit are the board's problem, not a reason to stop: a size is a first guess
 # unless the parts are pinned to it. The result says when it grew.
 ASKED = (W, H)
+GREW = "where the parts did not fit"
 for attempt in range(8):
     emit("board", w=W, h=H)
     place()
@@ -779,6 +820,7 @@ for size in range(SIZES):
     failed, tr_, vi_, fe_, status = best_state
     if not failed or size == SIZES - 1 or max(W, H) >= 200: break
     # Every part may move and it still does not route: more room, and a new placement.
+    GREW = "where %s did not route" % ", ".join(nets[i]["name"] for i in failed)
     W = min(200.0, math.ceil(W * 1.2 / 5) * 5.0); H = min(200.0, math.ceil(H * 1.2 / 5) * 5.0)
     emit("board", w=W, h=H)
     place()
@@ -992,7 +1034,7 @@ summary({
 })
 print("%d parts, %d nets: %d of %d routed, %.1f mm of track, %d vias, %d design-rule violations on a %.0f x %.0f mm board%s." % (
     len(parts), len(nets), len(nets) - len(unrouted), len(nets), tlen, len(VIAS), drc_violations, W, H,
-    "" if (W, H) == ASKED else " (enlarged from %.0f x %.0f, where the parts did not fit)" % ASKED))
+    "" if (W, H) == ASKED else " (enlarged from %.0f x %.0f, %s)" % (ASKED + (GREW,))))
 # Copper pours are KiCad's to fill and KiCad's rule check judges them; the table above stays the
 # routed board, which connects without them.
 emit("pours", pours=P.get("pours") or [])
