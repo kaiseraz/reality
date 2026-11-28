@@ -2703,7 +2703,8 @@ ${folder} is shared by everyone in this chat, on every computer, and what is in 
 - Do not say where a file is on your computer; say what you made. The person finds it in their folder.${
     chat.hostFolder
       ? `
-- This chat works in the person's own project "${basename(chat.hostFolder)}": its files are already in this folder, copied in fresh before each of their messages. Look at what is there before you start, and work on those files instead of starting over. What you change goes back to their folder; a file they changed themselves meanwhile is never overwritten, your version lands beside it.`
+- This chat works in the person's own project "${basename(chat.hostFolder)}": its files are already in this folder, copied in fresh before each of their messages. Look at what is there before you start, and work on those files instead of starting over. What you change goes back to their folder; a file they changed themselves meanwhile is never overwritten, your version lands beside it.
+- When the system says the person changed files, read those files again before you change them, and keep what they wrote: never write such a file again from what you made before.`
       : ''
   }`;
 }

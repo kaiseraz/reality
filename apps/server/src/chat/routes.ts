@@ -86,12 +86,21 @@ export function registerChatRoutes(
     const body = SendMessageRequest.parse(req.body);
     // The bots read the person's files as they are now; a slow copy does not hold the message.
     if (folders && chat.hostFolder) {
-      await Promise.race([
+      const changed = await Promise.race([
         folders.refresh(chat).catch((err: unknown) => {
           req.log.error({ err, chatId: chat.id }, 'project folder copy in');
+          return [];
         }),
-        new Promise((r) => setTimeout(r, 20_000).unref()),
+        new Promise<string[]>((r) => setTimeout(() => r([]), 20_000).unref()),
       ]);
+      // The bots read this before the message: what the person changed is theirs to keep.
+      if (changed.length > 0) {
+        const names = changed.slice(0, 12).join(', ') + (changed.length > 12 ? ' …' : '');
+        await store.add(chat.id, {
+          role: 'system',
+          text: `You changed ${changed.length === 1 ? 'a file' : `${changed.length} files`} in your folder since the last message: ${names}. The bots work on your version.`,
+        });
+      }
     }
     await engine.userMessage(chat, body.text, body.sample);
     return reply.code(202).send(await stateFor(req, chat));

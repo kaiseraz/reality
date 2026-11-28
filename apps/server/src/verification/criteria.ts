@@ -135,11 +135,28 @@ export function verdictOf(results: CriterionResult[]): Verdict {
 }
 
 const NUMBER =
-  /(?<![A-Za-z\d])-?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:[.,]\d+)?)(?:[eE][+-]?\d+)?/g;
+  /(?<![A-Za-z\d])-?(?:\d{1,3}(?:,\d{3})+(?!\d)(?:\.\d+)?|\d{1,3}(?:\.\d{3})+(?!\d)(?:,\d+)?|\d+(?:[.,]\d+)?)(?:[eE][+-]?\d+)?/g;
 
-/** "1,200" and "2,400,000" are thousands; "1,5" is a decimal comma. */
-const numberOf = (s: string) =>
-  Number(/^-?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(s) ? s.replace(/,/g, '') : s.replace(',', '.'));
+/**
+ * What a written number can mean. "2,400,000" and "1,200.5" are English thousands, "1.367,05" and
+ * "2.400.000" German ones, "1,5" is a decimal comma. "1,200" and "1.367" alone can be either, so
+ * both readings are given, the usual one first.
+ */
+export function readingsOf(s: string): number[] {
+  const english = /^-?\d{1,3}((?:,\d{3})+)(\.\d+)?$/.exec(s);
+  if (english) {
+    const thousands = Number(s.replace(/,/g, ''));
+    return english[1]?.length === 4 && !english[2]
+      ? [thousands, Number(s.replace(',', '.'))]
+      : [thousands];
+  }
+  const german = /^-?\d{1,3}((?:\.\d{3})+)(,\d+)?$/.exec(s);
+  if (german) {
+    const thousands = Number(s.replace(/\./g, '').replace(',', '.'));
+    return german[1]?.length === 4 && !german[2] ? [Number(s), thousands] : [thousands];
+  }
+  return [Number(s.replace(',', '.'))];
+}
 
 /**
  * Numbers in a text that no evidence backs (Astra's rule): each must match an evidence value
@@ -151,7 +168,7 @@ export function unbackedNumbers(text: string, evidence: Evidence[], request = ''
   const collect = (s: string) => {
     // "2030-07-07T09:30:00": the T glues the hour to the date, and the hour is a number too.
     for (const m of s.replace(/(\d)T(?=\d)/g, '$1 ').matchAll(NUMBER)) {
-      allowed.push(numberOf(m[0]));
+      allowed.push(...readingsOf(m[0]));
     }
   };
   for (const e of evidence) {
@@ -169,11 +186,12 @@ export function unbackedNumbers(text: string, evidence: Evidence[], request = ''
     });
   const out: string[] = [];
   for (const m of text.matchAll(NUMBER)) {
-    const n = numberOf(m[0]);
-    if (!Number.isFinite(n)) continue;
+    const readings = readingsOf(m[0]).filter(Number.isFinite);
+    const n = readings[0];
+    if (n === undefined) continue;
     if (Number.isInteger(n) && Math.abs(n) <= 12) continue;
     if (Number.isInteger(n) && n >= 1900 && n <= 2100) continue;
-    if (!backed(n) && !out.includes(m[0])) out.push(m[0]);
+    if (!readings.some(backed) && !out.includes(m[0])) out.push(m[0]);
     if (out.length >= 30) break;
   }
   return out;

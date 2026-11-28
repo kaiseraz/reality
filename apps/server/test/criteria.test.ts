@@ -13,6 +13,7 @@ import {
   checkCriterion,
   Criterion,
   evidenceFrom,
+  readingsOf,
   unbackedNumbers,
   verdictOf,
 } from '../src/verification/criteria.ts';
@@ -105,6 +106,19 @@ describe('evidence and criteria (pure)', () => {
     expect(unbackedNumbers('That is 1,200 euros each.', plan)).toEqual([]);
     expect(unbackedNumbers('That is 2,400,000 euros a year.', plan)).toEqual(['2,400,000']);
     expect(unbackedNumbers('It rose by 1,5 percent.', [])).toEqual(['1,5']);
+  });
+
+  it('reads German numbers: a result of 1367.05 backs "1.367,05 €"', () => {
+    const run = [{ id: 'R', stepId: 'chat', values: { t: 'Sep 1367.05 Okt 1276.74' } }];
+    expect(
+      unbackedNumbers('September: 1.367,05 €, Oktober: 1.276,74 €, also 1367,05.', run),
+    ).toEqual([]);
+    expect(unbackedNumbers('November: 1.410,20 €.', run)).toEqual(['1.410,20']);
+    expect(unbackedNumbers('Pi is 3.14159.', [])).toEqual(['3.14159']);
+    expect(readingsOf('2.400.000')).toEqual([2400000]);
+    // Alone, "1.367" can be either; both readings count.
+    expect(readingsOf('1.367')).toEqual([1.367, 1367]);
+    expect(unbackedNumbers('Rund 1.367 € im September.', run)).toEqual([]);
   });
 });
 

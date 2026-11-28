@@ -145,6 +145,7 @@ describe('working in the person’s own project', () => {
   let imported: { path: string; text: string; stamp: string }[] = [];
   let changed: { path: string; text: string; stamp: string }[] = [];
   let seenKnown: Record<string, string> = {};
+  const said: string[] = [];
   const sha = (t: string) => createHash('sha256').update(t).digest('hex');
 
   beforeAll(async () => {
@@ -201,6 +202,10 @@ describe('working in the person’s own project', () => {
           chat = { ...chat, hostFolder: path };
           return Promise.resolve();
         },
+        add: (_: string, m: { text: string }) => {
+          said.push(m.text);
+          return Promise.resolve();
+        },
       } as unknown as ChatStore,
       computers,
       files: {} as FileStore,
@@ -241,5 +246,30 @@ describe('working in the person’s own project', () => {
     await folders.sync(chat.id);
     expect(await readFile(join(host, 'notes.md'), 'utf8')).toBe('mine');
     expect(await readFile(join(host, 'notes (Reality).md'), 'utf8')).toBe('v3');
+  });
+
+  it('keeps the person’s change to a file the bots made, even after it was copied in', async () => {
+    // The bots made report.md; the person adds a note; the next message copies it in.
+    changed = [{ path: 'report.md', text: 'bots v1', stamp: 'r1' }];
+    await folders.sync(chat.id);
+    expect(await readFile(join(host, 'report.md'), 'utf8')).toBe('bots v1');
+    await writeFile(join(host, 'report.md'), 'bots v1 + my note');
+    imported = [{ path: 'report.md', text: 'bots v1 + my note', stamp: 'r1-mine' }];
+    expect(await folders.refresh(chat)).toEqual(['report.md']);
+    // A bot writes it again from what it had, without the note: it lands beside the person's.
+    changed = [{ path: 'report.md', text: 'bots v2', stamp: 'r2' }];
+    await folders.sync(chat.id);
+    expect(await readFile(join(host, 'report.md'), 'utf8')).toBe('bots v1 + my note');
+    expect(await readFile(join(host, 'report (Reality).md'), 'utf8')).toBe('bots v2');
+    // The person is told where the bots' version went, once.
+    expect(said.at(-1)).toContain('report.md → report (Reality).md');
+    const before = said.length;
+    changed = [{ path: 'report.md', text: 'bots v3', stamp: 'r3' }];
+    await folders.sync(chat.id);
+    expect(await readFile(join(host, 'report (Reality).md'), 'utf8')).toBe('bots v3');
+    expect(said).toHaveLength(before);
+    // Nothing changed since: the next copy-in has nothing to tell.
+    imported = [];
+    expect(await folders.refresh(chat)).toEqual([]);
   });
 });

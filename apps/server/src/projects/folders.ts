@@ -184,24 +184,32 @@ export class ProjectFolders {
    * Before the bots read: what the person changed in their folder is copied in. Called on every
    * message; a copy that just ran (or is running) counts.
    */
-  refresh(chat: Chat): Promise<void> {
-    if (!chat.hostFolder) return Promise.resolve();
+  async refresh(chat: Chat): Promise<string[]> {
+    if (!chat.hostFolder) return [];
     const last = this.mirrored.get(chat.id) ?? 0;
-    if (Date.now() - last < (this.deps.mirrorMs ?? MIRROR_MS))
-      return this.running.get(chat.id) ?? Promise.resolve();
+    if (Date.now() - last < (this.deps.mirrorMs ?? MIRROR_MS)) {
+      await this.running.get(chat.id);
+      return [];
+    }
     this.mirrored.set(chat.id, Date.now());
-    return this.queue(chat.id, () => this.mirrorNow(chat.id));
+    let changed: string[] = [];
+    await this.queue(chat.id, async () => {
+      changed = await this.mirrorNow(chat.id);
+    });
+    return changed;
   }
 
   /**
-   * Copies the person's folder into the bots' project folder. What came in is remembered as
-   * Reality's own copy of it: when the bots change it, it goes back over the original, unless the
-   * person changed that too; then it lands beside it.
+   * Copies the person's folder into the bots' project folder, and says which files the person
+   * changed since the last copy. A file of their own is remembered as Reality's copy of it: when
+   * the bots change it, it goes back over the original. A file Reality made that the person then
+   * changed stays theirs: the bots' next version of it lands beside it, never over it, since a bot
+   * may write it again from what it made before without reading their change.
    */
-  private async mirrorNow(chatId: string): Promise<void> {
+  private async mirrorNow(chatId: string): Promise<string[]> {
     const chat = await this.deps.store.get(chatId);
     const host = chat?.hostFolder;
-    if (!chat || !host || !existsSync(host)) return;
+    if (!chat || !host || !existsSync(host)) return [];
     const known = await this.remembered(chat.id);
     const stamps = Object.fromEntries(
       Object.entries(known).flatMap(([path, r]) => (r.stamp ? [[path, r.stamp]] : [])),
@@ -212,21 +220,27 @@ export class ProjectFolders {
       await writeFile(join(temp, 'known.json'), JSON.stringify(stamps));
       await this.deps.computers.importProject(chat.ownerId, chat.id, host, temp);
       const list = JSON.parse(await readFile(join(temp, 'out.json'), 'utf8')) as Imported[];
+      const changed: string[] = [];
       for (const e of list) {
         const was = known[e.path];
+        if (was?.written !== undefined && was.written !== e.sha) changed.push(e.path);
         // Reality's own file, unchanged by the person, stays Reality's.
         const ours = was && !was.imported && was.written === e.sha;
+        // Reality's file, changed by the person: Reality's version stays the one it knows, so
+        // the bots' next version finds theirs different and goes beside it.
+        const edited = was && !was.imported && was.written !== undefined && was.written !== e.sha;
         known[e.path] = {
           ...(was ?? {}),
           stamp: e.stamp,
-          written: e.sha,
+          written: edited && was.written ? was.written : e.sha,
           size: e.size,
           as: was?.as ?? e.path,
-          state: ours ? was.state : 'copied',
-          ...(ours ? {} : { imported: true }),
+          state: ours || edited ? was.state : 'copied',
+          ...(ours || edited ? {} : { imported: true }),
         };
       }
       await this.remember(chat.id, known);
+      return changed;
     } finally {
       await rm(temp, { recursive: true, force: true }).catch(() => undefined);
     }
@@ -253,22 +267,34 @@ export class ProjectFolders {
       if (fresh.length === 0) return;
       const host = await this.folderFor(chat);
       if (!host) return;
+      const beside: string[] = [];
       for (const e of fresh) {
         if (e.tooBig) {
           known[e.path] = { size: e.size, as: e.path, state: 'too-big' };
         } else if (e.file !== undefined && e.sha && e.stamp) {
+          const was = known[e.path];
           const placed = await this.place(
             host,
             e.path,
             join(temp, 'files', String(e.file)),
             e.sha,
-            known[e.path],
+            was,
           );
+          if (placed.state === 'beside-yours' && was?.state !== 'beside-yours') {
+            beside.push(`${e.path} → ${placed.as}`);
+          }
           // Changed by the bots: no longer only the person's own file.
           known[e.path] = { ...placed, stamp: e.stamp, size: e.size };
         }
       }
       await this.remember(chat.id, known);
+      // The bots may say "it is in your file": the person learns where it really went.
+      if (beside.length > 0) {
+        await this.deps.store.add(chat.id, {
+          role: 'system',
+          text: `You had changed ${beside.length === 1 ? 'this file' : 'these files'} yourself, so ${beside.length === 1 ? 'it was' : 'they were'} not overwritten. The bots' new version is beside ${beside.length === 1 ? 'it' : 'them'}: ${beside.join(', ')}.`,
+        });
+      }
     } finally {
       await rm(temp, { recursive: true, force: true }).catch(() => undefined);
     }
@@ -391,7 +417,9 @@ export class ProjectFolders {
     await this.deps.store.setHostFolder(chat.id, clean);
     await this.remember(chat.id, {});
     this.mirrored.set(chat.id, Date.now());
-    void this.queue(chat.id, () => this.mirrorNow(chat.id))
+    void this.queue(chat.id, async () => {
+      await this.mirrorNow(chat.id);
+    })
       .then(() => this.sync(chat.id))
       .catch((err: unknown) => {
         this.deps.log?.error({ err, chatId: chat.id }, 'project folder sync');
