@@ -122,6 +122,20 @@ describe('pcb design (database, sandbox)', () => {
     expect(scene.parts.find((p) => p.ref === 'U1')?.bodies.length).toBeGreaterThan(3);
   }, 600_000);
 
+  it('keeps the clearance of wide power tracks at small, close pads (a drone power board)', async () => {
+    // A bot's real board: 120 A on VBAT and GND, 3 A on SW and 5V, pads of two nets 1.8 mm apart.
+    // Wide tracks started on the cells of small pads and ran into the next pad: 21 violations.
+    const params = JSON.parse(
+      await readFile(new URL('./fixtures/pdb-wide-power.json', import.meta.url), 'utf8'),
+    ) as Record<string, unknown>;
+    const { sim, checks } = await design(params);
+    expect(sim?.status, sim?.detail).toBe('done');
+    const s = sim?.summary as Record<string, unknown>;
+    expect(s.nets_routed).toBe(s.nets);
+    expect(s.drc_violations).toBe(0);
+    expect(checks[0]?.detail).not.toMatch(/clearance violation/);
+  }, 600_000);
+
   it('fails a board whose circuit is wrong, however well it is routed', async () => {
     const { task, sim, checks } = await design({
       board: { width_mm: 40, height_mm: 30 },

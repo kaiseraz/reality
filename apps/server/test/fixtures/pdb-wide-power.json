@@ -1,0 +1,424 @@
+{
+ "nets": [
+  {
+   "name": "VBAT",
+   "pins": [
+    "J1.1",
+    "P1.1",
+    "P2.1",
+    "P3.1",
+    "P4.1",
+    "U1.2",
+    "U1.7",
+    "C1.1",
+    "C7.1",
+    "C8.1",
+    "C9.1",
+    "C10.1"
+   ],
+   "class": "power",
+   "width_mm": 2
+  },
+  {
+   "name": "GND",
+   "pins": [
+    "J1.2",
+    "P1.2",
+    "P2.2",
+    "P3.2",
+    "P4.2",
+    "U1.4",
+    "C1.2",
+    "C2.2",
+    "C3.2",
+    "C5.2",
+    "C6.2",
+    "C7.2",
+    "C8.2",
+    "C9.2",
+    "C10.2",
+    "R2.2",
+    "R3.2",
+    "D1.2"
+   ],
+   "class": "power",
+   "width_mm": 2
+  },
+  {
+   "name": "SW",
+   "pins": [
+    "U1.3",
+    "L1.1",
+    "D1.1",
+    "C4.2"
+   ],
+   "class": "power",
+   "width_mm": 1.5
+  },
+  {
+   "name": "5V",
+   "pins": [
+    "L1.2",
+    "C2.1",
+    "C3.1",
+    "R1.1"
+   ],
+   "class": "power",
+   "width_mm": 1.5
+  },
+  {
+   "name": "BS",
+   "pins": [
+    "U1.1",
+    "C4.1"
+   ],
+   "class": "signal"
+  },
+  {
+   "name": "FB",
+   "pins": [
+    "U1.5",
+    "R1.2",
+    "R2.1"
+   ],
+   "class": "signal"
+  },
+  {
+   "name": "COMP",
+   "pins": [
+    "U1.6",
+    "C5.1",
+    "R3.1"
+   ],
+   "class": "signal"
+  },
+  {
+   "name": "SS",
+   "pins": [
+    "U1.8",
+    "C6.1"
+   ],
+   "class": "signal"
+  }
+ ],
+ "seed": 1,
+ "board": {
+  "width_mm": 130,
+  "height_mm": 115
+ },
+ "parts": [
+  {
+   "ref": "J1",
+   "edge": "bottom",
+   "pads": [
+    {
+     "h": 4.5,
+     "w": 4.5,
+     "x": 0,
+     "y": 0,
+     "num": "1",
+     "drill": 2,
+     "shape": "circle"
+    },
+    {
+     "h": 4.5,
+     "w": 4.5,
+     "x": 7.2,
+     "y": 0,
+     "num": "2",
+     "drill": 2,
+     "shape": "circle"
+    }
+   ],
+   "value": "XT60-PW-M",
+   "footprint": "CUSTOM"
+  },
+  {
+   "ref": "P1",
+   "edge": "bottom",
+   "pads": [
+    {
+     "h": 5,
+     "w": 4,
+     "x": 0,
+     "y": 0,
+     "num": "1",
+     "shape": "rect"
+    },
+    {
+     "h": 5,
+     "w": 4,
+     "x": 0,
+     "y": 6,
+     "num": "2",
+     "shape": "rect"
+    }
+   ],
+   "value": "ESC1",
+   "footprint": "CUSTOM"
+  },
+  {
+   "ref": "P2",
+   "edge": "bottom",
+   "pads": [
+    {
+     "h": 5,
+     "w": 4,
+     "x": 0,
+     "y": 0,
+     "num": "1",
+     "shape": "rect"
+    },
+    {
+     "h": 5,
+     "w": 4,
+     "x": 0,
+     "y": 6,
+     "num": "2",
+     "shape": "rect"
+    }
+   ],
+   "value": "ESC2",
+   "footprint": "CUSTOM"
+  },
+  {
+   "ref": "P3",
+   "edge": "right",
+   "pads": [
+    {
+     "h": 5,
+     "w": 4,
+     "x": 0,
+     "y": 0,
+     "num": "1",
+     "shape": "rect"
+    },
+    {
+     "h": 5,
+     "w": 4,
+     "x": 0,
+     "y": 6,
+     "num": "2",
+     "shape": "rect"
+    }
+   ],
+   "value": "ESC3",
+   "footprint": "CUSTOM"
+  },
+  {
+   "ref": "P4",
+   "edge": "right",
+   "pads": [
+    {
+     "h": 5,
+     "w": 4,
+     "x": 0,
+     "y": 0,
+     "num": "1",
+     "shape": "rect"
+    },
+    {
+     "h": 5,
+     "w": 4,
+     "x": 0,
+     "y": 6,
+     "num": "2",
+     "shape": "rect"
+    }
+   ],
+   "value": "ESC4",
+   "footprint": "CUSTOM"
+  },
+  {
+   "at": [
+    95,
+    95
+   ],
+   "ref": "U1",
+   "value": "MP1584EN",
+   "footprint": "SOIC8"
+  },
+  {
+   "at": [
+    95,
+    70
+   ],
+   "ref": "L1",
+   "value": "10uH",
+   "footprint": "L_SMD6"
+  },
+  {
+   "at": [
+    60,
+    70
+   ],
+   "ref": "D1",
+   "value": "SS34",
+   "footprint": "SOD123"
+  },
+  {
+   "at": [
+    80,
+    95
+   ],
+   "ref": "C4",
+   "value": "100nF",
+   "footprint": "C0603"
+  },
+  {
+   "at": [
+    95,
+    55
+   ],
+   "ref": "C1",
+   "value": "10uF",
+   "footprint": "C0805"
+  },
+  {
+   "at": [
+    70,
+    50
+   ],
+   "ref": "C2",
+   "value": "22uF",
+   "footprint": "C0805"
+  },
+  {
+   "at": [
+    80,
+    50
+   ],
+   "ref": "C3",
+   "value": "22uF",
+   "footprint": "C0805"
+  },
+  {
+   "at": [
+    68,
+    88
+   ],
+   "ref": "C5",
+   "value": "3.3nF",
+   "footprint": "C0603"
+  },
+  {
+   "at": [
+    60,
+    88
+   ],
+   "ref": "R3",
+   "value": "16k",
+   "footprint": "R0603"
+  },
+  {
+   "at": [
+    52,
+    88
+   ],
+   "ref": "C6",
+   "value": "100nF",
+   "footprint": "C0603"
+  },
+  {
+   "at": [
+    40,
+    95
+   ],
+   "ref": "R1",
+   "value": "124k",
+   "footprint": "R0603"
+  },
+  {
+   "at": [
+    40,
+    80
+   ],
+   "ref": "R2",
+   "value": "24k",
+   "footprint": "R0603"
+  },
+  {
+   "at": [
+    100,
+    20
+   ],
+   "ref": "C7",
+   "value": "100uF",
+   "footprint": "C0805"
+  },
+  {
+   "at": [
+    110,
+    20
+   ],
+   "ref": "C8",
+   "value": "100uF",
+   "footprint": "C0805"
+  },
+  {
+   "at": [
+    100,
+    35
+   ],
+   "ref": "C9",
+   "value": "100uF",
+   "footprint": "C0805"
+  },
+  {
+   "at": [
+    110,
+    35
+   ],
+   "ref": "C10",
+   "value": "100uF",
+   "footprint": "C0805"
+  }
+ ],
+ "pours": [
+  {
+   "net": "VBAT",
+   "rect": [
+    0,
+    0,
+    130,
+    115
+   ],
+   "layer": "F.Cu"
+  },
+  {
+   "net": "GND",
+   "rect": [
+    0,
+    0,
+    130,
+    115
+   ],
+   "layer": "B.Cu"
+  }
+ ],
+ "rails": {
+  "5V": 5,
+  "SW": 25.2,
+  "GND": 0,
+  "VBAT": 25.2
+ },
+ "rules": {
+  "grid_mm": 0.2,
+  "track_mm": 0.25,
+  "via_cost": 12,
+  "via_dia_mm": 0.6,
+  "clearance_mm": 0.2,
+  "via_drill_mm": 0.3,
+  "power_track_mm": 0.4,
+  "edge_clearance_mm": 0.3
+ },
+ "spread": 8,
+ "currents": {
+  "5V": 3,
+  "SW": 3,
+  "GND": 120,
+  "VBAT": 120
+ },
+ "routing_seconds": 60,
+ "placement_iterations": 60000
+}

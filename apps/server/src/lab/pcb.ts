@@ -461,9 +461,14 @@ def route_net(ni):
         starts = list(cells_of_pad(tgt, layers))
         gp = tree_pts[:: max(1, len(tree_pts) // 10)][:12]
         found = None
-        for w in ([w_net] + ([TW] if TW < w_net - 1e-9 else [])):    # a wide net necks down where pads are tight
+        widths = [w_net] + ([TW] if TW < w_net - 1e-9 else [])
+        for w in widths:    # a wide net necks down where pads are tight
             occ, occv = maps(w)
-            found, came = astar(starts, tree, gp, occ, occv, nid)
+            # A track of this width may start only where it keeps its clearance: a wide track began
+            # on the cells of a small pad and overlapped the pad of the next net.
+            fit = [c for c in starts if occ[c[0]][c[1]][c[2]] in (0, nid)]
+            if not fit and w != widths[-1]: continue
+            found, came = astar(fit or starts, tree, gp, occ, occv, nid)
             if found is not None: break
         if found is None: ok = False; continue
         path = [found]
@@ -480,7 +485,10 @@ def route_net(ni):
             else:
                 cur_seg = {"L": L1, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "d": d}; segs.append(cur_seg)
         endL, ex, ey = pts[-1]
-        if (ex, ey) != (tgt["x"], tgt["y"]): segs.append({"L": endL, "x1": ex, "y1": ey, "x2": tgt["x"], "y2": tgt["y"], "d": None})
+        # A track that ends on the pad is joined to it (KiCad and the check see touching copper);
+        # only an end beside a pad smaller than the grid is led on to its centre.
+        on_pad = abs(ex - tgt["x"]) <= tgt["w"] / 2 + 1e-9 and abs(ey - tgt["y"]) <= tgt["h"] / 2 + 1e-9
+        if (ex, ey) != (tgt["x"], tgt["y"]) and not on_pad: segs.append({"L": endL, "x1": ex, "y1": ey, "x2": tgt["x"], "y2": tgt["y"], "d": None})
         for sg in segs:
             if abs(sg["x1"] - sg["x2"]) < 1e-9 and abs(sg["y1"] - sg["y2"]) < 1e-9: continue
             TRACKS.append({"L": sg["L"], "x1": sg["x1"], "y1": sg["y1"], "x2": sg["x2"], "y2": sg["y2"], "w": w, "nid": nid})
