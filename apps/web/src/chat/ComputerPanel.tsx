@@ -32,6 +32,7 @@ export function ComputerPanel({
   chatId,
   working,
   lean = false,
+  minimal = false,
 }: {
   bot: BotView;
   chatId?: string | undefined;
@@ -39,6 +40,8 @@ export function ComputerPanel({
   working?: string | undefined;
   /** Lean: only the live screen. Internet/activity/files move into collapsed details. */
   lean?: boolean;
+  /** Minimal: the live picture and nothing else (the big screen in the overview). */
+  minimal?: boolean;
 }) {
   const [view, setView] = useState<ComputerView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -88,6 +91,21 @@ export function ComputerPanel({
     act(() => api.handBackDesktop(chatId ?? '', bot.id, note || undefined));
     setControl(false);
   };
+
+  if (minimal) {
+    if (!view?.running) return null;
+    return (
+      <ComputerScreen
+        botId={bot.id}
+        name={bot.name}
+        control={control}
+        onTakeover={takeover}
+        onHandBack={handBack}
+        onLeaveControl={() => handBack('')}
+        minimal
+      />
+    );
+  }
 
   if (!view) return <p className="muted">{error ?? 'Loading the computer…'}</p>;
 

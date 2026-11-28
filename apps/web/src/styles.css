@@ -4080,6 +4080,7 @@ body.resizing iframe {
 /* Clean live view: bot chips, one screen, nothing else in the way. */
 .pcs-strip {
   display: flex;
+  flex: none;
   gap: 6px;
   overflow-x: auto;
   padding-bottom: 8px;
@@ -4361,6 +4362,67 @@ body.resizing iframe {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
   gap: 12px;
+  /* Its height is the panel's, not its screens': the overview measures it. */
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+/* Sized to its space by the overview: all screens at once, centred, no scrolling. */
+.pcs-grid.fitted {
+  justify-content: center;
+  align-content: center;
+}
+.pcs-grid.fitted .pc-foot {
+  height: 38px;
+  box-sizing: border-box;
+}
+.pcs-grid.fitted .pc-tile:hover {
+  transform: none;
+}
+/* One computer big: the same plain tile, its live desktop filling the picture. */
+.pc-big .pc-screen > .vnc-min {
+  position: absolute;
+  inset: 0;
+  background: #0b0d16;
+}
+.vnc-min .vnc-quiet {
+  font-size: 12px;
+}
+/* Its few buttons stay out of the picture until the pointer is on it. */
+.vnc-min-actions,
+.pc-big-back {
+  position: absolute;
+  top: 8px;
+  display: flex;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.vnc-min-actions {
+  right: 8px;
+}
+.pc-big-back {
+  left: 8px;
+}
+.vnc-min-actions .btn-ghost,
+.pc-big-back.btn-ghost {
+  background: rgba(7, 9, 14, 0.78);
+  color: #e8ebf4;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+.pc-big .pc-screen:hover .vnc-min-actions,
+.pc-big .pc-screen:hover .pc-big-back,
+.pc-big .pc-screen:focus-within .vnc-min-actions,
+.pc-big .pc-screen:focus-within .pc-big-back {
+  opacity: 1;
+}
+.pc-big .pc-foot .pcs-live-act {
+  min-width: 0;
+}
+.pc-foot-btn {
+  height: 26px;
+  padding: 0 8px;
+  color: var(--muted);
 }
 .pc-tile {
   display: flex;
@@ -4710,6 +4772,9 @@ body.resizing iframe {
   z-index: 60;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  /* One row the height of the window: without it a long folder list makes the
+     row as tall as the list, and the dialog is centred far below the screen. */
+  grid-template-rows: minmax(0, 1fr);
   place-items: center;
   padding: 16px;
   background: rgba(0, 0, 0, 0.6);

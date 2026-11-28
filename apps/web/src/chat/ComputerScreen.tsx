@@ -17,6 +17,7 @@ export function ComputerScreen({
   onHandBack,
   onLeaveControl,
   lean = false,
+  minimal = false,
 }: {
   botId: string;
   name: string;
@@ -28,6 +29,8 @@ export function ComputerScreen({
   onLeaveControl: () => void;
   /** Lean (in the workbench): one slim toolbar, no extra buttons or text below. */
   lean?: boolean;
+  /** Minimal (the big screen in the overview): the picture alone; its buttons show on hover. */
+  minimal?: boolean;
 }) {
   // One VNC connection draws into one element that is moved between the panel
   // and the take-over view, so switching never reconnects.
@@ -145,6 +148,91 @@ export function ComputerScreen({
   const live = state === 'connected';
   const label = control ? 'you have control' : live ? 'watching' : state;
 
+  // The large view, for watching big or taking over.
+  const overlay = (
+    <div className="vnc-overlay" role="dialog" aria-label={`${name}'s desktop, large`}>
+      <div className="vnc-overlay-head">
+        <span className={`dot ${live ? 'tone-ok' : 'tone-warn'}`} />
+        <strong>{control ? `You have control of ${name}'s computer` : `${name}'s computer`}</strong>
+        <span className="muted small">
+          {control
+            ? `${name} is paused · your mouse and keyboard go to the desktop`
+            : 'watching live · view only'}
+        </span>
+        <span className="grow" />
+        {!control && (
+          <button className="btn-ghost small" onClick={onTakeover}>
+            <Icon name="command" size={14} /> Take over
+          </button>
+        )}
+        <button
+          className="btn-ghost small"
+          onClick={control ? onLeaveControl : () => setExpanded(false)}
+        >
+          <Icon name="x" size={13} /> {control ? 'Stop control' : 'Close'}
+        </button>
+      </div>
+      <div className="vnc-overlay-frame">
+        <div ref={setOverlaySlot} className="vnc-slot" />
+        {!live && (
+          <div className="vnc-quiet">
+            <span className="mono">connecting…</span>
+          </div>
+        )}
+      </div>
+      {control && (
+        <form
+          className="vnc-handback"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onHandBack(note.trim());
+            setNote('');
+          }}
+        >
+          <textarea
+            className="grow"
+            rows={1}
+            placeholder={`Anything ${name} should know? e.g. "Logged in — pick the 6:15 flight" (optional)`}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+          />
+          <button type="button" className="btn-ghost small" onClick={onLeaveControl}>
+            Stay paused
+          </button>
+          <button type="submit" className="btn-primary small">
+            <Icon name="undo" size={14} /> Hand back
+          </button>
+        </form>
+      )}
+    </div>
+  );
+
+  if (minimal) {
+    return (
+      <div className="vnc-space vnc-min">
+        <div ref={setPanelSlot} className="vnc-slot" />
+        {!live && (
+          <div className="vnc-quiet">
+            <span className="mono small">
+              {state === 'error' ? 'screen not reachable, trying again…' : 'starting desktop…'}
+            </span>
+          </div>
+        )}
+        {live && !control && (
+          <div className="vnc-min-actions">
+            <button type="button" className="btn-ghost small" onClick={() => setExpanded(true)}>
+              <Icon name="monitor" size={13} /> Big
+            </button>
+            <button type="button" className="btn-ghost small" onClick={onTakeover}>
+              <Icon name="command" size={13} /> Take over
+            </button>
+          </div>
+        )}
+        {big && overlay}
+      </div>
+    );
+  }
+
   return (
     <div className="vnc-space">
       <div className="vnc-head small">
@@ -203,65 +291,7 @@ export function ComputerScreen({
         </p>
       )}
 
-      {big && (
-        <div className="vnc-overlay" role="dialog" aria-label={`${name}'s desktop, large`}>
-          <div className="vnc-overlay-head">
-            <span className={`dot ${live ? 'tone-ok' : 'tone-warn'}`} />
-            <strong>
-              {control ? `You have control of ${name}'s computer` : `${name}'s computer`}
-            </strong>
-            <span className="muted small">
-              {control
-                ? `${name} is paused · your mouse and keyboard go to the desktop`
-                : 'watching live · view only'}
-            </span>
-            <span className="grow" />
-            {!control && (
-              <button className="btn-ghost small" onClick={onTakeover}>
-                <Icon name="command" size={14} /> Take over
-              </button>
-            )}
-            <button
-              className="btn-ghost small"
-              onClick={control ? onLeaveControl : () => setExpanded(false)}
-            >
-              <Icon name="x" size={13} /> {control ? 'Stop control' : 'Close'}
-            </button>
-          </div>
-          <div className="vnc-overlay-frame">
-            <div ref={setOverlaySlot} className="vnc-slot" />
-            {!live && (
-              <div className="vnc-quiet">
-                <span className="mono">connecting…</span>
-              </div>
-            )}
-          </div>
-          {control && (
-            <form
-              className="vnc-handback"
-              onSubmit={(e) => {
-                e.preventDefault();
-                onHandBack(note.trim());
-                setNote('');
-              }}
-            >
-              <textarea
-                className="grow"
-                rows={1}
-                placeholder={`Anything ${name} should know? e.g. "Logged in — pick the 6:15 flight" (optional)`}
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-              />
-              <button type="button" className="btn-ghost small" onClick={onLeaveControl}>
-                Stay paused
-              </button>
-              <button type="submit" className="btn-primary small">
-                <Icon name="undo" size={14} /> Hand back
-              </button>
-            </form>
-          )}
-        </div>
-      )}
+      {big && overlay}
     </div>
   );
 }

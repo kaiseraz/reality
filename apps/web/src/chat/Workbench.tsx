@@ -11,8 +11,14 @@ type Tab = 'mission' | 'computers' | 'visuals' | 'files' | 'results';
 
 // v2: the work takes most of the window now, like a viewer beside a narrow chat.
 const WIDTH_KEY = 'reality.workbench.width.v2';
-const clampWidth = (w: number) =>
-  Math.round(Math.max(320, Math.min(w, Math.max(360, window.innerWidth - 680))));
+/** The chat beside it stays at least this wide; the rest the workbench may take. */
+const CHAT_MIN = 300;
+const clampWidth = (w: number) => {
+  // Where the chat starts: right of the sidebar, open or folded.
+  const left = document.querySelector('.chat-main')?.getBoundingClientRect().left ?? 0;
+  const most = Math.max(360, window.innerWidth - left - CHAT_MIN);
+  return Math.round(Math.max(320, Math.min(w, most)));
+};
 
 /** The workbench's width, set by dragging its left edge and remembered. */
 function useWidth(): [number, (e: React.PointerEvent) => void] {
@@ -28,7 +34,7 @@ function useWidth(): [number, (e: React.PointerEvent) => void] {
   const start = (e: React.PointerEvent) => {
     e.preventDefault();
     const x0 = e.clientX;
-    const w0 = width;
+    const w0 = clampWidth(width);
     let last = w0;
     const move = (ev: PointerEvent) => {
       last = clampWidth(w0 + (x0 - ev.clientX));
@@ -48,7 +54,14 @@ function useWidth(): [number, (e: React.PointerEvent) => void] {
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
   };
-  return [width, start];
+  // A smaller window keeps the chat in view: the width shrinks with it, the saved one stays.
+  const [, setWindowWidth] = useState(window.innerWidth);
+  useEffect(() => {
+    const onResize = () => setWindowWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  return [clampWidth(width), start];
 }
 
 /**
