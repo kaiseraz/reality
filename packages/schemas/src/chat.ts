@@ -115,6 +115,8 @@ export const TeamMember = z.object({
   expertise: Expertise.optional(),
   /** Its character: how it talks and works with others, in a sentence or two. */
   personality: z.string().trim().max(400).optional(),
+  /** Teammates in the same proposal whose results this work builds on: it starts once theirs is met. */
+  after: z.array(z.string().trim().min(1).max(40)).max(6).default([]),
 });
 export type TeamMember = z.infer<typeof TeamMember>;
 
@@ -205,6 +207,8 @@ export type ChatCard =
       selfReview?: string;
       /** What an independent senior of the field found, in a fresh look, before hand-in. */
       review?: { round: number; faults: string[]; passed: boolean };
+      /** Whose results this work builds on (names). */
+      after?: string[];
     }
   /** What a bot asks for at once after equipping itself: domains and tool servers, with why. */
   | {

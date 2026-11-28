@@ -65,6 +65,12 @@ export function TeamProposal({
                 <dd>{m.deliverable}</dd>
                 <dt>Done when</dt>
                 <dd>{checkText(m.check)}</dd>
+                {m.after && m.after.length > 0 && (
+                  <>
+                    <dt>After</dt>
+                    <dd>{m.after.join(', ')}</dd>
+                  </>
+                )}
                 {m.domains.length > 0 && (
                   <>
                     <dt>Web</dt>
@@ -227,6 +233,9 @@ export function ContractView({
     <>
       <p className="small">{card.deliverable}</p>
       <p className="muted small">Done when {card.check}.</p>
+      {card.after && card.after.length > 0 && (
+        <p className="muted small">Builds on {card.after.join(', ')}: starts once that is met.</p>
+      )}
       {card.evidence && <p className={`small contract-evidence tone-${tone}`}>{card.evidence}</p>}
       {card.review && (
         <details className="self-review" open={!card.review.passed}>

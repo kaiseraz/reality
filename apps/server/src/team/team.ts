@@ -34,6 +34,8 @@ export interface Contract {
   evidence: string;
   cardMessageId: number | null;
   boardTaskId: number | null;
+  /** Teammates (bot ids) whose contracts this work builds on: it starts once theirs are met. */
+  after: string[];
 }
 
 interface ContractRow {
@@ -48,6 +50,7 @@ interface ContractRow {
   evidence: string;
   card_message_id: string | null;
   board_task_id: number | null;
+  after_bots: string[] | null;
 }
 
 const toContract = (r: ContractRow): Contract => ({
@@ -62,7 +65,34 @@ const toContract = (r: ContractRow): Contract => ({
   evidence: r.evidence,
   cardMessageId: r.card_message_id === null ? null : Number(r.card_message_id),
   boardTaskId: r.board_task_id,
+  after: r.after_bots ?? [],
 });
+
+/** A shell step that only shows a file is there (or prints something), not what is in it. */
+const PRESENCE_ONLY =
+  /^(?:test\s+-[efsdr]\s+\S+|\[\[?\s+-[efsdr]\s+\S+\s+\]\]?|ls(?:\s+\S+)*|echo(?:\s.*)?|printf(?:\s.*)?|true|:|stat\s+\S+|file\s+\S+|wc\s+-c\s+\S+|cat\s+\S+\s*>\s*\/dev\/null)$/;
+
+/**
+ * Why a contract's check proves nothing about the work, or null when it tests the work. A
+ * check that only finds the file passes an empty or wrong deliverable: a board with another
+ * circuit's nets was "met" that way.
+ */
+export function weakCheck(c: ContractCheck): string | null {
+  if (c.type === 'task') return null;
+  if (c.type === 'file') {
+    return c.contains && c.contains.trim().length >= 3
+      ? null
+      : 'it only looks whether the file is there';
+  }
+  if (!c.command) return null;
+  const steps = c.command
+    .split(/&&|\|\|?|;|\n/)
+    .map((s) => s.trim().replace(/^!\s*/, ''))
+    .filter(Boolean);
+  return steps.length > 0 && steps.every((s) => PRESENCE_ONLY.test(s))
+    ? 'it only looks whether the file is there'
+    : null;
+}
 
 export interface Skill {
   name: string;
@@ -103,6 +133,12 @@ export function fileCheckCommand(path: string, contains?: string): string {
 
 export class TeamError extends Error {}
 
+/** A teammate who takes over, and the line in the room that hands the work to them. */
+export interface Handover {
+  botId: string;
+  text: string;
+}
+
 /** Shorter than this, a self-review cannot have gone through a quality bar. */
 export const SELF_REVIEW_MIN = 80;
 
@@ -136,6 +172,7 @@ export class TeamService {
     goal: string,
   ): Promise<{ bot: BotView; contract: Contract }[]> {
     const hired: { bot: BotView; contract: Contract }[] = [];
+    const picked: { bot: BotView; m: TeamMember }[] = [];
     const owned = await this.deps.bots.list(
       chat.ownerId ? { id: chat.ownerId, role: 'member' } : undefined,
     );
@@ -150,7 +187,7 @@ export class TeamService {
             !b.isMain &&
             b.role === m.role &&
             b.name.toLowerCase() === m.name.trim().toLowerCase() &&
-            !hired.some((h) => h.bot.id === b.id),
+            !picked.some((p) => p.bot.id === b.id),
         );
       // A rehired bot keeps the profile it has, with the lessons that belong to it; one
       // that never had a profile gets this one.
@@ -177,7 +214,19 @@ export class TeamService {
         ));
       owned.push(bot);
       await this.deps.bots.setResting(bot.id, false, lead.id);
-      const contract = await this.open(chat, bot, m);
+      picked.push({ bot, m });
+    }
+    // Who builds on whom, by the names in the proposal (a hired bot may carry another name).
+    const byName = new Map(picked.map((p) => [p.m.name.trim().toLowerCase(), p.bot]));
+    for (const { bot, m } of picked) {
+      const after = [
+        ...new Set(
+          (m.after ?? [])
+            .map((n) => byName.get(n.trim().replace(/^@/, '').toLowerCase()))
+            .filter((b): b is BotView => Boolean(b) && b?.id !== bot.id),
+        ),
+      ];
+      const contract = await this.open(chat, bot, m, after);
       hired.push({ bot: { ...bot, resting: false }, contract });
       if (this.deps.computers) {
         for (const d of m.domains) {
@@ -201,7 +250,12 @@ export class TeamService {
     return hired;
   }
 
-  private async open(chat: Chat, bot: BotView, m: TeamMember): Promise<Contract> {
+  private async open(
+    chat: Chat,
+    bot: BotView,
+    m: TeamMember,
+    after: BotView[] = [],
+  ): Promise<Contract> {
     const id = randomUUID();
     const deadline = new Date(Date.now() + m.budgetMinutes * 60_000);
     const check = ContractCheck.parse(m.check);
@@ -216,12 +270,13 @@ export class TeamService {
       check: describeCheck(check),
       deadline: deadline.toISOString(),
       status: 'active',
+      ...(after.length ? { after: after.map((b) => b.name) } : {}),
     };
     const msg = await this.deps.store.add(chat.id, { role: 'card', botId: bot.id, card });
     await this.pool.query(
       `INSERT INTO bot_contracts (id, chat_id, bot_id, mission, deliverable, check_spec,
-              deadline, status, card_message_id, board_task_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $9)`,
+              deadline, status, card_message_id, board_task_id, after_bots)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $9, $10)`,
       [
         id,
         chat.id,
@@ -232,6 +287,7 @@ export class TeamService {
         deadline,
         msg.id,
         task.id,
+        after.map((b) => b.id),
       ],
     );
     const c = await this.contract(id);
@@ -271,16 +327,31 @@ export class TeamService {
    * A specialist hands in its work. Code runs the contract's check; the bot's own claim
    * counts for nothing. Returns what the bot is told.
    */
-  async submit(chat: Chat, bot: BotView, summary: string, selfReview = ''): Promise<string> {
+  async submit(
+    chat: Chat,
+    bot: BotView,
+    summary: string,
+    selfReview = '',
+  ): Promise<{ text: string; handovers: Handover[] }> {
+    const said = (text: string) => ({ text, handovers: [] as Handover[] });
     const c = await this.openContract(chat.id, bot.id);
-    if (!c) return 'You have no open contract in this chat.';
-    if (c.status === 'review') return 'Your work is waiting for the person to review it.';
+    if (!c) return said('You have no open contract in this chat.');
+    if (c.status === 'review') return said('Your work is waiting for the person to review it.');
+    // Work that builds on a teammate's result counts only once that result does.
+    const before = await this.waitingOn(c);
+    if (before.length) {
+      return said(
+        `Not handed in: your work builds on ${before.map((b) => `${b.name} (${b.deliverable}, ${b.status})`).join(', ')}, which is not met yet. Prepare meanwhile; you are woken when it is met, then build on the real result in the project folder.`,
+      );
+    }
     // An expert looks at its own work before anyone else does: point by point against
     // its quality bar, with what is still weak. Without that, nothing is checked yet.
     const review = selfReview.trim();
     if (bot.expertise && review.length < SELF_REVIEW_MIN) {
       const bar = bot.expertise.qualityBar;
-      return `Not handed in: review your work first, the way a senior ${bot.expertise.field} would. In selfReview go through ${bar.length ? `your quality bar (${bar.join('; ')})` : 'what good work in your field needs'} point by point: what you checked and how, and what is still weak. Fix what fails, then submit again.`;
+      return said(
+        `Not handed in: review your work first, the way a senior ${bot.expertise.field} would. In selfReview go through ${bar.length ? `your quality bar (${bar.join('; ')})` : 'what good work in your field needs'} point by point: what you checked and how, and what is still weak. Fix what fails, then submit again.`,
+      );
     }
     if (review) {
       await this.pool.query('UPDATE bot_contracts SET self_review = $2 WHERE id = $1', [
@@ -297,11 +368,15 @@ export class TeamService {
     if (c.check.type === 'review' && (!c.check.command || result.passed)) {
       const checked = c.check.command ? `Code check: ${result.detail}. ` : '';
       await this.close(c, 'review', `${checked}${summary}`.slice(0, 1000));
-      return 'Handed in. The person reviews it now; wait for their decision.';
+      return said('Handed in. The person reviews it now; wait for their decision.');
     }
     if (result.passed) {
       await this.close(c, 'met', result.detail);
-      return `Contract met: ${result.detail}. Before you finish, keep what this job taught you with record_lesson (one to three lessons a colleague in your field could use: a method that worked, a mistake you caught, a check worth repeating). Then tell the lead in one sentence; then you are done.`;
+      const met = (await this.contract(c.id)) ?? c;
+      return {
+        handovers: await this.handovers(met, bot),
+        text: `Contract met: ${result.detail}. Before you finish, keep what this job taught you with record_lesson (one to three lessons a colleague in your field could use: a method that worked, a mistake you caught, a check worth repeating). Then tell the lead in one sentence; then you are done.`,
+      };
     }
     // Not met yet: the contract stays open while there is time.
     await this.pool.query('UPDATE bot_contracts SET evidence = $2 WHERE id = $1', [
@@ -309,7 +384,60 @@ export class TeamService {
       `Not yet: ${result.detail}`,
     ]);
     await this.updateCard(c, 'active', `Not yet: ${result.detail}`);
-    return `The check did not pass: ${result.detail}. Fix it and submit again before the deadline. Once you know why it failed, keep that with record_lesson so it does not happen again.`;
+    return said(
+      `The check did not pass: ${result.detail}. Fix it and submit again before the deadline. Once you know why it failed, keep that with record_lesson so it does not happen again.`,
+    );
+  }
+
+  /** The teammates' contracts this one builds on that are not finished (working, or under review). */
+  async waitingOn(
+    c: Contract,
+  ): Promise<{ botId: string; name: string; deliverable: string; status: ContractStatus }[]> {
+    if (!c.after.length) return [];
+    const { rows } = await this.pool.query<ContractRow>(
+      `SELECT DISTINCT ON (bot_id) * FROM bot_contracts WHERE chat_id = $1 AND bot_id = ANY($2)
+        ORDER BY bot_id, created_at DESC`,
+      [c.chatId, c.after],
+    );
+    const open = rows.map(toContract).filter((x) => x.status === 'active' || x.status === 'review');
+    const out = [];
+    for (const x of open) {
+      const b = await this.deps.bots.get(x.botId);
+      out.push({
+        botId: x.botId,
+        name: b?.name ?? x.botId,
+        deliverable: x.deliverable,
+        status: x.status,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Who takes over now that this contract is met: teammates whose work builds on it (once
+   * nothing else they wait for is open) start on the real result, and the team's reviewer
+   * looks at it. Each gets a line in the room that names them.
+   */
+  async handovers(c: Contract, author: BotView): Promise<Handover[]> {
+    const out: Handover[] = [];
+    for (const x of await this.forChat(c.chatId)) {
+      if (x.status !== 'active' || x.botId === c.botId) continue;
+      const bot = await this.deps.bots.get(x.botId);
+      if (!bot) continue;
+      if (x.after.includes(c.botId)) {
+        if ((await this.waitingOn(x)).length) continue;
+        out.push({
+          botId: x.botId,
+          text: `@${bot.name}: ${author.name}'s work you build on is met (${c.deliverable}; ${c.evidence}). Open it in the project folder and do your part on that result now: ${x.deliverable}. Tell @${author.name} what does not fit.`,
+        });
+      } else if (bot.role === 'reviewer') {
+        out.push({
+          botId: x.botId,
+          text: `@${bot.name}: ${author.name}'s work passed its code check: ${c.deliverable}. Review it now as a senior of that field: open the files, rerun the numbers, try the edge cases, and tell @${author.name} every fault with where it is, or say plainly that it passes.`,
+        });
+      }
+    }
+    return out;
   }
 
   private async runCheck(c: Contract, bot: BotView): Promise<{ passed: boolean; detail: string }> {

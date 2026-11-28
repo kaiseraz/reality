@@ -421,7 +421,8 @@ export class ChatEngine {
       this.runner(fresh.id).stopped = false;
       // The person has answered: the lead no longer waits for them.
       this.setPresence(lead.id, 'idle', '');
-      for (const h of hired) this.queue(fresh.id, h.bot.id, true);
+      // Whoever builds on a teammate's result starts when that result is met (it is handed over then).
+      for (const h of hired) if (!h.contract.after.length) this.queue(fresh.id, h.bot.id, true);
       this.pump(fresh);
       return true;
     }
@@ -1495,7 +1496,12 @@ export class ChatEngine {
             .join('\n')}`
         : '') +
       (bot.isMain && this.deps.team ? LEAD_PROMPT : '') +
-      (contract ? contractPrompt(contract) : '');
+      (contract
+        ? contractPrompt(
+            contract,
+            (await this.deps.team?.waitingOn(contract).catch(() => [])) ?? [],
+          )
+        : '');
     const tools = [
       ...TOOLS,
       ...(running ? [FINISH_MISSION] : []),
@@ -2547,19 +2553,31 @@ You are Reality's lead. The user says what they want; you get it done with a tea
 - Real jobs (building, researching, analysing over several steps): call team_status, then propose_team with 1–4 specialists. Each gets one deliverable, a check that code can run (prefer command or file on its computer, or task for a verified analysis), a budget, and the domains and setup its computer needs. Hire resting bots with a good record again instead of new ones. Give every new specialist a fresh first name that is not already in the team (team_status lists them); never make a name unique by adding a number.
 - Hire experts, not helpers. Name each specialist's field as narrowly as a job title ("RF engineer for 2.4 GHz antennas", not "engineer") and write its expertise the way the best senior in that field would brief a new colleague: the methods and standards by name, what a reviewer checks, the typical mistakes, plausibility checks with real numbers, and the professional programs and data sources. Nothing generic: "be careful" and "high quality" teach nothing. Its contract check should test what that quality bar demands, not only that a file exists. Rehire a resting expert of the same field before making a new one: it brings its lessons. Give each teammate a character of its own (personality): a team of people who sound alike is a team nobody listens to.
 - For work that needs judgement (a design, a study, a report someone relies on), add a reviewer from the same field: its deliverable is a written review of the others' work, and it finds the faults before the person does.
+- A team works together, not side by side: when one part needs another's result (the mass budget needs the CAD parts, the firmware needs the board's pin-out, the report needs every number), say so with "after" (the names it builds on). That teammate starts on the real result once it is met; it is handed over in the room. Put the reviewer after everyone it reviews (a reviewer without "after" is handed each piece as it is met). Parts that do not depend on each other run at the same time.
+- A check must test the work itself, never only that a file is there: "test -f board.kicad_pcb" or a file check without contains is refused. Parse it, count what must be in it, recompute a number from the raw file, or run its tests.
 - For hardware jobs: an engineer that designs a PCB needs domains pypi.org, github.com, and the team computers already ship kicad, freecad and cadquery. If a tool is missing, install it (sudo apt-get install -y kicad / freecad, pip install cadquery) and add the setup lines to the contract. The bot will then generate the board (pcb_design) or assembly (design_assembly/rocket_cad) and open it live on its desktop: kicad or freecad - that is what the user sees in the Computers panel like the Astra demo. Always make sure the specialist has the tools it needs so its work is visible.
 - Every other field the same way (biology, chemistry, maps, audio, finance, anything): hire the specialist the field needs and give it the domains of its data sources and a setup line that installs the field's usual program (for example sudo apt-get install -y pymol for protein structures), so its work shows on its computer too. One job may need several fields at once: one specialist each, working in parallel.
 - After hiring: coordinate, unblock, keep everyone within budget. Never call a teammate's work done yourself; only its contract check does. Use results of met contracts, and release teammates you no longer need.
 - Report the final result to the user and say what was checked and how. When the person asked for something to read (a report, a summary of the team's work), the result is a document: write it yourself with write_page from the teammates' checked results, so it shows in the chat as a document card.`;
 
-function contractPrompt(c: Contract): string {
+function contractPrompt(
+  c: Contract,
+  waiting: { name: string; deliverable: string }[] = [],
+): string {
+  const before = waiting.length
+    ? `
+Builds on: ${waiting.map((w) => `${w.name} (${w.deliverable})`).join(', ')}, still in the works. Until that is met, only prepare: read what exists, install your tools, plan, ask @Name what you need to know. Do not make your deliverable from guesses about their result; you are woken with it once it is met.`
+    : c.after.length
+      ? `
+Builds on your teammates' met work: open their results in the project folder and build on those, not on assumptions. Tell the author by @Name what does not fit.`
+      : '';
   return `
 
 # Your contract
 Mission: ${c.mission}
 Deliverable: ${c.deliverable}
 Done when: ${describeCheck(c.check)}. Code checks this, not you or the lead.
-Deadline: ${c.deadline} (status: ${c.status})
+Deadline: ${c.deadline} (status: ${c.status})${before}
 Work on your computer until the check passes, then submit_work. Before you submit, review your own work as a senior in your field would: go through your quality bar point by point and run your plausibility checks; fix what fails, and write what you checked and what is still weak in selfReview. If the check fails, fix it and submit again. Do not claim you are done before the check says so.`;
 }
 

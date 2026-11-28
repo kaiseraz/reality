@@ -4,7 +4,42 @@ import type { ToolOutcome } from '../chat/tools.ts';
 import type { ToolSpec } from '../chat/model.ts';
 import type { Chat, ChatStore } from '../chat/store.ts';
 import { normalizeDomain, type BotComputers } from '../computer/computers.ts';
-import { describeCheck, TeamError, type TeamService } from './team.ts';
+import { describeCheck, TeamError, weakCheck, type TeamService } from './team.ts';
+
+/**
+ * What is wrong with who builds on whom in a proposal, or null: every name is a teammate in
+ * it, nobody waits for itself, and there is no circle (that would wait forever).
+ */
+export function dependencyProblem(members: { name: string; after?: string[] }[]): string | null {
+  const key = (n: string) => n.trim().replace(/^@/, '').toLowerCase();
+  const names = new Map(members.map((m) => [key(m.name), m]));
+  for (const m of members) {
+    for (const a of m.after ?? []) {
+      if (key(a) === key(m.name)) return `${m.name} cannot build on its own work.`;
+      if (!names.has(key(a))) {
+        return `${m.name} builds on "${a}", who is not in this proposal. Name teammates of this team only.`;
+      }
+    }
+  }
+  const state = new Map<string, 'visiting' | 'done'>();
+  const visit = (k: string, path: string[]): string | null => {
+    if (state.get(k) === 'done') return null;
+    if (state.get(k) === 'visiting') return [...path, k].join(' → ');
+    state.set(k, 'visiting');
+    for (const a of names.get(k)?.after ?? []) {
+      const loop = visit(key(a), [...path, k]);
+      if (loop) return loop;
+    }
+    state.set(k, 'done');
+    return null;
+  };
+  for (const k of names.keys()) {
+    const loop = visit(k, []);
+    if (loop)
+      return `These teammates wait for each other in a circle (${loop}); nobody could start.`;
+  }
+  return null;
+}
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
   type: 'object',
@@ -105,6 +140,13 @@ export const LEAD_TOOLS: ToolSpec[] = [
                 type: 'string',
                 description:
                   'Its character in one or two sentences: how it talks and works with others (dry and exact, warm and curious, blunt and fast). Every teammate a different one.',
+              },
+              after: {
+                type: 'array',
+                items: { type: 'string' },
+                maxItems: 6,
+                description:
+                  'Names of teammates in this proposal whose results this work builds on (e.g. the mass budget after the CAD model, firmware after the board). It starts on their real result once their contracts are met, and is handed it in the room.',
               },
             },
             ['name', 'role', 'mission', 'deliverable', 'check', 'budgetMinutes', 'expertise'],
@@ -219,6 +261,18 @@ export async function teamTool(
             isError: true,
           };
         }
+        // A check that only finds the file passes empty or wrong work.
+        const weak = parsed.data.members
+          .map((m) => ({ m, why: weakCheck(m.check) }))
+          .filter((x) => x.why);
+        if (weak.length) {
+          return {
+            text: `These checks prove nothing about the work: ${weak.map((x) => `${x.m.name} (${x.why})`).join(', ')}. Give each a check that tests the result itself from the raw file: parse it, count what must be in it, recompute a number, run its tests (e.g. python3 check_board.py, grep -c "(footprint" board.kicad_pcb, pytest).`,
+            isError: true,
+          };
+        }
+        const order = dependencyProblem(parsed.data.members);
+        if (order) return { text: order, isError: true };
         const roster = await deps.team.roster(chat.ownerId);
         const members = parsed.data.members.map((m) => ({
           ...m,
@@ -246,7 +300,7 @@ export async function teamTool(
             ...(contracts.length
               ? contracts.map(
                   (c) =>
-                    `- ${name(c.botId)}: ${c.deliverable} — ${c.status}${c.evidence ? ` (${c.evidence})` : ''}; check: ${describeCheck(c.check)}; deadline ${c.deadline}`,
+                    `- ${name(c.botId)}: ${c.deliverable} — ${c.status}${c.evidence ? ` (${c.evidence})` : ''}${c.after.length ? `; builds on ${c.after.map(name).join(', ')}` : ''}; check: ${describeCheck(c.check)}; deadline ${c.deadline}`,
                 )
               : ['- none']),
             'People you could hire (id, role and field, record met/failed, state). Rehire the expert whose field fits: it brings its lessons from earlier jobs.',
@@ -283,14 +337,22 @@ export async function teamTool(
             isError: true,
           };
         }
-        return {
-          text: await deps.team.submit(
+        {
+          const out = await deps.team.submit(
             chat,
             bot,
             str(input.summary, 2000),
             str(input.selfReview, 4000),
-          ),
-        };
+          );
+          // The work goes on in the room: whoever builds on it, and the reviewer, are named there.
+          for (const h of out.handovers) {
+            await deps.store.add(chat.id, { role: 'system', text: h.text });
+          }
+          return {
+            text: out.text,
+            ...(out.handovers.length ? { handoff: out.handovers.map((h) => h.botId) } : {}),
+          };
+        }
 
       case 'save_skill': {
         if (!deps.computers) return { text: 'No computer here.', isError: true };

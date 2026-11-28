@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
+import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { BotView, ChatState } from '@reality/schemas';
+import { TeamMember, type BotView, type ChatState } from '@reality/schemas';
 import { buildApp } from '../src/app.ts';
 import type { AgentMessage, AgentModel, Block, TurnResult } from '../src/chat/model.ts';
 import { loadConfig } from '../src/config.ts';
@@ -65,7 +66,7 @@ class TeamModel implements AgentModel {
                   role: 'engineer',
                   mission: 'Build the CAD model of the engine.',
                   deliverable: 'engine.step on your computer',
-                  check: { type: 'command', command: 'test -s engine.step' },
+                  check: { type: 'command', command: 'grep -q PRODUCT engine.step' },
                   budgetMinutes: 30,
                   domains: ['https://pypi.org/simple', 'localhost'],
                   setup: 'pip install cadquery',
@@ -344,5 +345,57 @@ describe('the lead hires a team under contracts judged by code (database)', () =
     await rt.bots.addLesson(kim.botId, 'lesson', `  ${KIM_LESSON.toUpperCase()} `);
     // Two lessons: its own, and what the reviewer had to catch.
     expect((await rt.bots.lessons(kim.botId)).filter((l) => l.kind === 'lesson')).toHaveLength(2);
+  });
+
+  it("a teammate builds on another's met work: it waits, then it and the reviewer are handed it", async () => {
+    const dm = (await app.inject({ url: `/api/bots/${lead.id}/chat` })).json<ChatState>();
+    const chat = await rt.chats.store.get(dm.id);
+    if (!chat) throw new Error('no chat');
+    const m = (name: string, role: string, after: string[] = []) =>
+      TeamMember.parse({
+        name,
+        role,
+        mission: `${name} does its part.`,
+        deliverable: `${name}.md`,
+        check: { type: 'command', command: `grep -q Result ${name}.md` },
+        budgetMinutes: 30,
+        after,
+      });
+    const hired = await rt.team.hire(
+      chat,
+      lead,
+      [m('Lukas', 'engineer'), m('Sam', 'analyst', ['@lukas']), m('Rex', 'reviewer')],
+      'A drone',
+    );
+    const [lukas, sam, rex] = hired;
+    if (!lukas || !sam || !rex) throw new Error('missing');
+    expect(sam.contract.after).toEqual([lukas.bot.id]);
+    expect(lukas.contract.after).toEqual([]);
+    expect((await rt.team.waitingOn(sam.contract)).map((w) => w.name)).toEqual([lukas.bot.name]);
+    // Before Lukas is done, Sam cannot hand in work built on guesses.
+    const early = await rt.team.submit(chat, sam.bot, 'done');
+    expect(early.text).toContain(`builds on ${lukas.bot.name}`);
+    expect(early.handovers).toEqual([]);
+    // Lukas is met: Sam starts on the real result, and the reviewer looks at it.
+    const pool = new pg.Pool({ connectionString: TEST_DATABASE_URL });
+    await pool.query("UPDATE bot_contracts SET status = 'met', evidence = 'ok' WHERE id = $1", [
+      lukas.contract.id,
+    ]);
+    await pool.end();
+    expect(await rt.team.waitingOn(sam.contract)).toEqual([]);
+    const met = await rt.team.contract(lukas.contract.id);
+    if (!met) throw new Error('gone');
+    const handed = await rt.team.handovers(met, lukas.bot);
+    expect(handed.map((h) => h.botId)).toEqual([sam.bot.id, rex.bot.id]);
+    expect(handed[0]?.text).toContain(
+      `@${sam.bot.name}: ${lukas.bot.name}'s work you build on is met`,
+    );
+    expect(handed[1]?.text).toContain(`tell @${lukas.bot.name} every fault`);
+    // The card says whom it builds on.
+    const state = (await app.inject({ url: `/api/chats/${chat.id}` })).json<ChatState>();
+    const samCard = state.messages.find(
+      (x) => x.card?.kind === 'contract' && x.card.botId === sam.bot.id,
+    )?.card;
+    expect(samCard).toMatchObject({ after: [lukas.bot.name] });
   });
 });

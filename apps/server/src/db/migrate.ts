@@ -758,6 +758,11 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
       );
     `,
   },
+  {
+    // A contract can build on teammates' results: it starts once their contracts are met.
+    id: '0031_contract_after',
+    sql: `ALTER TABLE bot_contracts ADD COLUMN IF NOT EXISTS after_bots text[] NOT NULL DEFAULT '{}';`,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {

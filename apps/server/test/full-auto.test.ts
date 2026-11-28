@@ -52,7 +52,7 @@ class NightLead implements AgentModel {
       this.seen += JSON.stringify(req.messages);
       const steps: Block[][] = [
         propose({ type: 'review' }),
-        propose({ type: 'review', command: 'test -s bracket.md' }),
+        propose({ type: 'review', command: 'grep -q Load bracket.md' }),
       ];
       content = steps[this.step++] ?? content;
     }
@@ -152,7 +152,7 @@ describe('a mission that runs without the person (database)', () => {
     expect(teams.map((t) => t.status)).toEqual(['hired']);
     const contracts = await rt.team.forChat(mission.chatId);
     expect(contracts.map((c) => c.check)).toEqual([
-      { type: 'command', command: 'test -s bracket.md' },
+      { type: 'command', command: 'grep -q Load bracket.md' },
     ]);
     expect(await journalOf(mission.id)).toContain('The lead hired its team itself (full auto).');
   });
