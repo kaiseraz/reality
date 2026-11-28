@@ -276,10 +276,13 @@ export class LabDesktop {
       const designed = (design ? JSON.parse(await this.read(design)) : {}) as {
         route_attempts?: number;
         route_order?: string[];
+        power_paths?: unknown;
       };
       const attempts = designed.route_attempts ?? 0;
       delete designed.route_attempts;
       delete designed.route_order;
+      // Written by the spec check from the currents; the spec makes it again.
+      delete designed.power_paths;
       const code = design && engine ? buildLabCode(engine, designed) : { error: '' };
       const checked = await this.read(main);
       if ('error' in code) {
