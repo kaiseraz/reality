@@ -2728,6 +2728,24 @@ ${folder} is shared by everyone in this chat, on every computer, and what is in 
   }`;
 }
 
+/**
+ * A task's result as a bot reads it. A run that failed, or whose checks did not pass, says so
+ * first and says what to do: a bot once read "[completed]: Failed ..." as still running and
+ * waited for it until its contract ran out of time.
+ */
+export function resultLine(c: Extract<ChatCard, { kind: 'result' }>): string {
+  const what = `Reality task ${c.taskId} for "${c.request}"`;
+  const said = `${c.answer ? `${c.answer} ` : ''}${c.lines.join(' | ')}`;
+  const failed = c.status !== 'completed' || c.lines.some((l) => l.startsWith('Failed '));
+  if (failed) {
+    return `(${what} FAILED [${c.status}]: ${said} — it has ended, nothing is running any more. Fix exactly what it names and start it again now; do not wait for it.)`;
+  }
+  if (c.verified.total > 0 && c.verified.passed < c.verified.total) {
+    return `(Result of ${what}: ${said} — only ${c.verified.passed} of ${c.verified.total} machine checks passed, so it does not count yet. It has ended: fix what the failed checks name and run it again.)`;
+  }
+  return `(Verified result of ${what} [${c.status}]: ${said} — ${c.verified.passed} of ${c.verified.total} machine checks passed${c.verified.review ? `, ${c.verified.review} for the user to review` : ''})`;
+}
+
 function transcriptLine(m: ChatMessage, team: BotView[]): string {
   const name = (id: string | null) => team.find((b) => b.id === id)?.name ?? 'A bot';
   const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)} …` : s);
@@ -2747,7 +2765,7 @@ function transcriptLine(m: ChatMessage, team: BotView[]): string {
         case 'plan':
           return `(Plan of Reality task ${c.taskId} for "${c.request}": ${c.steps.join('; ')} — ${c.status})`;
         case 'result':
-          return `(Verified result of Reality task ${c.taskId} for "${c.request}" [${c.status}]: ${c.answer ? `${c.answer} ` : ''}${c.lines.join(' | ')} — ${c.verified.passed} of ${c.verified.total} machine checks passed${c.verified.review ? `, ${c.verified.review} for the user to review` : ''})`;
+          return resultLine(c);
         case 'sources':
           return `(${name(m.botId)} found: ${c.items.map((i) => `[${i.ref}] ${i.title} (${i.year ?? 'n.d.'}, ${i.citedBy} citations)`).join('; ')})`;
         case 'knowledge':

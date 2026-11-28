@@ -114,3 +114,89 @@ export function powerPaths(spec: BoardSpec): { paths: PowerPath[]; problems: str
   }
   return { paths, problems };
 }
+
+const range = (n: number) => Array.from({ length: n }, (_, i) => String(i + 1));
+
+/**
+ * The pad numbers of a footprint the lab knows, as the board builder makes them; null for a
+ * name it does not know. A mounting hole has none.
+ */
+export function footprintPads(name: string, custom?: { num: string | number }[]): string[] | null {
+  const n = name.toUpperCase();
+  let m: RegExpExecArray | null;
+  if (/^(R|C|L|LED|D)(0402|0603|0805|1206)$/.test(n)) return range(2);
+  if ((m = /^(?:SOIC(8|14|16)|TSSOP(14|16|20)|DIP(8|14|16|20|28)|TQFP(32|44|48|64))$/.exec(n))) {
+    return range(Number(m[1] ?? m[2] ?? m[3] ?? m[4]));
+  }
+  if ((m = /^HEADER(?:(\d+)X)?(\d+)$/.exec(n))) return range(Number(m[1] ?? 1) * Number(m[2]));
+  if ((m = /^JST(\d+)$/.exec(n))) return [...range(Number(m[1])), 'MP1', 'MP2'];
+  if (n === 'SOT23') return range(3);
+  if (n === 'SOT23_5') return range(5);
+  if (['SOD123', 'R2512', 'L_SMD6', 'CAPE8', 'CAPE10'].includes(n)) return range(2);
+  if (n === 'XTAL3225' || n === 'SW_TACT') return range(4);
+  if (n === 'TESTPOINT' || /^PAD_TH\d$/.test(n)) return ['1'];
+  if (/^HOLE[0-9.]+$/.test(n)) return [];
+  if (n === 'PQFN5X6') return range(5);
+  if (n === 'SOT223') return ['1', '2', '3', '2b'];
+  if (n === 'CUSTOM') return custom?.length ? custom.map((p) => String(p.num)) : null;
+  return null;
+}
+
+export const KNOWN_FOOTPRINTS =
+  'R/C/L/LED/D + 0402|0603|0805|1206 (e.g. R0603), SOIC8|14|16, TSSOP14|16|20, TQFP32|44|48|64, PQFN5X6, SOT223, SOD123, R2512, XTAL3225, CAPE8|10, L_SMD6, SW_TACT, JST<n>, PAD_TH<d> (one through-hole pad, d = drill in mm, 1–9: battery and ESC solder pads), SOT23, SOT23_5, DIP8..28, HEADER<n> or HEADER<rows>x<n>, HOLE<d>, TESTPOINT, CUSTOM with pads';
+
+/**
+ * What the board builder would refuse, said before it starts: unknown footprints, refs or
+ * pads, and a pad in two nets. Found here, the bot hears it at once from its own call and fixes
+ * it, instead of waiting for a run that already ended.
+ */
+export function specProblems(spec: {
+  parts: { ref: string; footprint: string; pads?: { num: string | number }[] | undefined }[];
+  nets: { name: string; pins: string[] }[];
+}): string[] {
+  const problems: string[] = [];
+  const pads = new Map<string, string[] | null>();
+  for (const p of spec.parts) {
+    if (pads.has(p.ref)) problems.push(`Part reference ${p.ref} is used twice.`);
+    const known = footprintPads(p.footprint, p.pads);
+    if (known === null) {
+      problems.push(
+        p.footprint.toUpperCase() === 'CUSTOM'
+          ? `${p.ref} is CUSTOM but has no pads: give pads [{num, shape, x, y, w, h, drill}].`
+          : `${p.ref} has the footprint "${p.footprint}", which the lab does not know. Known: ${KNOWN_FOOTPRINTS}.`,
+      );
+    }
+    pads.set(p.ref, known);
+  }
+  const names = new Set<string>();
+  const owner = new Map<string, string>();
+  for (const n of spec.nets) {
+    if (names.has(n.name)) problems.push(`Net ${n.name} is named twice.`);
+    names.add(n.name);
+    for (const pin of n.pins) {
+      const dot = pin.indexOf('.');
+      if (dot < 1) {
+        problems.push(`Pin "${pin}" in ${n.name} must look like REF.PAD (e.g. U1.8).`);
+        continue;
+      }
+      const ref = pin.slice(0, dot);
+      const pad = pin.slice(dot + 1);
+      if (!pads.has(ref)) {
+        problems.push(`Net ${n.name} names ${pin}, but there is no part ${ref}.`);
+        continue;
+      }
+      const list = pads.get(ref);
+      if (list && list.length && !list.includes(pad)) {
+        problems.push(`Net ${n.name} names ${pin}, but ${ref} has pads ${list.join(', ')} only.`);
+      }
+      const was = owner.get(pin);
+      if (was && was !== n.name) {
+        problems.push(
+          `Pad ${pin} is in two nets (${was}, ${n.name}). One pad is one net: if they are the same node, merge the nets; if not, it is the wrong pad.`,
+        );
+      }
+      owner.set(pin, n.name);
+    }
+  }
+  return problems;
+}

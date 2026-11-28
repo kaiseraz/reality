@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { LabEngine } from './engines.ts';
 import type { Check } from '../verification/checks.ts';
 import { BLDC_DRIVER } from './pcb-bldc.ts';
-import { circuitProblems, powerPaths } from './pcb-power.ts';
+import { circuitProblems, powerPaths, specProblems } from './pcb-power.ts';
 import { PCB_ERC } from './pcb-erc.ts';
 
 /**
@@ -1762,7 +1762,11 @@ export const PCB_ENGINE: LabEngine = {
       })
       .strict()
       .superRefine((p, ctx) => {
-        for (const message of [...circuitProblems(p, EXAMPLE), ...powerPaths(p).problems]) {
+        for (const message of [
+          ...specProblems(p),
+          ...circuitProblems(p, EXAMPLE),
+          ...powerPaths(p).problems,
+        ]) {
           ctx.addIssue({ code: 'custom', message });
         }
       })

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getLabEngine } from '../src/lab/engines.ts';
-import { ipcWidthMm } from '../src/lab/pcb-power.ts';
+import { footprintPads, ipcWidthMm } from '../src/lab/pcb-power.ts';
 
 const engine = () => {
   const e = getLabEngine('pcb_design');
@@ -84,5 +84,33 @@ describe('a board is its own circuit, with copper for its currents', () => {
     const again = engine().params.parse(saved) as Record<string, unknown>;
     expect(again.nets).toEqual(once.nets);
     expect(again.power_paths).toEqual(once.power_paths);
+  });
+
+  it('says at once what the builder would refuse: footprints, parts, pads, a pad in two nets', () => {
+    const bad = issues(
+      pdb({
+        parts: [
+          { ref: 'J1', footprint: 'ESC_PAD' },
+          { ref: 'U1', footprint: 'SOIC8', value: 'MP1584' },
+          { ref: 'C1', footprint: 'C0805' },
+        ],
+        nets: [
+          { name: 'VBAT', pins: ['J1.1', 'U1.2', 'C1.1', 'U1.7'] },
+          { name: 'EN', pins: ['U1.2', 'R9.1'] },
+          { name: 'GND', pins: ['C1.3', 'U1.4'] },
+        ],
+      }),
+    ).join(' ');
+    expect(bad).toContain('"ESC_PAD", which the lab does not know');
+    expect(bad).toContain('PAD_TH<d>');
+    expect(bad).toContain('Pad U1.2 is in two nets (VBAT, EN)');
+    expect(bad).toContain('there is no part R9');
+    expect(bad).toContain('C1 has pads 1, 2 only');
+    // The lab's own pad names count, also odd ones.
+    expect(footprintPads('SOT223')).toContain('2b');
+    expect(footprintPads('JST3')).toEqual(['1', '2', '3', 'MP1', 'MP2']);
+    expect(footprintPads('header2x5')).toHaveLength(10);
+    expect(footprintPads('CUSTOM', [{ num: 1 }, { num: 'A' }])).toEqual(['1', 'A']);
+    expect(footprintPads('CUSTOM')).toBeNull();
   });
 });
