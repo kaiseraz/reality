@@ -280,7 +280,8 @@ describe('a bot equips itself (database)', () => {
 
   it('nothing is handed in before the bot equipped itself', async () => {
     const out = await teamTool(
-      { team: {} as never, store: {} as never, computers: null },
+      // Still not equipped when asked again.
+      { team: { onboarded: async () => false } as never, store: {} as never, computers: null },
       { chat: {} as never, bot: { ...bot, onboarded: false } as BotView, team: [] },
       'submit_work',
       { summary: 'done', selfReview: 'x'.repeat(100) },
