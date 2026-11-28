@@ -188,6 +188,24 @@ describe('lab results on the bot desktop', () => {
     expect(shown?.opened).toEqual(['board.kicad_pcb', '3D viewer']);
   });
 
+  it('builds only the newest of results waiting in a row, and always one asked for', async () => {
+    const { desktop, calls } = await setup(['assembly.step'], ['bot-1']);
+    // Three results came while the desktop was busy: only the newest is built when its turn comes.
+    const waiting = ['a1b2c3d4', 'b2c3d4e5', 'c3d4e5f6'].map((id) =>
+      desktop.show('bot-1', `${id}-0000-0000-0000-000000000000`),
+    );
+    const [first, second, third] = await Promise.all(waiting);
+    expect(first).toBeNull();
+    expect(second).toBeNull();
+    expect(third?.opened).toEqual(['assembly.step']);
+    expect(calls.filter((c) => c.includes('freecad '))).toHaveLength(1);
+    // Asked for on purpose, an older result is shown although a newer one came after it.
+    const asked = desktop.show('bot-1', 'a1b2c3d4-0000-0000-0000-000000000000', { boot: true });
+    const after = desktop.show('bot-1', 'b2c3d4e5-0000-0000-0000-000000000000');
+    expect((await asked)?.opened).toEqual(['assembly.step']);
+    expect((await after)?.opened).toEqual(['assembly.step']);
+  });
+
   it('leaves the open board alone after a re-check', async () => {
     const { desktop, calls } = await setup(['board.kicad_pcb', 'original.kicad_pcb'], ['bot-1']);
     expect(await desktop.show('bot-1', 'a1b2c3d4-0000-0000-0000-000000000000')).toBeNull();

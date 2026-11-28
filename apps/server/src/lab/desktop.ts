@@ -139,6 +139,9 @@ export function buildLiveScript(dir: string): string {
 /** What each bot's desktop is busy showing: one thing at a time, and nobody operates it meanwhile. */
 const showing = new Map<string, Promise<unknown>>();
 
+/** The newest result each bot's desktop is to show; an older one still waiting is not built any more. */
+const newest = new Map<string, string>();
+
 /** The task each bot's desktop last showed, so asking again does not start over. */
 const lastShown = new Map<string, string>();
 
@@ -168,7 +171,15 @@ export class LabDesktop {
    */
   async show(botId: string, taskId: string, opts: ShowOptions = {}): Promise<DesktopResult | null> {
     const before = showing.get(botId) ?? Promise.resolve();
-    const run = before.catch(() => undefined).then(() => this.showNow(botId, taskId, opts));
+    newest.set(botId, taskId);
+    // Each board is built live for minutes, one after the other. A bot that made two boards in a
+    // row waited for the older one to be built first: a result that came by itself and has a newer
+    // one behind it is skipped. One asked for (boot) is always shown.
+    const run = before
+      .catch(() => undefined)
+      .then(() =>
+        !opts.boot && newest.get(botId) !== taskId ? null : this.showNow(botId, taskId, opts),
+      );
     showing.set(botId, run);
     try {
       const shown = await run;
