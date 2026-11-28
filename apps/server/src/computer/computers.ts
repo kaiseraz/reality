@@ -638,7 +638,9 @@ export class BotComputers {
           'mkdir -p ~/.FreeCAD ~/.config/FreeCAD && cp /opt/reality/freecad-user.cfg ~/.FreeCAD/user.cfg 2>/dev/null; ' +
           'cp /opt/reality/freecad-user.cfg ~/.config/FreeCAD/user.cfg 2>/dev/null; ' +
           // KiCad asks how to configure itself, and for a footprint library table, on its first start.
-          'mkdir -p ~/.config/kicad/8.0 && cp -n /opt/reality/kicad/* ~/.config/kicad/8.0/ 2>/dev/null || true',
+          'mkdir -p ~/.config/kicad/8.0 && cp -n /opt/reality/kicad/* ~/.config/kicad/8.0/ 2>/dev/null; ' +
+          // A home from before the official libraries kept empty library tables: those get the full ones.
+          'for t in fp-lib-table sym-lib-table; do grep -q "(lib " ~/.config/kicad/8.0/$t 2>/dev/null || cp /opt/reality/kicad/$t ~/.config/kicad/8.0/$t 2>/dev/null; done; true',
         timeout: 20,
       },
       25_000,

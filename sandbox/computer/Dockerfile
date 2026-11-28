@@ -54,11 +54,26 @@ RUN python3 -m pip install --no-cache-dir --only-binary=:all: cadquery \
 # desktop home (the sandbox entrypoint runs `useradd --create-home`, which copies
 # /etc/skel) and copied again on start for existing homes.
 COPY freecad-user.cfg /opt/reality/freecad-user.cfg
-# The same for KiCad: its settings and empty library tables (the boards the lab writes carry their
-# own footprints), copied into the home at every start since the home is not built from /etc/skel.
-# Without them KiCad asks how to configure itself, and the PCB editor asks for a library table,
-# in front of every board a bot opens.
+# The same for KiCad: its settings and library tables, copied into the home at every start since
+# the home is not built from /etc/skel. Without them KiCad asks how to configure itself, and the PCB
+# editor asks for a library table, in front of every board a bot opens. The tables here are empty;
+# the layer below replaces them with the ones naming KiCad's official libraries.
 COPY kicad /opt/reality/kicad
+
+# KiCad's official libraries: symbols, footprints and 3D models, so a bot that draws a schematic
+# or edits a board by hand uses the real parts (XT60, MOSFETs, regulators) and the 3D viewer shows
+# real bodies. Its own layer, last of the big ones, so the layers above stay cached. The library
+# tables then name every library (KiCad's own templates) instead of none.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       kicad-symbols kicad-footprints kicad-packages3d \
+    && rm -rf /var/lib/apt/lists/* \
+    && test -s /usr/share/kicad/template/fp-lib-table \
+    && test -s /usr/share/kicad/template/sym-lib-table \
+    && cp /usr/share/kicad/template/fp-lib-table /usr/share/kicad/template/sym-lib-table /opt/reality/kicad/ \
+    && grep -q '(lib (name Connector_AMASS)' /opt/reality/kicad/fp-lib-table \
+    && test -s /usr/share/kicad/footprints/Connector_AMASS.pretty/AMASS_XT60-M_1x02_P7.20mm_Vertical.kicad_mod
+
 COPY freecad-user.cfg /etc/skel/.FreeCAD/user.cfg
 COPY freecad-user.cfg /etc/skel/.config/FreeCAD/user.cfg
 
