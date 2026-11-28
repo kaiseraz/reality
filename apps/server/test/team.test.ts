@@ -398,4 +398,32 @@ describe('the lead hires a team under contracts judged by code (database)', () =
     )?.card;
     expect(samCard).toMatchObject({ after: [lukas.bot.name] });
   });
+
+  it('a ready expert starts equipped; one that equips itself in a turn may hand in right after', async () => {
+    const dm = (await app.inject({ url: `/api/bots/${lead.id}/chat` })).json<ChatState>();
+    const chat = await rt.chats.store.get(dm.id);
+    if (!chat) throw new Error('no chat');
+    const job = {
+      mission: 'Design the board.',
+      deliverable: 'pdb.kicad_pcb',
+      check: { type: 'command', command: 'python3 check.py' },
+      budgetMinutes: 30,
+    };
+    const [ready, fresh] = await rt.team.hire(
+      chat,
+      lead,
+      [
+        TeamMember.parse({ ...job, name: 'Mira', role: 'engineer', expert: 'power_electronics' }),
+        TeamMember.parse({ ...job, name: 'Otto', role: 'engineer' }),
+      ],
+      'A drone',
+    );
+    if (!ready || !fresh) throw new Error('missing');
+    expect((await rt.bots.get(ready.bot.id))?.onboarded).toBe(true);
+    expect((await rt.bots.get(fresh.bot.id))?.onboarded).toBe(false);
+    // Otto equips itself during a turn: the bot it started the turn with still says not yet.
+    expect(await rt.team.onboarded(fresh.bot.id)).toBe(false);
+    await rt.bots.markOnboarded(fresh.bot.id);
+    expect(await rt.team.onboarded(fresh.bot.id)).toBe(true);
+  });
 });

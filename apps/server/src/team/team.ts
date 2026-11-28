@@ -214,6 +214,8 @@ export class TeamService {
         ));
       owned.push(bot);
       await this.deps.bots.setResting(bot.id, false, lead.id);
+      // A ready expert comes with its field, tools and checks: it does not equip itself first.
+      if (m.expert) await this.deps.bots.markOnboarded(bot.id);
       picked.push({ bot, m });
     }
     // Who builds on whom, by the names in the proposal (a hired bot may carry another name).
@@ -303,6 +305,11 @@ export class TeamService {
       [id],
     );
     return rows[0] ? toContract(rows[0]) : undefined;
+  }
+
+  /** Whether the bot is equipped now: it may have finished its onboarding during this turn. */
+  async onboarded(botId: string): Promise<boolean> {
+    return (await this.deps.bots.get(botId))?.onboarded !== false;
   }
 
   /** The bot's open contract in this chat (active or waiting for review). */

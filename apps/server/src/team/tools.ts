@@ -390,7 +390,8 @@ export async function teamTool(
 
       case 'submit_work':
         // A specialist hands in work done with the equipment of its field, not before it has any.
-        if (bot.onboarded === false) {
+        // Read again: a bot that finished its onboarding in this turn was still refused.
+        if (bot.onboarded === false && !(await deps.team.onboarded(bot.id))) {
           return {
             text: 'Equip yourself first: get what your field needs, then finish_onboarding, then do the job and submit it.',
             isError: true,

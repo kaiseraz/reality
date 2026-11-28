@@ -241,3 +241,39 @@ describe('a new proposal', () => {
     expect(set).toEqual([{ id: 7, status: 'declined' }]);
   });
 });
+
+describe('handing in', () => {
+  const submit = async (equippedNow: boolean) => {
+    let submitted = false;
+    const deps = {
+      team: {
+        onboarded: async () => equippedNow,
+        submit: async () => {
+          submitted = true;
+          return { text: 'Contract met.', handovers: [] };
+        },
+      },
+      store: { add: async () => undefined },
+      computers: null,
+    } as unknown as TeamToolDeps;
+    // The bot as the turn began: not yet equipped.
+    const bot = { id: 'b1', name: 'Hanna', isMain: false, onboarded: false } as BotView;
+    const out = await teamTool(deps, { chat, bot, team: [lead, bot] }, 'submit_work', {
+      summary: 'Board done',
+      selfReview: 'Checked.',
+    });
+    return { out, submitted };
+  };
+
+  it('takes the work of a bot that equipped itself during this turn', async () => {
+    const { out, submitted } = await submit(true);
+    expect(submitted).toBe(true);
+    expect(out?.text).toBe('Contract met.');
+  });
+
+  it('still sends a bot that is not equipped to equip itself first', async () => {
+    const { out, submitted } = await submit(false);
+    expect(submitted).toBe(false);
+    expect(out?.text).toMatch(/^Equip yourself first/);
+  });
+});

@@ -99,6 +99,8 @@ export const TeamMember = z.object({
   role: z.enum(['analyst', 'researcher', 'engineer', 'reviewer', 'lead']),
   /** Hire a resting bot again instead of a new one. */
   reuseBotId: z.string().optional(),
+  /** A ready expert from the catalog: it comes equipped, so it starts on the job at once. */
+  expert: z.string().trim().max(40).optional(),
   mission: z.string().trim().min(1).max(1000),
   deliverable: z.string().trim().min(1).max(500),
   check: ContractCheck,
