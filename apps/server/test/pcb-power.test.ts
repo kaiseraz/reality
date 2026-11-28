@@ -78,10 +78,9 @@ describe('a board is its own circuit, with copper for its currents', () => {
     expect(issues(pdb({ currents: { VBUS: 1 } })).join(' ')).toContain('VBUS');
   });
 
-  it('reads its own saved design again (the live build in KiCad starts from it)', () => {
+  it('reads its own parsed params again, as the plan check and the live build do', () => {
     const once = engine().params.parse(pdb({ currents: { VBAT: 4 } })) as Record<string, unknown>;
     const saved = JSON.parse(JSON.stringify(once)) as Record<string, unknown>;
-    delete saved.power_paths;
     const again = engine().params.parse(saved) as Record<string, unknown>;
     expect(again.nets).toEqual(once.nets);
     expect(again.power_paths).toEqual(once.power_paths);

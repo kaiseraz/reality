@@ -1695,14 +1695,18 @@ export const PCB_ENGINE: LabEngine = {
     'Designs a two-layer printed circuit board: places the parts, routes the nets, and writes a KiCad 8 board file (board.kicad_pcb), Gerber copper and outline layers, an Excellon drill file and a bill of materials. Give board {width_mm, height_mm}, parts [{ref, footprint, value, at, rot, edge}] and nets [{name, pins:["U1.8","R1.1"], class:"power"|"signal", width_mm}]. Footprints: R/C/L/LED/D with 0402, 0603, 0805 or 1206 (e.g. R0603), SOIC8/14/16, TSSOP14/16/20, TQFP32/44/48/64, PQFN5X6, SOT223, SOD123, R2512, XTAL3225, CAPE8/10, L_SMD6, SW_TACT, JST<n>, PAD_TH<d>, SOT23, SOT23_5, DIP8/14/16/20/28, HEADER<n> or HEADER<rows>x<n> (2.54 mm), HOLE<diameter> (mounting hole), TESTPOINT, or CUSTOM with pads [{num, shape, x, y, w, h, drill}]. Pad numbers follow the usual datasheet order (DIP and SOIC: down the left side, up the right); pad 1 of a diode or LED is its cathode, pad 1 of CAPE is plus. Parts without "at" are placed automatically and a board that does not route grows by itself; "edge" pins a part to a board edge (connectors). Rules: clearance_mm, track_mm, power_track_mm, via_dia_mm, via_drill_mm, edge_clearance_mm, grid_mm. pours [{net, layer, rect, priority}] makes copper planes; a board of 30 or more parts with a GND net gets ground planes by itself. rails {net: volts} says what a supply carries, and electrical rules from datasheets judge the known chips (IR2104, MP1584, AMS1117, LM358, NE555, ATMEGA1284, BSC060N10), LEDs and electrolytics; a broken rule fails the board, other chips are named as not covered. currents {net: amps} says what each supply path carries: its tracks get the IPC-2221 width (1 oz outer copper, 10 °C rise), and a current too big for a track needs a copper pour on that net, or the board is refused; give it for every power path. Every part must be connected (mounting holes aside), and the nets must be your own circuit, not the example. Reports routed nets, track length, vias, design-rule violations and the electrical result. A ready motor controller: {"preset":"bldc_driver"}. Not covered: impedance control, parts on the bottom side, schematics, whether the circuit works on a bench.',
   params: z.preprocess(
     (raw) => {
-      const r = raw as { preset?: string; parts?: unknown; nets?: unknown } | null;
-      if (r?.preset === 'bldc_driver') return BLDC_DRIVER;
+      if (!raw || typeof raw !== 'object') return raw;
+      // Parsed params are parsed again (the plan is validated after it is made, the live build
+      // starts from the saved design): power_paths is what the currents give, made anew each time.
+      const r = { ...(raw as Record<string, unknown>) };
+      delete r.power_paths;
+      if (r.preset === 'bldc_driver') return BLDC_DRIVER;
       // The example circuit only when nothing of a circuit was given: parts without nets (or
       // nets without parts) are half a board, never the example's nets on someone's parts.
-      if (r && typeof r === 'object' && r.parts === undefined && r.nets === undefined) {
+      if (r.parts === undefined && r.nets === undefined) {
         return { ...r, parts: EXAMPLE.parts, nets: EXAMPLE.nets };
       }
-      return raw;
+      return r;
     },
     z
       .object({
