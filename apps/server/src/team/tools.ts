@@ -5,6 +5,38 @@ import type { ToolSpec } from '../chat/model.ts';
 import type { Chat, ChatStore } from '../chat/store.ts';
 import { normalizeDomain, type BotComputers } from '../computer/computers.ts';
 import { describeCheck, TeamError, weakCheck, type TeamService } from './team.ts';
+import { expertByKey, expertCatalog, EXPERTS } from './experts.ts';
+
+/**
+ * A proposal with ready experts filled in: their field, character, tools and default check,
+ * under the name and role the lead gives (or the expert's own).
+ */
+export function withExperts(input: Record<string, unknown>): Record<string, unknown> {
+  if (!Array.isArray(input.members)) return input;
+  return {
+    ...input,
+    members: input.members.map((raw: unknown) => {
+      const m = (raw ?? {}) as Record<string, unknown>;
+      if (typeof m.expert !== 'string') return m;
+      const t = expertByKey(m.expert);
+      if (!t) return m;
+      const own = typeof m.setup === 'string' && m.setup.trim() ? m.setup.trim() : '';
+      return {
+        ...m,
+        name: typeof m.name === 'string' && m.name.trim() ? m.name : t.name,
+        role: typeof m.role === 'string' ? m.role : t.role,
+        personality:
+          typeof m.personality === 'string' && m.personality.trim() ? m.personality : t.personality,
+        expertise: t.expertise,
+        setup: own ? `${t.setup} && ${own}` : t.setup,
+        domains: [
+          ...new Set([...t.domains, ...(Array.isArray(m.domains) ? (m.domains as string[]) : [])]),
+        ],
+        check: m.check ?? t.check,
+      };
+    }),
+  };
+}
 
 /**
  * What is wrong with who builds on whom in a proposal, or null: every name is a teammate in
@@ -122,6 +154,12 @@ export const LEAD_TOOLS: ToolSpec[] = [
                 enum: ['analyst', 'researcher', 'engineer', 'reviewer', 'lead'],
               },
               reuseBotId: { type: 'string' },
+              expert: {
+                type: 'string',
+                enum: EXPERTS.map((e) => e.key),
+                description:
+                  'Hire a ready deep-tech expert (team_status lists them): its field, tools, setup, character and a check that tests the work come with it; you give mission, deliverable and budget. Its expertise cannot be replaced; a check of yours replaces its default.',
+              },
               mission: { type: 'string', description: 'What it does, 1–3 sentences' },
               deliverable: { type: 'string', description: 'The concrete result' },
               check: CHECK_SCHEMA,
@@ -149,7 +187,8 @@ export const LEAD_TOOLS: ToolSpec[] = [
                   'Names of teammates in this proposal whose results this work builds on (e.g. the mass budget after the CAD model, firmware after the board). It starts on their real result once their contracts are met, and is handed it in the room.',
               },
             },
-            ['name', 'role', 'mission', 'deliverable', 'check', 'budgetMinutes', 'expertise'],
+            // check and expertise come with a ready expert; everyone else needs them.
+            ['name', 'role', 'mission', 'deliverable', 'budgetMinutes'],
           ),
         },
       },
@@ -241,12 +280,23 @@ export async function teamTool(
     switch (name) {
       case 'propose_team': {
         if (!bot.isMain) return { text: 'Only the lead hires.', isError: true };
+        const unknown = (
+          Array.isArray(input.members) ? (input.members as { expert?: unknown }[]) : []
+        )
+          .map((m) => m?.expert)
+          .filter((k): k is string => typeof k === 'string' && !expertByKey(k));
+        if (unknown.length) {
+          return {
+            text: `No ready expert ${unknown.join(', ')}. These exist: ${EXPERTS.map((e) => e.key).join(', ')}. Or describe the expertise yourself.`,
+            isError: true,
+          };
+        }
         const parsed = z
           .object({
             goal: z.string().trim().min(1).max(500),
             members: z.array(TeamMember).min(1).max(6),
           })
-          .safeParse(input);
+          .safeParse(withExperts(input));
         if (!parsed.success) {
           return { text: `Invalid team: ${parsed.error.message}`, isError: true };
         }
@@ -310,6 +360,8 @@ export async function teamTool(
                     `- ${b.name} (${b.id}, ${b.role}${b.expertise ? `: ${b.expertise.field}` : ''}, ${b.record.met}/${b.record.failed}, ${b.resting ? 'resting' : 'on a job'})`,
                 )
               : ['- nobody yet']),
+            'Deep-tech experts ready to hire (propose_team with expert: <key>; a resting one comes back with its record):',
+            expertCatalog(),
             'Team skills:',
             ...(skills.length
               ? skills.map((s) => `- ${s.name}: ${s.description} (used ${s.uses}×)`)

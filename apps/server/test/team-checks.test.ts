@@ -3,7 +3,9 @@ import type { BotView } from '@reality/schemas';
 import type { Chat } from '../src/chat/store.ts';
 import type { BotComputers } from '../src/computer/computers.ts';
 import { describeCheck, weakCheck } from '../src/team/team.ts';
+import { EXPERTS } from '../src/team/experts.ts';
 import { dependencyProblem, teamTool, type TeamToolDeps } from '../src/team/tools.ts';
+import { TeamMember } from '@reality/schemas';
 
 const lead = { id: 'lead', name: 'Reality', isMain: true } as BotView;
 const chat = { id: 'chat-1', ownerId: null } as Chat;
@@ -123,5 +125,87 @@ describe('a check must test the work, not only find the file', () => {
       { ...member(good), name: 'B', after: ['A'] },
     ]);
     expect(loop.out?.isError).toBe(true);
+  });
+});
+
+describe('ready deep-tech experts', () => {
+  const propose = async (members: Record<string, unknown>[]) => {
+    const cards: { members?: Record<string, unknown>[] }[] = [];
+    const deps = {
+      team: { roster: async () => [] },
+      store: {
+        add: async (_c: string, m: { card: { members?: Record<string, unknown>[] } }) =>
+          void cards.push(m.card),
+      },
+      computers: {} as BotComputers,
+    } as unknown as TeamToolDeps;
+    const out = await teamTool(deps, { chat, bot: lead, team: [lead] }, 'propose_team', {
+      goal: 'A drone',
+      members,
+    });
+    return { out, cards };
+  };
+  const job = {
+    mission: 'Design the power board.',
+    deliverable: 'pdb.kicad_pcb',
+    budgetMinutes: 60,
+  };
+
+  it('every expert is a valid teammate whose default check tests the work', () => {
+    expect(EXPERTS.map((e) => e.key)).toEqual([
+      'power_electronics',
+      'embedded_firmware',
+      'rf_engineer',
+      'mechanical_fem',
+      'control_systems',
+    ]);
+    for (const e of EXPERTS) {
+      const m = TeamMember.parse({
+        ...job,
+        name: e.name,
+        role: e.role,
+        check: e.check,
+        expertise: e.expertise,
+        setup: e.setup,
+      });
+      expect(m.expertise?.field).toBe(e.expertise.field);
+      expect(weakCheck(e.check), e.key).toBeNull();
+    }
+  });
+
+  it('a key brings the field, tools and check; the proposal gives the job', async () => {
+    const { out, cards } = await propose([{ ...job, expert: 'power_electronics' }]);
+    expect(out?.isError, out?.text).toBeFalsy();
+    const m = cards[0]?.members?.[0];
+    expect(m).toMatchObject({
+      name: 'Mira',
+      role: 'engineer',
+      check: { type: 'task' },
+      domains: ['pypi.org'],
+      mission: 'Design the power board.',
+    });
+    expect((m?.expertise as { field: string }).field).toContain('power electronics');
+    // Its own check replaces the default, and its own name is kept.
+    const own = await propose([
+      {
+        ...job,
+        expert: 'embedded_firmware',
+        name: 'Tom',
+        check: { type: 'command', command: 'pytest -q' },
+      },
+    ]);
+    expect(own.cards[0]?.members?.[0]).toMatchObject({
+      name: 'Tom',
+      check: { command: 'pytest -q' },
+    });
+  });
+
+  it('refuses a key that does not exist, and names the ones that do', async () => {
+    const { out, cards } = await propose([
+      { ...job, name: 'X', role: 'engineer', expert: 'wizard' },
+    ]);
+    expect(out?.isError).toBe(true);
+    expect(out?.text).toContain('power_electronics');
+    expect(cards).toHaveLength(0);
   });
 });
