@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { BotView } from '@reality/schemas';
 import type { Chat } from '../src/chat/store.ts';
 import type { BotComputers } from '../src/computer/computers.ts';
-import { describeCheck, weakCheck } from '../src/team/team.ts';
+import { describeCheck, inProjectFolder, weakCheck } from '../src/team/team.ts';
 import { EXPERTS } from '../src/team/experts.ts';
 import { dependencyProblem, teamTool, type TeamToolDeps } from '../src/team/tools.ts';
 import { TeamMember } from '@reality/schemas';
@@ -53,7 +53,7 @@ describe('every contract has a check that code runs', () => {
 
   it('says that code runs first', () => {
     expect(describeCheck({ type: 'review', command: 'pytest' })).toBe(
-      '`pytest` exits 0 on its computer, and then you accept it',
+      '`pytest` exits 0 in the project folder, and then you accept it',
     );
   });
 });
@@ -275,5 +275,15 @@ describe('handing in', () => {
     const { out, submitted } = await submit(false);
     expect(submitted).toBe(false);
     expect(out?.text).toMatch(/^Equip yourself first/);
+  });
+});
+
+describe('where a check command runs', () => {
+  it("in the chat's project folder, where the team's work is", () => {
+    const cmd = inProjectFolder('256ec2a7-585a-46df-858a-6d742dd6a47b', 'python3 test_pins.py');
+    expect(cmd).toMatch(
+      /^cd '\/home\/gem\/projects\/256ec2a7[^']*' 2>\/dev\/null \|\| cd ~\/workspace/,
+    );
+    expect(cmd.endsWith('; python3 test_pins.py')).toBe(true);
   });
 });

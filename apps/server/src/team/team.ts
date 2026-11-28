@@ -106,14 +106,14 @@ export interface Skill {
 export function describeCheck(c: ContractCheck): string {
   switch (c.type) {
     case 'command':
-      return `\`${c.command}\` exits 0 on its computer`;
+      return `\`${c.command}\` exits 0 in the project folder`;
     case 'file':
       return `${c.path} exists on its computer${c.contains ? ` and contains "${c.contains}"` : ''}`;
     case 'task':
       return 'a Reality task it started passes independent verification';
     case 'review':
       return c.command
-        ? `\`${c.command}\` exits 0 on its computer, and then you accept it`
+        ? `\`${c.command}\` exits 0 in the project folder, and then you accept it`
         : 'you accept it';
   }
 }
@@ -129,6 +129,15 @@ export function fileCheckCommand(path: string, contains?: string): string {
     ? `elif ! grep -qiF -- ${quote(contains)} ${file}; then echo NO_TEXT; false; `
     : '';
   return `if ! test -s ${file}; then echo NO_FILE; false; ${text}fi`;
+}
+
+/**
+ * A check command as it runs: in the chat's project folder, where the team's work is, the same
+ * place a file check looks. It ran in the bot's home, so a teammate copied its finished work
+ * there for the check to find it. Where the folder is missing, the home it was.
+ */
+export function inProjectFolder(chatId: string, cmd: string): string {
+  return `cd '${projectFolder(chatId)}' 2>/dev/null || cd ~/workspace 2>/dev/null; ${cmd}`;
 }
 
 export class TeamError extends Error {}
@@ -451,7 +460,7 @@ export class TeamService {
     const pc = this.deps.computers;
     const command = async (cmd: string) => {
       if (!pc) return { passed: false, detail: 'no computer available to run the check' };
-      const out = await pc.exec(bot.id, cmd, 300);
+      const out = await pc.exec(bot.id, inProjectFolder(c.chatId, cmd), 300);
       const tail = out.output.trim().split('\n').slice(-3).join(' ').slice(0, 300);
       return {
         passed: out.exitCode === 0,
