@@ -56,6 +56,13 @@ export function ChatView({
   // The workbench (computers) stays closed until the person opens it: a new chat
   // should start as a conversation, not as a wall of screens.
   const [board, setBoard] = useState(false);
+  // Maximized: the workbench fills the window, the chat and the sidebar step aside.
+  const [max, setMax] = useState(false);
+  const benchMax = board && max;
+  useEffect(() => {
+    document.body.classList.toggle('bench-max', benchMax);
+    return () => document.body.classList.remove('bench-max');
+  }, [benchMax]);
   const [focusVisual, setFocusVisual] = useState<VisualFocus | null>(null);
   const end = useRef<HTMLDivElement>(null);
   const lastId = useRef(0);
@@ -197,7 +204,7 @@ export function ChatView({
   );
 
   return (
-    <div className="chat-page">
+    <div className={`chat-page ${benchMax ? 'bench-max' : ''}`}>
       <div className="chat-main">
         <header className="chat-head">
           <BotTeamStack
@@ -415,6 +422,12 @@ export function ChatView({
           header={header}
           focusVisual={focusVisual}
           onFolderChange={load}
+          maximized={max}
+          onMaximize={setMax}
+          onClose={() => {
+            setBoard(false);
+            setMax(false);
+          }}
         />
       )}
     </div>

@@ -68,8 +68,9 @@ describe('task composer', () => {
     render(<App />);
     // A new project until one is chosen; a recent one is picked from the input itself.
     fireEvent.click(await screen.findByRole('button', { name: /new project/i }));
+    // The recent folders come from the server a moment after the menu opens.
     expect(
-      (screen.getByRole('menuitemradio', { name: /gone/ }) as HTMLButtonElement).disabled,
+      ((await screen.findByRole('menuitemradio', { name: /gone/ })) as HTMLButtonElement).disabled,
     ).toBe(true);
     fireEvent.click(screen.getByRole('menuitemradio', { name: /^proj/ }));
     expect(screen.getByRole('button', { name: /^proj/ })).toBeTruthy();

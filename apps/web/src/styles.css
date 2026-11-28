@@ -5656,3 +5656,42 @@ body.resizing iframe {
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
+
+/* --- Workbench sizes: closed, beside the chat (dragged), or filling the window --- */
+.bench-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-width: 0;
+}
+.bench-bar > .seg {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.bench-bar > .seg button {
+  white-space: nowrap;
+}
+.bench-size {
+  flex: none;
+  color: var(--muted);
+}
+.chat-page.bench-max .chat-main {
+  display: none;
+}
+.chat-page.bench-max .chat-side.workbench {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  border-left: 0;
+}
+body.bench-max .sidebar {
+  display: none;
+}
+/* Without the sidebar the page is one column, or it would fall into the sidebar column. */
+body.bench-max .app {
+  grid-template-columns: minmax(0, 1fr);
+}

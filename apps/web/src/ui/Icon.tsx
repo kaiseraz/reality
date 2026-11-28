@@ -37,6 +37,8 @@ const PATHS = {
   arrowUp: 'M12 19V5M5 12l7-7 7 7',
   edit: 'M4 20h4l11-11a2.8 2.8 0 0 0-4-4L4 16v4zM14 6l4 4',
   panel: 'M3 4h18v16H3zM9 4v16',
+  maximize: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
+  minimize: 'M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5',
   layout: 'M3 4h18v16H3zM3 10h18M12 10v10',
   folder: 'M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
   inbox: 'M3 13l3-8h12l3 8v6H3zM3 13h5l1 3h6l1-3h5',

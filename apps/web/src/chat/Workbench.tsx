@@ -2,6 +2,7 @@
 import type { BotView, ChatState } from '@reality/schemas';
 import { api, type Mission } from '../api.ts';
 import { MissionPanel } from '../missions/MissionPanel.tsx';
+import { Icon } from '../ui/Icon.tsx';
 import { Card } from './Cards.tsx';
 import { ComputersOverview } from './ComputersOverview.tsx';
 import { FilesPanel } from './ProjectFolder.tsx';
@@ -79,6 +80,9 @@ export function Workbench({
   header,
   focusVisual = null,
   onFolderChange = noop,
+  maximized = false,
+  onMaximize = noop,
+  onClose,
 }: {
   state: ChatState;
   team: BotView[];
@@ -86,6 +90,10 @@ export function Workbench({
   /** The message of a visual to bring to the front. */
   focusVisual?: VisualFocus | null;
   onFolderChange?: () => void;
+  /** Filling the window: the chat and the sidebar step aside. */
+  maximized?: boolean;
+  onMaximize?: (max: boolean) => void;
+  onClose?: () => void;
 }) {
   // A tab chosen by hand holds until the next visual asks to be seen.
   const [pick, setPick] = useState<{ tab: Tab; under: VisualFocus | null }>({
@@ -145,39 +153,69 @@ export function Workbench({
   }, [loadMission, messageCount]);
 
   return (
-    <aside className="chat-side workbench" aria-label="Workbench" style={{ width }}>
-      <div
-        className="workbench-resize"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Drag to resize the workbench"
-        onPointerDown={startResize}
-      />
-      {header}
-      {tabs.length > 1 && (
-        <div className="seg" role="tablist" aria-label="Workbench">
-          {tabs.map((t) => (
-            <button
-              key={t}
-              type="button"
-              role="tab"
-              aria-selected={tab === t}
-              className={tab === t ? 'on' : ''}
-              onClick={() => setTab(t)}
-            >
-              {t === 'mission'
-                ? 'Mission'
-                : t === 'computers'
-                  ? 'Computers'
-                  : t === 'files'
-                    ? 'Files'
-                    : t === 'visuals'
-                      ? `Visuals (${new Set(visuals.map((v) => v.card.title)).size})`
-                      : `Checks (${results.length})`}
-            </button>
-          ))}
-        </div>
+    <aside
+      className={`chat-side workbench ${maximized ? 'maximized' : ''}`}
+      aria-label="Workbench"
+      style={maximized ? undefined : { width }}
+    >
+      {!maximized && (
+        <div
+          className="workbench-resize"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Drag to resize the workbench"
+          onPointerDown={startResize}
+        />
       )}
+      {header}
+      <div className="bench-bar">
+        {tabs.length > 1 && (
+          <div className="seg" role="tablist" aria-label="Workbench">
+            {tabs.map((t) => (
+              <button
+                key={t}
+                type="button"
+                role="tab"
+                aria-selected={tab === t}
+                className={tab === t ? 'on' : ''}
+                onClick={() => setTab(t)}
+              >
+                {t === 'mission'
+                  ? 'Mission'
+                  : t === 'computers'
+                    ? 'Computers'
+                    : t === 'files'
+                      ? 'Files'
+                      : t === 'visuals'
+                        ? `Visuals (${new Set(visuals.map((v) => v.card.title)).size})`
+                        : `Checks (${results.length})`}
+              </button>
+            ))}
+          </div>
+        )}
+        <span className="grow" />
+        <button
+          type="button"
+          className="btn-ghost btn-icon bench-size"
+          aria-pressed={maximized}
+          aria-label={maximized ? 'Back beside the chat' : 'Maximize the workbench'}
+          title={maximized ? 'Back beside the chat' : 'Maximize: fill the window'}
+          onClick={() => onMaximize(!maximized)}
+        >
+          <Icon name={maximized ? 'minimize' : 'maximize'} size={16} />
+        </button>
+        {onClose && (
+          <button
+            type="button"
+            className="btn-ghost btn-icon bench-size"
+            aria-label="Close the workbench"
+            title="Close the workbench"
+            onClick={onClose}
+          >
+            <Icon name="x" size={16} />
+          </button>
+        )}
+      </div>
 
       {tab === 'mission' && mission && <MissionPanel mission={mission} onChange={loadMission} />}
 
