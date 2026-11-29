@@ -1,0 +1,314 @@
+{
+  "title": "PDB 6S 120A - Reality",
+  "board": {
+    "width_mm": 36,
+    "height_mm": 36
+  },
+  "rules": {
+    "clearance_mm": 0.2,
+    "track_mm": 0.25,
+    "power_track_mm": 0.5,
+    "via_dia_mm": 0.6,
+    "via_drill_mm": 0.3,
+    "edge_clearance_mm": 0.3,
+    "grid_mm": 0.2,
+    "via_cost": 12
+  },
+  "parts": [
+    {
+      "ref": "H1",
+      "footprint": "HOLE3.2",
+      "at": [2.75, 2.75]
+    },
+    {
+      "ref": "H2",
+      "footprint": "HOLE3.2",
+      "at": [33.25, 2.75]
+    },
+    {
+      "ref": "H3",
+      "footprint": "HOLE3.2",
+      "at": [2.75, 33.25]
+    },
+    {
+      "ref": "H4",
+      "footprint": "HOLE3.2",
+      "at": [33.25, 33.25]
+    },
+    {
+      "ref": "J1",
+      "footprint": "XT60",
+      "value": "XT60 6S",
+      "edge": "bottom",
+      "rot": 90
+    },
+    {
+      "ref": "E1",
+      "footprint": "CUSTOM",
+      "value": "ESC1",
+      "pads": [
+        {
+          "num": 1,
+          "shape": "roundrect",
+          "x": -2,
+          "y": 0,
+          "w": 3,
+          "h": 3.6
+        },
+        {
+          "num": 2,
+          "shape": "roundrect",
+          "x": 2,
+          "y": 0,
+          "w": 3,
+          "h": 3.6
+        }
+      ],
+      "edge": "left"
+    },
+    {
+      "ref": "E2",
+      "footprint": "CUSTOM",
+      "value": "ESC2",
+      "pads": [
+        {
+          "num": 1,
+          "shape": "roundrect",
+          "x": -2,
+          "y": 0,
+          "w": 3,
+          "h": 3.6
+        },
+        {
+          "num": 2,
+          "shape": "roundrect",
+          "x": 2,
+          "y": 0,
+          "w": 3,
+          "h": 3.6
+        }
+      ],
+      "edge": "right"
+    },
+    {
+      "ref": "E3",
+      "footprint": "CUSTOM",
+      "value": "ESC3",
+      "pads": [
+        {
+          "num": 1,
+          "shape": "roundrect",
+          "x": -2,
+          "y": 0,
+          "w": 3,
+          "h": 3.6
+        },
+        {
+          "num": 2,
+          "shape": "roundrect",
+          "x": 2,
+          "y": 0,
+          "w": 3,
+          "h": 3.6
+        }
+      ],
+      "edge": "left"
+    },
+    {
+      "ref": "E4",
+      "footprint": "CUSTOM",
+      "value": "ESC4",
+      "pads": [
+        {
+          "num": 1,
+          "shape": "roundrect",
+          "x": -2,
+          "y": 0,
+          "w": 3,
+          "h": 3.6
+        },
+        {
+          "num": 2,
+          "shape": "roundrect",
+          "x": 2,
+          "y": 0,
+          "w": 3,
+          "h": 3.6
+        }
+      ],
+      "edge": "right"
+    },
+    {
+      "ref": "C10",
+      "footprint": "CAPE10",
+      "value": "470uF 35V"
+    },
+    {
+      "ref": "U1",
+      "footprint": "SOIC8",
+      "value": "MP1584"
+    },
+    {
+      "ref": "L1",
+      "footprint": "L_SMD6",
+      "value": "10uH 3A"
+    },
+    {
+      "ref": "D1",
+      "footprint": "SOD123",
+      "value": "SS34"
+    },
+    {
+      "ref": "C1",
+      "footprint": "C1206",
+      "value": "10uF 50V"
+    },
+    {
+      "ref": "C2",
+      "footprint": "C1206",
+      "value": "22uF"
+    },
+    {
+      "ref": "C3",
+      "footprint": "C1206",
+      "value": "22uF"
+    },
+    {
+      "ref": "C4",
+      "footprint": "C0603",
+      "value": "100nF"
+    },
+    {
+      "ref": "C5",
+      "footprint": "C0603",
+      "value": "150pF"
+    },
+    {
+      "ref": "R1",
+      "footprint": "R0603",
+      "value": "52.3k"
+    },
+    {
+      "ref": "R2",
+      "footprint": "R0603",
+      "value": "10k"
+    },
+    {
+      "ref": "R3",
+      "footprint": "R0603",
+      "value": "100k"
+    },
+    {
+      "ref": "R4",
+      "footprint": "R0603",
+      "value": "100k"
+    },
+    {
+      "ref": "R5",
+      "footprint": "R0603",
+      "value": "100k"
+    },
+    {
+      "ref": "R6",
+      "footprint": "R0603",
+      "value": "1k"
+    },
+    {
+      "ref": "D2",
+      "footprint": "LED0603",
+      "value": "green"
+    },
+    {
+      "ref": "J2",
+      "footprint": "JST4",
+      "value": "FC 5V",
+      "edge": "top"
+    }
+  ],
+  "nets": [
+    {
+      "name": "VBAT",
+      "class": "power",
+      "pins": ["J1.1", "U1.7", "C1.1", "C10.1", "E1.1", "E2.1", "E3.1", "E4.1", "R5.1", "J2.3"]
+    },
+    {
+      "name": "GND",
+      "class": "power",
+      "pins": [
+        "J1.2",
+        "U1.5",
+        "C1.2",
+        "C10.2",
+        "C2.2",
+        "C3.2",
+        "D1.2",
+        "E1.2",
+        "E2.2",
+        "E3.2",
+        "E4.2",
+        "R2.2",
+        "R4.2",
+        "C5.2",
+        "D2.1",
+        "J2.2"
+      ]
+    },
+    {
+      "name": "SW",
+      "pins": ["U1.1", "L1.1", "D1.1", "C4.2"]
+    },
+    {
+      "name": "BST",
+      "pins": ["U1.8", "C4.1"]
+    },
+    {
+      "name": "EN",
+      "pins": ["U1.2", "R5.2"]
+    },
+    {
+      "name": "COMP",
+      "pins": ["U1.3", "R3.1"]
+    },
+    {
+      "name": "NCOMP",
+      "pins": ["R3.2", "C5.1"]
+    },
+    {
+      "name": "FB",
+      "pins": ["U1.4", "R1.2", "R2.1"]
+    },
+    {
+      "name": "FREQ",
+      "pins": ["U1.6", "R4.1"]
+    },
+    {
+      "name": "5V",
+      "pins": ["L1.2", "C2.1", "C3.1", "R1.1", "R6.1", "J2.1"]
+    },
+    {
+      "name": "LEDA",
+      "pins": ["R6.2", "D2.2"]
+    }
+  ],
+  "pours": [
+    {
+      "net": "VBAT",
+      "layer": "F.Cu"
+    },
+    {
+      "net": "GND",
+      "layer": "B.Cu"
+    }
+  ],
+  "currents": {
+    "VBAT": 120,
+    "GND": 120,
+    "5V": 2,
+    "SW": 3
+  },
+  "rails": {
+    "VBAT": 25.2,
+    "5V": 5
+  },
+  "routing_seconds": 120
+}

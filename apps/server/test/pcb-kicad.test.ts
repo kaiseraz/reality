@@ -191,4 +191,26 @@ describe.skipIf(!hasImage)('pcb design in KiCad 9 (database, board image)', () =
     // And as it is, it passes.
     expect((await run(params.nets, last.sim.summary)).passed).toBe(true);
   }, 900_000);
+
+  it('builds a drone power board the way it is sold: 36 x 36 mm with M3 holes, nothing for KiCad to find', async () => {
+    const params = JSON.parse(
+      await readFile(new URL('./fixtures/pdb-showcase.json', import.meta.url), 'utf8'),
+    ) as Record<string, unknown>;
+    const { sim, checks } = await design(params);
+    expect(sim?.status, sim?.detail).toBe('done');
+    const s = sim?.summary as Record<string, unknown>;
+    expect([s.board_width_mm, s.board_height_mm]).toEqual([36, 36]);
+    expect(s.nets_routed).toBe(s.nets);
+    expect(s.drc_violations).toBe(0);
+    expect(s.drc_warnings).toBe(0);
+    expect((s.electrical as { passed: boolean }).passed).toBe(true);
+    expect(s.footprints).toEqual(
+      expect.arrayContaining([
+        'Connector_AMASS:AMASS_XT60-M_1x02_P7.20mm_Vertical',
+        'MountingHole:MountingHole_3.2mm_M3',
+        'Capacitor_SMD:CP_Elec_10x10',
+      ]),
+    );
+    expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
+  }, 900_000);
 });

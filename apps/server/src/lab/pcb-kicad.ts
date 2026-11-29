@@ -27,6 +27,12 @@ import os, re, math, json, shutil, subprocess, time, zipfile, random
 import pcbnew
 
 FPDIR = "/usr/share/kicad/footprints"
+# KiCad's own library tables, so it finds the libraries it compares each footprint with.
+_cfg = os.path.expanduser("~/.config/kicad/9.0")
+os.makedirs(_cfg, exist_ok=True)
+for _t in ("fp-lib-table", "sym-lib-table"):
+    if not os.path.exists(os.path.join(_cfg, _t)) and os.path.exists("/usr/share/kicad/template/" + _t):
+        shutil.copy("/usr/share/kicad/template/" + _t, os.path.join(_cfg, _t))
 WORK = "/tmp/board"
 os.makedirs(WORK, exist_ok=True)
 BOARD_FILE = WORK + "/board.kicad_pcb"
@@ -318,6 +324,10 @@ def clashes(a, others):
         s = rect(b)
         if min(r[2], s[2]) - max(r[0], s[0]) > -0.05 and min(r[3], s[3]) - max(r[1], s[1]) > -0.05: return True
     return False
+def overlaps(a, b):
+    # Only the two courtyards: a mounting hole at the corner may reach past the edge, that is no overlap.
+    r, s_ = rect(a), rect(b)
+    return min(r[2], s_[2]) - max(r[0], s_[0]) > -0.05 and min(r[3], s_[3]) - max(r[1], s_[1]) > -0.05
 def legalize():
     # What the annealing left touching goes to the nearest free spot, in 0.25 mm steps: an edge part
     # slides along its edge, any other part may also turn. The largest find their place first.
@@ -351,12 +361,13 @@ def placement_problem():
         for b in parts[i + 1:]:
             # Where the bot pinned both parts, their places are its call; KiCad reports the courtyards.
             if a.fixed and b.fixed: continue
-            if clashes(a, [b]): return "Parts %s and %s overlap" % (a.ref, b.ref)
+            if overlaps(a, b): return "Parts %s and %s overlap" % (a.ref, b.ref)
     return None
 GREW = None
 for attempt in range(8):
     place()
     problem = placement_problem()
+    if problem: say("Placement on %.0f x %.0f mm: %s" % (W, H, problem))
     if not problem: break
     if attempt == 7 or not free or max(W, H) >= 200: raise SystemExit(problem + "; make the board larger or place the parts.")
     GREW = "where the parts did not fit"
@@ -370,16 +381,22 @@ def place_labels():
     for q in parts:
         for pd in q.fpo.Pads():
             b = pd.GetBoundingBox(); pads.append((tomm(b.GetX()) - 0.15, tomm(b.GetY()) - 0.15, tomm(b.GetRight()) + 0.15, tomm(b.GetBottom()) + 0.15))
+    # The other parts' own silkscreen too (outlines, the + of an electrolytic, pin-1 marks).
+    silk = {}
+    for q in parts:
+        for g in q.fpo.GraphicalItems():
+            if g.GetLayer() == pcbnew.F_SilkS and g.GetClass() != "PCB_FIELD":
+                b = g.GetBoundingBox(); silk.setdefault(q.ref, []).append((tomm(b.GetX()) - 0.1, tomm(b.GetY()) - 0.1, tomm(b.GetRight()) + 0.1, tomm(b.GetBottom()) + 0.1))
     labels = []
     def hits(r, boxes): return any(min(r[2], o[2]) > max(r[0], o[0]) and min(r[3], o[3]) > max(r[1], o[1]) for o in boxes)
     for p in sorted(parts, key=lambda q: -len(q.libpads)):
         t = p.fpo.Reference(); t.SetVisible(True); t.SetLayer(pcbnew.F_SilkS); t.SetKeepUpright(True)
         x0, y0, x1, y1 = rect(p); cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-        others = [r for r, q in zip(taken, parts) if q is not p]
+        others = [r for r, q in zip(taken, parts) if q is not p] + [b for ref, bs in silk.items() if ref != p.ref for b in bs]
         placed = False
-        for size in (0.8, 0.6):
+        for size in (1.0, 0.8):
             t.SetTextSize(V(size, size)); t.SetTextThickness(mm(size * 0.15)); t.SetTextAngleDegrees(0)
-            tw = 0.75 * size * len(p.ref) + 0.2; th = size + 0.2
+            tw = 0.95 * size * len(p.ref) + 0.4; th = size + 0.4
             for x, y in ((cx, y0 - th / 2 - 0.1), (cx, y1 + th / 2 + 0.1), (x1 + tw / 2 + 0.15, cy), (x0 - tw / 2 - 0.15, cy)):
                 r = (x - tw / 2, y - th / 2, x + tw / 2, y + th / 2)
                 if r[0] < EDGE + 0.3 or r[1] < EDGE + 0.3 or r[2] > W - EDGE - 0.3 or r[3] > H - EDGE - 0.3: continue
@@ -416,9 +433,25 @@ def edge_cuts():
         arc(cx, cy, sx, sy)
 edge_cuts()
 title = (P.get("title") or "").strip()
-if title:
-    t = pcbnew.PCB_TEXT(board); t.SetText(title[:40]); t.SetLayer(pcbnew.B_SilkS); t.SetMirrored(True)
-    t.SetTextSize(V(1.2, 1.2)); t.SetTextThickness(mm(0.18)); t.SetPosition(V(W / 2, H - 2.5)); board.Add(t)
+def place_title():
+    # The name on the back, where no pad or hole of the back side is: the first free of a few spots.
+    if not title: return
+    holes = []
+    for q in parts:
+        for pd in q.fpo.Pads():
+            if pd.GetAttribute() != pcbnew.PAD_ATTRIB_SMD or pd.IsOnLayer(pcbnew.B_Cu):
+                b = pd.GetBoundingBox(); holes.append((tomm(b.GetX()) - 0.3, tomm(b.GetY()) - 0.3, tomm(b.GetRight()) + 0.3, tomm(b.GetBottom()) + 0.3))
+    text = title[:40]
+    for size in (1.2, 1.0, 0.8):
+        tw, th = 0.95 * size * len(text) + 0.6, size + 0.6
+        for x, y in ((W / 2, H / 2), (W / 2, H - 2.5), (W / 2, 2.5), (W / 2, H * 0.3), (W / 2, H * 0.7)):
+            r = (x - tw / 2, y - th / 2, x + tw / 2, y + th / 2)
+            if r[0] < EDGE + 0.5 or r[2] > W - EDGE - 0.5 or r[1] < EDGE + 0.5 or r[3] > H - EDGE - 0.5: continue
+            if any(min(r[2], o[2]) > max(r[0], o[0]) and min(r[3], o[3]) > max(r[1], o[1]) for o in holes): continue
+            t = pcbnew.PCB_TEXT(board); t.SetText(text); t.SetLayer(pcbnew.B_SilkS); t.SetMirrored(True)
+            t.SetTextSize(V(size, size)); t.SetTextThickness(mm(size * 0.15)); t.SetPosition(V(x, y)); board.Add(t)
+            return
+place_title()
 pcbnew.SaveBoard(BOARD_FILE, board)
 
 # ---- routing: Freerouting, with each net's width ------------------------------------------------
@@ -553,6 +586,9 @@ def drc():
 
 # Route. A pour that broke into pieces gets its net run as tracks too; what stays open gets more
 # router passes; only then more room (and a new placement).
+ROUTING_ERRORS = {"clearance", "tracks_crossing", "shorting_items", "hole_clearance", "copper_edge_clearance",
+                  "track_width", "via_diameter", "annular_width", "drill_out_of_range", "hole_to_hole", "track_dangling",
+                  "via_dangling", "zones_intersect", "isolated_copper", "starved_thermal"}
 def open_nets(items):
     return sorted({m for it in items for i in it.get("items", []) for m in re.findall(r"\[([^\]]+)\]", i.get("description", ""))})
 budget = float(P.get("routing_seconds", 240))
@@ -566,7 +602,10 @@ while True:
         report, errors, warnings, unconnected = drc()
         say("Routing (size %d, %d passes): %s s, %d unconnected, KiCad errors: %s" % (size + 1, passes, took, len(unconnected), sorted({e.get("type") for e in errors}) or "none"))
         for it in unconnected[:4]: say("  open:", " / ".join(i.get("description", "") for i in it.get("items", [])))
-        if not unconnected and not [e for e in errors if e.get("type") not in ("silk_overlap",)]: break
+        # Routing mends what routing made; a courtyard overlap between parts the bot pinned is its own to
+        # move, reported, not a reason for more room.
+        routed_wrong = [e for e in errors if e.get("type") in ROUTING_ERRORS]
+        if not unconnected and not routed_wrong: break
         broken = {m for it in unconnected for i in it.get("items", []) for m in re.findall(r"Zone \[([^\]]+)\]", i.get("description", ""))} - TRACKED
         if broken and tries < 4:
             TRACKED |= broken; tries += 1
@@ -577,7 +616,9 @@ while True:
             continue
     if size == 2 or not free or max(W, H) >= 200: break
     size += 1; tries = 0; passes = int(P.get("router_passes", 100))
-    GREW = "where %s did not route" % (", ".join(open_nets(unconnected)) if problem is None else "the nets")
+    if problem is not None: GREW = "where the router gave no result"
+    elif open_nets(unconnected): GREW = "where %s did not route" % ", ".join(open_nets(unconnected))
+    else: GREW = "where the routing left %s" % ", ".join(sorted({e.get("type", "") for e in routed_wrong}))
     W = min(200.0, math.ceil(W * 1.15)); H = min(200.0, math.ceil(H * 1.15))
     board = pcbnew.LoadBoard(BOARD_FILE)
     for p in parts: p.fpo = next(f for f in board.GetFootprints() if f.GetReference() == p.ref)
@@ -611,7 +652,7 @@ with zipfile.ZipFile("/output/gerbers.zip", "w", zipfile.ZIP_DEFLATED) as z:
     for f in sorted(os.listdir(gdir)): z.write(os.path.join(gdir, f), f)
 renders = []
 for name, args in (("render_top.png", ["--side", "top"]), ("render_bottom.png", ["--side", "bottom"]),
-                   ("render_iso.png", ["--rotate", "-40,0,30", "--perspective"])):
+                   ("render_iso.png", ["--rotate", "-50,0,35", "--zoom", "0.75"])):
     if cli("pcb", "render", *args, "--quality", "high", "--width", "1600", "--height", "1200", "--background", "transparent", "--output", "/output/" + name, BOARD_FILE, timeout=240):
         renders.append(name)
 schematic = None
