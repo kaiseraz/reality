@@ -102,6 +102,9 @@ def make_schematic(path, title):
     order += sorted([q for q in parts if q.ref not in seen and q.edge], key=lambda q: q.ref)
     order += sorted([q for q in parts if q.ref not in {o.ref for o in order}], key=lambda q: q.ref)
     for p in order:
+        # A mounting hole or anything else without a connection is mechanics, not circuit.
+        if not any("%s.%s" % (p.ref, n) in pin_net for n, in p.pads):
+            continue
         dev = device_of(p)
         got = lib_symbol("Device", dev) if dev else None
         if got:
