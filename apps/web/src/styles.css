@@ -5695,3 +5695,24 @@ body.bench-max .sidebar {
 body.bench-max .app {
   grid-template-columns: minmax(0, 1fr);
 }
+
+/* A board from KiCad 9: its render large, on a dark stage like a product shot. */
+.pcb-render {
+  position: relative;
+  margin: 0 0 10px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 50% 40%, #2a3036 0%, #121518 75%);
+}
+.pcb-render img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 4 / 3;
+  object-fit: contain;
+}
+.pcb-render-views {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+}

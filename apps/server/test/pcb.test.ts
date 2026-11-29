@@ -18,7 +18,7 @@ import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
 
 describe('pcb design (pure)', () => {
   it('has a valid built-in example and rejects bad input', () => {
-    const engine = getLabEngine('pcb_design')!;
+    const engine = getLabEngine('pcb_classic')!;
     expect(engine.params.safeParse({}).success).toBe(true);
     const bad = (extra: Record<string, unknown>) => engine.params.safeParse(extra).success;
     expect(
@@ -37,7 +37,7 @@ describe('pcb design (pure)', () => {
   });
 
   it('plans one lab step with one independent check, and needs no capability', () => {
-    const spec = TaskSpec.parse(labPlan('pcb_design', {}, 'q', [], 'test').draft);
+    const spec = TaskSpec.parse(labPlan('pcb_classic', {}, 'q', [], 'test').draft);
     expect(spec.workflow.map((s) => s.agent)).toEqual(['lab-agent', 'verification-agent']);
     expect(spec.acceptanceCriteria.map((c) => c.check?.name)).toEqual(['pcb_recomputed']);
     expect(validatePlan(spec, { datasets: [], availableCapabilities: [] })).toEqual([]);
@@ -67,7 +67,7 @@ describe('pcb design (database, sandbox)', () => {
 
   const design = async (params: Record<string, unknown>) => {
     const task = await runtime.tasks.create('Design a board', { start: false });
-    await presets.set(task.id, 'pcb_design', params);
+    await presets.set(task.id, 'pcb_classic', params);
     await runtime.tasks.start(task.id);
     await runtime.tasks.settled(task.id);
     await runtime.tasks.decide(task.id, { approved: true, by: 'user' });
@@ -446,7 +446,7 @@ describe.skipIf(process.env.RUN_KICAD_TESTS !== '1')('pcb design in KiCad (docke
 
   it('loads the exported board and finds no errors and no unconnected nets', async () => {
     const task = await runtime.tasks.create('Design a board', { start: false });
-    await presets.set(task.id, 'pcb_design', {});
+    await presets.set(task.id, 'pcb_classic', {});
     await runtime.tasks.start(task.id);
     await runtime.tasks.settled(task.id);
     await runtime.tasks.decide(task.id, { approved: true, by: 'user' });

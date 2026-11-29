@@ -3,6 +3,7 @@ import { LAB_CHECKS } from '../lab/checks.ts';
 import { CAD_CHECK } from '../lab/cad-check.ts';
 import { DESIGN_CHECK } from '../lab/design.ts';
 import { PCB_CHECK_DEF } from '../lab/pcb.ts';
+import { PCB_KICAD_CHECK_DEF } from '../lab/pcb-kicad.ts';
 import { ROCKET_CHECKS } from '../lab/rocket-checks.ts';
 import { PHYSICS_CHECKS } from '../lab/physics.ts';
 
@@ -23,6 +24,10 @@ export interface Check {
   /** Mounts the step's stored files (e.g. CAD meshes) under /input. */
   needsFiles?: boolean;
   body: string;
+  /** Another sandbox image than the default, under the same lockdown. */
+  image?: string;
+  /** Sandbox limits beyond the check defaults. */
+  limits?: { timeoutMs?: number; memoryMb?: number; tmpMb?: number; cpus?: number; pids?: number };
 }
 
 export function checkPrelude(params: unknown, claim: unknown = null): string {
@@ -360,6 +365,7 @@ verdict(passed, len(claims), 0.0, mismatches,
   ...PHYSICS_CHECKS,
   DESIGN_CHECK,
   PCB_CHECK_DEF,
+  PCB_KICAD_CHECK_DEF,
 ];
 
 export function getCheck(name: string): Check | undefined {

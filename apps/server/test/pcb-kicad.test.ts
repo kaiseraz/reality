@@ -1,0 +1,176 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { loadConfig } from '../src/config.ts';
+import { getLabEngine } from '../src/lab/engines.ts';
+import { LabPresets } from '../src/lab/plan.ts';
+import { BOARD_IMAGE } from '../src/lab/pcb-kicad.ts';
+import type { CheckResult, StepResult } from '../src/orchestrator/graph.ts';
+import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
+import { createRuntime, type Runtime } from '../src/runtime.ts';
+import { checkPrelude, getCheck } from '../src/verification/checks.ts';
+import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
+
+const hasImage = (() => {
+  try {
+    execFileSync('docker', ['image', 'inspect', BOARD_IMAGE], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+describe('pcb design in KiCad 9 (spec)', () => {
+  const engine = () => {
+    const e = getLabEngine('pcb_design');
+    if (!e) throw new Error('no engine');
+    return e;
+  };
+
+  it('takes library footprints by id and the AMASS connectors by name, and runs in the board image', () => {
+    expect(engine().image).toBe(BOARD_IMAGE);
+    const r = engine().params.safeParse({
+      board: { width_mm: 30, height_mm: 20 },
+      parts: [
+        { ref: 'J1', footprint: 'XT60', edge: 'left' },
+        { ref: 'U1', footprint: 'Package_DFN_QFN:QFN-16-1EP_3x3mm_P0.5mm_EP1.75x1.75mm' },
+      ],
+      nets: [
+        { name: 'VBAT', pins: ['J1.1', 'U1.1'] },
+        { name: 'GND', pins: ['J1.2', 'U1.17'] },
+      ],
+    });
+    expect(r.success, r.success ? '' : r.error.message).toBe(true);
+  });
+
+  it('sends the ready motor controller to the classic engine', () => {
+    const r = engine().params.safeParse({ preset: 'bldc_driver' });
+    expect(r.success).toBe(false);
+    expect(r.success ? '' : r.error.issues[0]?.message).toMatch(/pcb_classic/);
+    expect(getLabEngine('pcb_classic')?.params.safeParse({ preset: 'bldc_driver' }).success).toBe(
+      true,
+    );
+  });
+});
+
+describe.skipIf(!hasImage)('pcb design in KiCad 9 (database, board image)', () => {
+  let runtime: Runtime;
+  let presets: LabPresets;
+  let pool: pg.Pool;
+  let dir: string;
+  beforeAll(async () => {
+    await resetTestDatabase();
+    dir = await mkdtemp(join(tmpdir(), 'reality-kicad-'));
+    runtime = await createRuntime(
+      loadConfig({ AUTH: 'off', DATABASE_URL: TEST_DATABASE_URL, ARTIFACT_DIR: dir }),
+      { planner: new RuleBasedPlanner(), analyst: null, chatModel: null, log: { error: () => {} } },
+    );
+    pool = new pg.Pool({ connectionString: TEST_DATABASE_URL });
+    presets = new LabPresets(pool);
+  }, 60_000);
+  afterAll(async () => {
+    await pool?.end();
+    await runtime?.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  let last:
+    | {
+        detail: { id: string; state?: Record<string, unknown> | null };
+        sim?: StepResult | undefined;
+      }
+    | undefined;
+  const design = async (params: Record<string, unknown>) => {
+    const task = await runtime.tasks.create('Design a board', { start: false });
+    await presets.set(task.id, 'pcb_design', params);
+    await runtime.tasks.start(task.id);
+    await runtime.tasks.settled(task.id);
+    await runtime.tasks.decide(task.id, { approved: true, by: 'user' });
+    await runtime.tasks.settled(task.id);
+    const detail = (await runtime.tasks.get(task.id))!;
+    const sim = ((detail.state?.stepResults ?? []) as StepResult[]).find(
+      (r) => r.stepId === 'simulate',
+    );
+    return { detail, sim, checks: (detail.state?.verification ?? []) as CheckResult[] };
+  };
+
+  it('builds the 555 board with library parts, routes it, fills its ground and renders it; KiCad re-checks it', async () => {
+    const { sim, checks, detail } = await design({ routing_seconds: 60, title: 'Reality 555' });
+    expect(sim?.status, sim?.detail).toBe('done');
+    const s = sim?.summary as Record<string, unknown>;
+    expect(s.engine).toBe('kicad9');
+    expect(s.nets_routed).toBe(s.nets);
+    expect(s.drc_violations).toBe(0);
+    expect(s.unconnected_items).toBe(0);
+    expect(s.design_ok).toBe(true);
+    expect(s.footprints).toEqual(
+      expect.arrayContaining([
+        'Package_SO:SOIC-8_3.9x4.9mm_P1.27mm',
+        'Resistor_SMD:R_0603_1608Metric',
+        'Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical',
+      ]),
+    );
+    expect(s.renders).toEqual(['render_top.png', 'render_bottom.png', 'render_iso.png']);
+    expect(checks).toHaveLength(1);
+    expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
+    expect(checks[0]?.detail).toMatch(/0 design-rule errors, 0 open connections/);
+    const files = await runtime.files.forStep(detail.id, 'simulate');
+    const names = files.map((f) => f.name);
+    for (const n of ['board.kicad_pcb', 'gerbers.zip', 'board.step', 'render_iso.png']) {
+      expect(names).toContain(n);
+    }
+    const board = await readFile(
+      runtime.files.filePath(files.find((f) => f.name === 'board.kicad_pcb')!),
+      'utf8',
+    );
+    expect(board).toMatch(/^\(kicad_pcb/);
+    expect(board).toContain('(zone');
+    expect(board).toContain('Reality 555');
+    last = { detail, sim };
+  }, 900_000);
+
+  it("the check fails a board whose pads are not on the design's nets, and an engine whose claims are off", async () => {
+    if (!last?.sim) throw new Error('the board test runs first');
+    const check = getCheck('pcb_kicad_checked')!;
+    const files = await runtime.files.forStep(last.detail.id, 'simulate');
+    const inputs = files
+      .filter((f) => f.name === 'board.kicad_pcb')
+      .map((f) => ({ name: f.name, hostPath: runtime.files.filePath(f) }));
+    const spec = last.detail.state?.spec as {
+      acceptanceCriteria: { check: { params: { nets: { name: string; pins: string[] }[] } } }[];
+    };
+    const params = spec.acceptanceCriteria[0]!.check.params;
+    const run = async (nets: unknown, claim: unknown) => {
+      const exec = await runtime.sandbox.execute({
+        taskId: last!.detail.id,
+        stepId: 'check:test',
+        kind: 'check',
+        label: 'check:test',
+        code: checkPrelude({ ...params, nets }, claim) + check.body,
+        inputs,
+        image: check.image ?? BOARD_IMAGE,
+        limits: { timeoutMs: 300_000, ...check.limits },
+      });
+      await exec.result.cleanup();
+      return exec.summary as { passed: boolean; note: string };
+    };
+    // The LED turned round in the design: its two pads are now on each other's nets.
+    const turned = params.nets.map((n) => ({
+      ...n,
+      pins: n.pins.map((p) => (p === 'D1.1' ? 'D1.2' : p === 'D1.2' ? 'D1.1' : p)),
+    }));
+    const wrong = await run(turned, last.sim.summary);
+    expect(wrong.passed).toBe(false);
+    expect(wrong.note).toMatch(/pads on another net than the design \(D1\.[12] is on/);
+    // The right design, but the engine claimed a smaller board than it made.
+    const claim = { ...(last.sim.summary as Record<string, unknown>), board_width_mm: 30 };
+    const off = await run(params.nets, claim);
+    expect(off.passed).toBe(false);
+    expect(off.note).toMatch(/the engine said 30 x 35 mm, the board is 50(\.\d)? x 35/);
+    // And as it is, it passes.
+    expect((await run(params.nets, last.sim.summary)).passed).toBe(true);
+  }, 900_000);
+});

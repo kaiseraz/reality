@@ -298,6 +298,13 @@ export const RESULT_FIELDS: Record<
     { field: 'track_length_mm', label: 'Track length (mm)', kind: 'number' },
     { field: 'vias', label: 'Vias', kind: 'number' },
   ],
+  pcb_classic: [
+    { field: 'nets_routed', label: 'Nets routed', kind: 'number' },
+    { field: 'drc_violations', label: 'Design-rule violations', kind: 'number' },
+    { field: 'design_ok', label: 'All nets routed and rules met (true/false)', kind: 'text' },
+    { field: 'track_length_mm', label: 'Track length (mm)', kind: 'number' },
+    { field: 'vias', label: 'Vias', kind: 'number' },
+  ],
   pcb_recheck: [
     { field: 'nets_routed', label: 'Nets routed', kind: 'number' },
     { field: 'drc_violations', label: 'Design-rule violations', kind: 'number' },

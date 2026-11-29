@@ -3,6 +3,7 @@ import { CAD_EPILOGUE, CAD_HELPERS, TURBOFAN } from './cad.ts';
 import { DESIGN_ENGINE } from './design.ts';
 import { PHYSICS_ENGINES } from './physics.ts';
 import { PCB_ENGINE, PCB_RECHECK_ENGINE } from './pcb.ts';
+import { PCB_KICAD_ENGINE } from './pcb-kicad.ts';
 import { ROCKET_ENGINES } from './rocket.ts';
 
 /**
@@ -40,8 +41,13 @@ export interface LabEngine {
   /** Further independent checks that run on the same step. */
   alsoChecks?: { name: string; description: string }[];
   body: string;
+  /** Another sandbox image than the default, under the same lockdown (the board lab runs in KiCad 9). */
+  image?: string;
   /** Sandbox limits beyond the defaults (CAD needs more time, memory and output). */
   limits?: {
+    /** CPU cores and processes: KiCad renders and the Java router use threads. */
+    cpus?: number;
+    pids?: number;
     timeoutMs?: number;
     memoryMb?: number;
     maxOutputBytes?: number;
@@ -595,6 +601,7 @@ const CAD_LIMITS = {
 (LAB_ENGINES as LabEngine[]).push(
   ...ROCKET_ENGINES,
   DESIGN_ENGINE,
+  PCB_KICAD_ENGINE,
   PCB_ENGINE,
   PCB_RECHECK_ENGINE,
   ...PHYSICS_ENGINES,

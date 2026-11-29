@@ -3,7 +3,7 @@ import { getLabEngine } from '../src/lab/engines.ts';
 import { footprintPads, ipcWidthMm } from '../src/lab/pcb-power.ts';
 
 const engine = () => {
-  const e = getLabEngine('pcb_design');
+  const e = getLabEngine('pcb_classic');
   if (!e) throw new Error('no pcb engine');
   return e;
 };

@@ -1,0 +1,753 @@
+/**
+ * Printed circuit boards the way a professional makes them, in KiCad 9 itself (the board image):
+ * real library footprints with their courtyards, silkscreen and 3D models; placement that puts
+ * connectors on their edges and every small part next to the pin it serves; routing by
+ * Freerouting, the autorouter KiCad connects to; copper zones filled by KiCad; KiCad's own
+ * design-rule check; Gerbers, drill files, a STEP model and photo-real renders.
+ *
+ * The bot gives the same spec as before (board, parts, nets, rules, pours, currents). A part's
+ * footprint is one of the short names (R0603, SOIC8, XT60 ...), mapped to the KiCad library, or a
+ * library footprint by its id ("Connector_AMASS:AMASS_XT60-M_1x02_P7.20mm_Vertical"), or CUSTOM
+ * pads. Pad numbers are the datasheet's, as before.
+ */
+
+import { z } from 'zod';
+import type { Check } from '../verification/checks.ts';
+import type { LabEngine } from './engines.ts';
+import { PCB_ENGINE } from './pcb.ts';
+import { PCB_ERC } from './pcb-erc.ts';
+
+/** The board image: KiCad 9 with its libraries, Freerouting and Java (sandbox/board). */
+export const BOARD_IMAGE = process.env.BOARD_IMAGE ?? 'reality-board:dev';
+
+/** KiCad, the footprint library and how the short names map onto it: shared by the build and its check. */
+export const KICAD_LIBRARY = String.raw`
+import os, re, math, json, shutil, subprocess, time, zipfile, random
+import pcbnew
+
+FPDIR = "/usr/share/kicad/footprints"
+WORK = "/tmp/board"
+os.makedirs(WORK, exist_ok=True)
+BOARD_FILE = WORK + "/board.kicad_pcb"
+T0 = time.time()
+def mm(v): return pcbnew.FromMM(float(v))
+def V(x, y): return pcbnew.VECTOR2I(mm(x), mm(y))
+def tomm(v): return pcbnew.ToMM(v)
+def say(*a): print(*a, flush=True)
+
+R = P["rules"]
+CLR, TW, PW = float(R["clearance_mm"]), float(R["track_mm"]), float(R["power_track_mm"])
+VIA_D, VIA_H, EDGE = float(R["via_dia_mm"]), float(R["via_drill_mm"]), float(R["edge_clearance_mm"])
+if VIA_H >= VIA_D: raise SystemExit("The via drill must be smaller than the via diameter.")
+W, H = float(P["board"]["width_mm"]), float(P["board"]["height_mm"])
+ASKED = (W, H)
+
+# ---- footprints: the short names, mapped to KiCad's own library ---------------------------------
+METRIC = {"0402": "1005", "0603": "1608", "0805": "2012", "1206": "3216"}
+KIND_LIB = {"R": "Resistor_SMD:R_", "C": "Capacitor_SMD:C_", "L": "Inductor_SMD:L_", "LED": "LED_SMD:LED_", "D": "Diode_SMD:D_"}
+FIXED = {
+    "SOIC8": "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", "SOIC14": "Package_SO:SOIC-14_3.9x8.7mm_P1.27mm",
+    "SOIC16": "Package_SO:SOIC-16_3.9x9.9mm_P1.27mm", "TSSOP14": "Package_SO:TSSOP-14_4.4x5mm_P0.65mm",
+    "TSSOP16": "Package_SO:TSSOP-16_4.4x5mm_P0.65mm", "TSSOP20": "Package_SO:TSSOP-20_4.4x6.5mm_P0.65mm",
+    "TQFP32": "Package_QFP:TQFP-32_7x7mm_P0.8mm", "TQFP44": "Package_QFP:TQFP-44_10x10mm_P0.8mm",
+    "TQFP48": "Package_QFP:TQFP-48_7x7mm_P0.5mm", "TQFP64": "Package_QFP:TQFP-64_10x10mm_P0.5mm",
+    "PQFN5X6": "Package_TO_SOT_SMD:TDSON-8-1", "SOT223": "Package_TO_SOT_SMD:SOT-223-3_TabPin2",
+    "SOD123": "Diode_SMD:D_SOD-123", "R2512": "Resistor_SMD:R_2512_6332Metric",
+    "XTAL3225": "Crystal:Crystal_SMD_3225-4Pin_3.2x2.5mm", "CAPE8": "Capacitor_SMD:CP_Elec_8x10",
+    "CAPE10": "Capacitor_SMD:CP_Elec_10x10", "L_SMD6": "Inductor_SMD:L_Bourns_SRN6045TA",
+    "SOT23": "Package_TO_SOT_SMD:SOT-23", "SOT23_5": "Package_TO_SOT_SMD:SOT-23-5",
+    "TESTPOINT": "TestPoint:TestPoint_Pad_D1.5mm",
+    "XT60": "Connector_AMASS:AMASS_XT60-M_1x02_P7.20mm_Vertical", "XT30": "Connector_AMASS:AMASS_XT30UPB-M_1x02_P5.0mm_Vertical",
+    "XT90": "Connector_AMASS:AMASS_XT90-M_1x02_P10.90mm_Vertical",
+}
+# Where the library numbers a pad otherwise: the SOT-223 tab is pad 2 there, a JST's two mounting pads are MP.
+PADMAP = {"SOT223": {"2b": "2"}}
+HOLES = {"2.2": "MountingHole:MountingHole_2.2mm_M2", "2.7": "MountingHole:MountingHole_2.7mm_M2.5",
+         "3.2": "MountingHole:MountingHole_3.2mm_M3", "4.3": "MountingHole:MountingHole_4.3mm_M4"}
+
+def library_of(name):
+    n = name.upper()
+    m = re.fullmatch(r"(R|C|L|LED|D)(0402|0603|0805|1206)", n)
+    if m: return KIND_LIB[m.group(1)] + "%s_%sMetric" % (m.group(2), METRIC[m.group(2)]), {}
+    m = re.fullmatch(r"DIP(8|14|16|20|28)", n)
+    if m: return "Package_DIP:DIP-%s_W7.62mm" % m.group(1), {}
+    m = re.fullmatch(r"HEADER(?:(\d+)X)?(\d+)", n)
+    if m: return "Connector_PinHeader_2.54mm:PinHeader_%dx%02d_P2.54mm_Vertical" % (int(m.group(1) or 1), int(m.group(2))), {}
+    m = re.fullmatch(r"JST(\d+)", n)
+    if m:
+        k = int(m.group(1))
+        return "Connector_JST:JST_GH_SM%02dB-GHS-TB_1x%02d-1MP_P1.25mm_Horizontal" % (k, k), {"MP1": "MP", "MP2": "MP"}
+    m = re.fullmatch(r"HOLE([0-9.]+)", n)
+    if m and m.group(1) in HOLES: return HOLES[m.group(1)], {}
+    if n in FIXED: return FIXED[n], PADMAP.get(n, {})
+    return None, {}
+
+def kind_of(spec):
+    # The part's kind in the short names the electrical rules know (R0603, SOIC8, CAPE10, ...).
+    f = spec["footprint"]
+    if ":" not in f: return f.upper()
+    lib, name = f.split(":", 1); u = name.upper()
+    m = re.match(r"(R|C|L|LED|D)_(0402|0603|0805|1206)", u)
+    if m: return m.group(1) + m.group(2)
+    if u.startswith("CP_ELEC"): return "CAPE10"
+    if "SOD-123" in u: return "SOD123"
+    for pre, kind in (("SOIC-", "SOIC"), ("TSSOP-", "TSSOP"), ("TQFP-", "TQFP"), ("DIP-", "DIP")):
+        if u.startswith(pre): return kind + re.match(r"\D+-(\d+)", u).group(1)
+    if u.startswith("SOT-223"): return "SOT223"
+    if u.startswith("SOT-23-5"): return "SOT23_5"
+    if u.startswith("SOT-23"): return "SOT23"
+    if lib.startswith("Connector_JST"): return "JST"
+    if lib.startswith("Connector_PinHeader"): return "HEADER"
+    if lib == "MountingHole": return "HOLE"
+    if lib == "TestPoint": return "TESTPOINT"
+    return u
+
+def make_pad(fp, num, shape, x, y, w, h, drill):
+    pad = pcbnew.PAD(fp)
+    pad.SetNumber(str(num))
+    pad.SetShape({"rect": pcbnew.PAD_SHAPE_RECTANGLE, "roundrect": pcbnew.PAD_SHAPE_ROUNDRECT, "circle": pcbnew.PAD_SHAPE_CIRCLE}.get(shape, pcbnew.PAD_SHAPE_RECTANGLE))
+    pad.SetSize(V(w, h))
+    if shape == "roundrect": pad.SetRoundRectRadiusRatio(0.25)
+    if shape == "npth":
+        pad.SetShape(pcbnew.PAD_SHAPE_CIRCLE); pad.SetAttribute(pcbnew.PAD_ATTRIB_NPTH)
+        pad.SetDrillSize(V(drill, drill)); pad.SetLayerSet(pad.UnplatedHoleMask())
+    elif drill > 0:
+        pad.SetAttribute(pcbnew.PAD_ATTRIB_PTH); pad.SetDrillSize(V(drill, drill)); pad.SetLayerSet(pad.PTHMask())
+    else:
+        pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD); pad.SetLayerSet(pad.SMDMask())
+    fp.Add(pad)
+    pad.SetFPRelativePosition(V(x, y))
+    return pad
+
+def outline(fp, x0, y0, x1, y1, layer, width):
+    for a, b in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
+        s = pcbnew.PCB_SHAPE(fp); s.SetShape(pcbnew.SHAPE_T_SEGMENT); s.SetLayer(layer); s.SetWidth(mm(width))
+        s.SetStart(V(*a)); s.SetEnd(V(*b)); fp.Add(s)
+
+def custom_footprint(spec):
+    # A footprint of the bot's own pads (or of a short name the library numbers otherwise), drawn the
+    # way a library one is: pads, a silkscreen outline, a courtyard and its reference.
+    n = spec["footprint"].upper()
+    if n == "CUSTOM": pads = [(str(p["num"]), p.get("shape", "rect"), float(p["x"]), float(p["y"]), float(p["w"]), float(p["h"]), float(p.get("drill", 0) or 0)) for p in spec.get("pads") or []]
+    elif re.fullmatch(r"PAD_TH(\d)", n): d = float(n[6:]); pads = [("1", "circle", 0, 0, d + 2.2, d + 2.2, d)]
+    elif n == "SW_TACT": pads = [(str(i + 1), "rect", x, y, 1.6, 1.0, 0) for i, (x, y) in enumerate(((-3.1, -2.25), (3.1, -2.25), (-3.1, 2.25), (3.1, 2.25)))]
+    elif re.fullmatch(r"HOLE([0-9.]+)", n): d = float(n[4:]); pads = [("", "npth", 0, 0, d, d, d)]
+    else: raise SystemExit('Unknown footprint "%s". Give a short name (R0603, SOIC8, XT60, ...), a KiCad library footprint as "Library:Name", or CUSTOM with pads.' % spec["footprint"])
+    if not pads: raise SystemExit("%s is CUSTOM but has no pads." % spec["ref"])
+    fp = pcbnew.FOOTPRINT(None)
+    fp.SetFPID(pcbnew.LIB_ID("Reality", n))
+    for p in pads: make_pad(fp, *p)
+    xs0 = min(p[2] - p[4] / 2 for p in pads); xs1 = max(p[2] + p[4] / 2 for p in pads)
+    ys0 = min(p[3] - p[5] / 2 for p in pads); ys1 = max(p[3] + p[5] / 2 for p in pads)
+    if n != "PAD_TH%s" % n[6:] and not n.startswith("HOLE"):
+        outline(fp, xs0 - 0.3, ys0 - 0.3, xs1 + 0.3, ys1 + 0.3, pcbnew.F_SilkS, 0.12)
+    outline(fp, xs0 - 0.5, ys0 - 0.5, xs1 + 0.5, ys1 + 0.5, pcbnew.F_CrtYd, 0.05)
+    fp.Reference().SetPosition(V(0, ys0 - 1.2)); fp.Value().SetPosition(V(0, ys1 + 1.2))
+    fp.Value().SetLayer(pcbnew.F_Fab)
+    return fp
+
+def load_footprint(spec):
+    f = spec["footprint"]
+    if ":" in f: lib, padmap = f, {}
+    else: lib, padmap = library_of(f)
+    if lib is None: return custom_footprint(spec), {}
+    libname, name = lib.split(":", 1)
+    fp = pcbnew.FootprintLoad("%s/%s.pretty" % (FPDIR, libname), name)
+    if fp is None: raise SystemExit('KiCad has no footprint "%s" (for %s). Pick one from its libraries, e.g. "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm".' % (lib, spec["ref"]))
+    fp.SetFPID(pcbnew.LIB_ID(libname, name))
+    return fp, padmap
+`;
+
+/** Builds the board and places it. Leaves parts, refs, nets and pin_net for the electrical check. */
+export const KICAD_BUILD = String.raw`
+# ---- the board ---------------------------------------------------------------------------------
+board = pcbnew.CreateEmptyBoard()
+specs = P["parts"]
+nets = P["nets"]
+if len({s["ref"] for s in specs}) != len(specs): raise SystemExit("Part references must be unique.")
+NETS = {}
+for n in nets:
+    item = pcbnew.NETINFO_ITEM(board, n["name"]); board.Add(item); NETS[n["name"]] = item
+pin_net = {}
+for ni, n in enumerate(nets):
+    for pin in n["pins"]:
+        if pin in pin_net: raise SystemExit("Pad %s is in two nets (%s, %s)" % (pin, nets[pin_net[pin]]["name"], n["name"]))
+        pin_net[pin] = ni
+
+class Part:
+    pass
+parts = []; refs = {}
+for s in specs:
+    fp, padmap = load_footprint(s)
+    fp.SetReference(s["ref"]); fp.SetValue(s.get("value") or s["footprint"])
+    board.Add(fp)
+    p = Part(); p.ref = s["ref"]; p.spec = s; p.fpo = fp; p.fp = kind_of(s); p.value = s.get("value", "")
+    p.padmap = padmap
+    p.libpads = [pd.GetNumber() for pd in fp.Pads() if pd.GetNumber()]
+    ours = sorted({pin.split(".", 1)[1] for pin in pin_net if pin.split(".", 1)[0] == p.ref})
+    for num in ours:
+        if padmap.get(num, num) not in p.libpads:
+            raise SystemExit("Part %s (%s) has no pad %s; its pads are %s." % (p.ref, s["footprint"], num, ", ".join(sorted(set(p.libpads), key=lambda x: (len(x), x)))))
+    # What the electrical rules count: the bot's own pad numbers where it gave them, else the library's.
+    p.pads = [(num,) for num in (ours if ours else sorted(set(p.libpads)))]
+    if len(p.pads) < len(set(p.libpads)): p.pads = [(num,) for num in sorted(set(p.libpads), key=lambda x: (len(x), x))]
+    p.fixed = bool(s.get("at")); p.edge = s.get("edge")
+    p.x, p.y = (float(s["at"][0]), float(s["at"][1])) if s.get("at") else (W / 2, H / 2)
+    p.rot = int(s.get("rot", 0)) % 360
+    # Its courtyard and pad offsets in each of the four turns, measured by KiCad itself.
+    p.box = {}; p.padpos = {}
+    for rot in (0, 90, 180, 270):
+        fp.SetPosition(V(0, 0)); fp.SetOrientationDegrees(rot); fp.BuildCourtyardCaches()
+        cy = fp.GetCourtyard(pcbnew.F_CrtYd)
+        if cy.OutlineCount():
+            bb = cy.BBox(); x0, y0, x1, y1 = tomm(bb.GetX()), tomm(bb.GetY()), tomm(bb.GetRight()), tomm(bb.GetBottom())
+        else:
+            xs = []; ys = []
+            for pd in fp.Pads():
+                b = pd.GetBoundingBox(); xs += [tomm(b.GetX()), tomm(b.GetRight())]; ys += [tomm(b.GetY()), tomm(b.GetBottom())]
+            x0, y0, x1, y1 = min(xs) - 0.5, min(ys) - 0.5, max(xs) + 0.5, max(ys) + 0.5
+        p.box[rot] = (x0, y0, x1, y1)
+        p.padpos[rot] = {}
+        for pd in fp.Pads():
+            q = pd.GetPosition(); p.padpos[rot].setdefault(pd.GetNumber(), (tomm(q.x), tomm(q.y)))
+    parts.append(p); refs[p.ref] = p
+for pin in pin_net:
+    if pin.split(".", 1)[0] not in refs: raise SystemExit("Net %s refers to unknown part %s" % (nets[pin_net[pin]]["name"], pin.split(".", 1)[0]))
+
+# ---- placement: connectors on their edges, every small part next to the pin it serves ----------
+POURS = list(P.get("pours") or [])
+GROUND = next((n["name"] for n in nets if n["name"].upper() in ("GND", "VSS", "0V")), None)
+if not POURS and GROUND:
+    # A two-layer board grounds both sides, the way it is made.
+    POURS = [{"net": GROUND, "layer": "B.Cu"}, {"net": GROUND, "layer": "F.Cu", "priority": 0}]
+def covers_board(z):
+    r = z.get("rect")
+    return not r or (r[2] - r[0]) * (r[3] - r[1]) >= 0.8 * W * H
+PLANE = {z["net"] for z in POURS if covers_board(z)}
+
+def rect(p, x=None, y=None, rot=None):
+    x0, y0, x1, y1 = p.box[p.rot if rot is None else rot]
+    x = p.x if x is None else x; y = p.y if y is None else y
+    return x + x0, y + y0, x + x1, y + y1
+def pad_xy(p, num):
+    dx, dy = p.padpos[p.rot].get(p.padmap.get(num, num), (0.0, 0.0))
+    return p.x + dx, p.y + dy
+signal_nets = []
+for n in nets:
+    if n["name"] in PLANE: continue
+    pins = [(refs[a.split(".", 1)[0]], a.split(".", 1)[1]) for a in n["pins"]]
+    if len(pins) > 1: signal_nets.append(pins)
+# A small part on a plane net (a decoupling capacitor, a pull-up) belongs at the pin of the chip or
+# connector it serves on that net: the plane connects it, but only a short way decouples.
+anchors = [p for p in parts if len(p.libpads) >= 4 or p.edge]
+serves = []
+for p in parts:
+    if len(set(p.libpads)) > 3 or p.edge: continue
+    for num, in p.pads:
+        i = pin_net.get("%s.%s" % (p.ref, num))
+        if i is None or nets[i]["name"] not in PLANE or nets[i]["name"] == GROUND: continue
+        targets = [(a, b.split(".", 1)[1]) for b in nets[i]["pins"] for a in [refs[b.split(".", 1)[0]]] if a in anchors and a is not p]
+        if targets: serves.append((p, num, targets))
+def wirelength():
+    total = 0.0
+    for pins in signal_nets:
+        pts = [pad_xy(p, num) for p, num in pins]
+        xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
+        total += (max(xs) - min(xs)) + (max(ys) - min(ys))
+    for p, num, targets in serves:
+        x, y = pad_xy(p, num)
+        total += 1.5 * min(abs(x - tx) + abs(y - ty) for tx, ty in (pad_xy(a, n_) for a, n_ in targets))
+    return total
+GAP = 0.3
+def overlap_cost():
+    c = 0.0
+    rs = [rect(p) for p in parts]
+    for i, a in enumerate(rs):
+        for b in rs[i + 1:]:
+            ox = min(a[2], b[2]) - max(a[0], b[0]) + GAP; oy = min(a[3], b[3]) - max(a[1], b[1]) + GAP
+            if ox > 0 and oy > 0: c += min(ox, oy) * 40 + ox * oy
+        m = EDGE + 0.3
+        c += 80 * (max(0, m - a[0]) + max(0, a[2] + m - W) + max(0, m - a[1]) + max(0, a[3] + m - H))
+    return c
+SPREAD = float(P.get("spread", 6.0))
+def spread_cost():
+    # Wire length alone pulls everything into one corner: the parts' centre stays near the middle.
+    loose = [p for p in parts if not p.edge] or parts
+    cx = sum(p.x for p in loose) / len(loose); cy = sum(p.y for p in loose) / len(loose)
+    return SPREAD * (abs(cx - W / 2) + abs(cy - H / 2))
+def tidy_cost():
+    # Two-pad parts read alike: turned 0 or 90, not upside down.
+    return sum(0.4 for p in parts if len(set(p.libpads)) <= 2 and p.rot in (180, 270))
+def snap_edge(p):
+    e = p.edge
+    if not e: return
+    x0, y0, x1, y1 = p.box[p.rot]; m = EDGE + 0.3
+    if e == "left": p.x = m - x0
+    elif e == "right": p.x = W - m - x1
+    elif e == "top": p.y = m - y0
+    elif e == "bottom": p.y = H - m - y1
+free = [p for p in parts if not p.fixed]
+def place():
+    rnd = random.Random(int(P.get("seed", 1)) + int(W) * 1000 + int(H))
+    for p in free:
+        p.x = rnd.uniform(W * 0.2, W * 0.8); p.y = rnd.uniform(H * 0.2, H * 0.8); snap_edge(p)
+    if not free: return
+    cost = wirelength() + overlap_cost() + tidy_cost() + spread_cost(); temp = max(W, H) / 4
+    iters = int(P.get("placement_iterations", 30000))
+    for it in range(iters):
+        t = temp * (1 - it / iters) ** 2 + 0.01
+        p = rnd.choice(free); old = (p.x, p.y, p.rot); r = rnd.random()
+        if r < 0.7: p.x += rnd.gauss(0, t); p.y += rnd.gauss(0, t)
+        elif r < 0.9 and not p.spec.get("rot_locked"): p.rot = (p.rot + 90) % 360
+        else:
+            q = rnd.choice(free)
+            if q is not p and not p.edge and not q.edge: p.x, q.x, p.y, q.y = q.x, p.x, q.y, p.y; old = ("swap", q)
+        snap_edge(p)
+        new = wirelength() + overlap_cost() + tidy_cost() + spread_cost()
+        if new <= cost or rnd.random() < math.exp(-(new - cost) / max(t, 1e-3)): cost = new
+        elif old[0] == "swap": q = old[1]; p.x, q.x, p.y, q.y = q.x, p.x, q.y, p.y
+        else: p.x, p.y, p.rot = old
+    for p in free:
+        p.x = round(p.x * 4) / 4; p.y = round(p.y * 4) / 4; snap_edge(p)
+    legalize()
+def clashes(a, others):
+    r = rect(a)
+    if r[0] < EDGE or r[2] > W - EDGE or r[1] < EDGE or r[3] > H - EDGE: return True
+    for b in others:
+        s = rect(b)
+        if min(r[2], s[2]) - max(r[0], s[0]) > -0.05 and min(r[3], s[3]) - max(r[1], s[1]) > -0.05: return True
+    return False
+def legalize():
+    # What the annealing left touching goes to the nearest free spot, in 0.25 mm steps: an edge part
+    # slides along its edge, any other part may also turn. The largest find their place first.
+    done = [p for p in parts if p not in free]
+    order = sorted(free, key=lambda p: (0 if p.edge else 1, -((p.box[0][2] - p.box[0][0]) * (p.box[0][3] - p.box[0][1]))))
+    for p in order:
+        if not clashes(p, done): done.append(p); continue
+        x0, y0, r0 = p.x, p.y, p.rot
+        rots = [r0] if p.spec.get("rot_locked") or p.edge else [r0, (r0 + 90) % 360]
+        found = None
+        for ring in range(1, int(max(W, H) / 0.25) + 1):
+            for rot in rots:
+                p.rot = rot
+                if p.edge in ("left", "right"): steps = [(0, -ring), (0, ring)]
+                elif p.edge in ("top", "bottom"): steps = [(-ring, 0), (ring, 0)]
+                else:
+                    steps = [(dx, dy) for dx in range(-ring, ring + 1) for dy in (-ring, ring)]
+                    steps += [(dx, dy) for dy in range(-ring + 1, ring) for dx in (-ring, ring)]
+                    steps.sort(key=lambda d: d[0] * d[0] + d[1] * d[1])
+                for dx, dy in steps:
+                    p.x, p.y = x0 + dx * 0.25, y0 + dy * 0.25; snap_edge(p)
+                    if not clashes(p, done): found = (p.x, p.y, rot); break
+                if found: break
+            if found: break
+        if found: p.x, p.y, p.rot = found
+        else: p.x, p.y, p.rot = x0, y0, r0
+        done.append(p)
+def placement_problem():
+    for i, a in enumerate(parts):
+        if not a.fixed and clashes(a, []): return "Part %s does not fit on the board" % a.ref
+        for b in parts[i + 1:]:
+            # Where the bot pinned both parts, their places are its call; KiCad reports the courtyards.
+            if a.fixed and b.fixed: continue
+            if clashes(a, [b]): return "Parts %s and %s overlap" % (a.ref, b.ref)
+    return None
+GREW = None
+for attempt in range(8):
+    place()
+    problem = placement_problem()
+    if not problem: break
+    if attempt == 7 or not free or max(W, H) >= 200: raise SystemExit(problem + "; make the board larger or place the parts.")
+    GREW = "where the parts did not fit"
+    W = min(200.0, math.ceil(W * 1.15)); H = min(200.0, math.ceil(H * 1.15))
+def place_labels():
+    # Every reference reads upright, next to its part, never over a pad, another part, another
+    # label or the edge: the first free spot of above, below, right, left; smaller if it must; and
+    # where nothing is free (a dense corner), the reference stays on the fabrication layer only.
+    taken = [rect(q) for q in parts]
+    pads = []
+    for q in parts:
+        for pd in q.fpo.Pads():
+            b = pd.GetBoundingBox(); pads.append((tomm(b.GetX()) - 0.15, tomm(b.GetY()) - 0.15, tomm(b.GetRight()) + 0.15, tomm(b.GetBottom()) + 0.15))
+    labels = []
+    def hits(r, boxes): return any(min(r[2], o[2]) > max(r[0], o[0]) and min(r[3], o[3]) > max(r[1], o[1]) for o in boxes)
+    for p in sorted(parts, key=lambda q: -len(q.libpads)):
+        t = p.fpo.Reference(); t.SetVisible(True); t.SetLayer(pcbnew.F_SilkS); t.SetKeepUpright(True)
+        x0, y0, x1, y1 = rect(p); cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        others = [r for r, q in zip(taken, parts) if q is not p]
+        placed = False
+        for size in (0.8, 0.6):
+            t.SetTextSize(V(size, size)); t.SetTextThickness(mm(size * 0.15)); t.SetTextAngleDegrees(0)
+            tw = 0.75 * size * len(p.ref) + 0.2; th = size + 0.2
+            for x, y in ((cx, y0 - th / 2 - 0.1), (cx, y1 + th / 2 + 0.1), (x1 + tw / 2 + 0.15, cy), (x0 - tw / 2 - 0.15, cy)):
+                r = (x - tw / 2, y - th / 2, x + tw / 2, y + th / 2)
+                if r[0] < EDGE + 0.3 or r[1] < EDGE + 0.3 or r[2] > W - EDGE - 0.3 or r[3] > H - EDGE - 0.3: continue
+                if hits(r, others) or hits(r, pads) or hits(r, labels): continue
+                t.SetPosition(V(x, y)); labels.append(r); placed = True; break
+            if placed: break
+        if not placed:
+            t.SetLayer(pcbnew.F_Fab); t.SetTextSize(V(0.6, 0.6)); t.SetPosition(V(cx, cy))
+for p in parts:
+    p.fpo.SetPosition(V(p.x, p.y)); p.fpo.SetOrientationDegrees(p.rot)
+for p in parts:
+    for pd in p.fpo.Pads():
+        for num, in p.pads:
+            if p.padmap.get(num, num) == pd.GetNumber():
+                i = pin_net.get("%s.%s" % (p.ref, num))
+                if i is not None: pd.SetNet(NETS[nets[i]["name"]])
+place_labels()
+say("Placed %d parts on %.0f x %.0f mm%s." % (len(parts), W, H, "" if (W, H) == ASKED else " (grown from %.0f x %.0f)" % ASKED))
+`;
+
+/** Routes with Freerouting, pours and fills the zones, checks, exports and renders. */
+export const KICAD_FINISH = String.raw`
+# ---- outline: the board's edge with rounded corners ---------------------------------------------
+def edge_cuts():
+    rad = min(1.0, W / 10, H / 10)
+    def seg(a, b):
+        s = pcbnew.PCB_SHAPE(board); s.SetShape(pcbnew.SHAPE_T_SEGMENT); s.SetLayer(pcbnew.Edge_Cuts); s.SetWidth(mm(0.1))
+        s.SetStart(V(*a)); s.SetEnd(V(*b)); board.Add(s)
+    def arc(cx, cy, sx, sy):
+        s = pcbnew.PCB_SHAPE(board); s.SetShape(pcbnew.SHAPE_T_ARC); s.SetLayer(pcbnew.Edge_Cuts); s.SetWidth(mm(0.1))
+        s.SetCenter(V(cx, cy)); s.SetStart(V(sx, sy)); s.SetArcAngleAndEnd(pcbnew.EDA_ANGLE(90, pcbnew.DEGREES_T), True); board.Add(s)
+    seg((rad, 0), (W - rad, 0)); seg((W, rad), (W, H - rad)); seg((W - rad, H), (rad, H)); seg((0, H - rad), (0, rad))
+    for cx, cy, sx, sy in ((rad, rad, 0, rad), (W - rad, rad, W - rad, 0), (W - rad, H - rad, W, H - rad), (rad, H - rad, rad, H)):
+        arc(cx, cy, sx, sy)
+edge_cuts()
+title = (P.get("title") or "").strip()
+if title:
+    t = pcbnew.PCB_TEXT(board); t.SetText(title[:40]); t.SetLayer(pcbnew.B_SilkS); t.SetMirrored(True)
+    t.SetTextSize(V(1.2, 1.2)); t.SetTextThickness(mm(0.18)); t.SetPosition(V(W / 2, H - 2.5)); board.Add(t)
+pcbnew.SaveBoard(BOARD_FILE, board)
+
+# ---- routing: Freerouting, with each net's width ------------------------------------------------
+def width_of(n): return float(n.get("width_mm") or (PW if n.get("class") == "power" else TW))
+def sexpr_blocks(text, head):
+    # The (head ...) blocks of a Specctra file, with where each starts and ends.
+    out = []; i = 0
+    while True:
+        i = text.find("(" + head + " ", i)
+        if i < 0: return out
+        depth = 0
+        for j in range(i, len(text)):
+            if text[j] == "(": depth += 1
+            elif text[j] == ")":
+                depth -= 1
+                if depth == 0: out.append((i, j + 1)); break
+        i = j + 1
+def route(seconds):
+    b = pcbnew.LoadBoard(BOARD_FILE)
+    for tr in list(b.GetTracks()): b.Delete(tr)
+    # The pours go on first: KiCad hands them to the router as planes, and the router joins each
+    # pin to its plane (through a via where it must) instead of running the plane net as tracks.
+    add_zones(b, routing=True)
+    dsn = WORK + "/board.dsn"; ses = WORK + "/board.ses"
+    if os.path.exists(ses): os.remove(ses)
+    if not pcbnew.ExportSpecctraDSN(b, dsn): raise SystemExit("KiCad could not write the routing file.")
+    text = open(dsn).read()
+    via = 'Via[0-1]_%d:%d_um' % (round(VIA_D * 1000), round(VIA_H * 1000))
+    text = re.sub(r'"?Via\[0-1\]_\d+:\d+_um"?', '"%s"' % via, text)
+    text = re.sub(r'\(padstack "%s"\s*\(shape \(circle F\.Cu \d+[^)]*\)\)\s*\(shape \(circle B\.Cu \d+[^)]*\)\)' % re.escape(via),
+                  '(padstack "%s" (shape (circle F.Cu %d 0 0)) (shape (circle B.Cu %d 0 0))' % (via, round(VIA_D * 1000), round(VIA_D * 1000)), text)
+    groups = {}
+    for n in nets:
+        w = width_of(n)
+        # A plane carries the current; its tracks only join pins to it, so they stay short and narrower.
+        if n["name"] in PLANE: w = min(w, max(TW, 0.8))
+        groups.setdefault(round(w * 1000), []).append(n["name"])
+    blocks = sexpr_blocks(text, "class")
+    if blocks:
+        a, z = blocks[0]; a2 = blocks[-1][1]
+        q = lambda s: s if re.fullmatch(r"[A-Za-z0-9_.]+", s) else '"%s"' % s
+        new = "\n".join('(class w%d %s (circuit (use_via "%s")) (rule (width %d) (clearance %d)))' % (w, " ".join(q(x) for x in names), via, w, round(CLR * 1000)) for w, names in sorted(groups.items()))
+        text = text[:a] + new + text[a2:]
+    text = re.sub(r"\(structure", "(structure", text, count=1)
+    open(dsn, "w").write(text)
+    if os.environ.get("REALITY_DEBUG"): shutil.copy(dsn, "/output/board.dsn")
+    cmd = ["java", "-Djava.awt.headless=true", "-jar", "/opt/freerouting/freerouting.jar", "-de", dsn, "-do", ses,
+           "-da", "--gui.enabled=false", "--router.max_passes=%d" % int(P.get("router_passes", 100)),
+           "--router.optimizer.max_passes=%d" % int(P.get("optimizer_passes", 20)),
+           "--router.job_timeout=%02d:%02d:%02d" % (int(seconds) // 3600, int(seconds) % 3600 // 60, int(seconds) % 60)]
+    t = time.time()
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=seconds + 60)
+        log = r.stdout + r.stderr
+    except subprocess.TimeoutExpired as e:
+        log = "timeout"
+    if not os.path.exists(ses): return None, "Freerouting gave no result (%s)" % log.strip().splitlines()[-1][:200] if log.strip() else "no output"
+    if not pcbnew.ImportSpecctraSES(b, ses): return None, "KiCad could not read the routed result."
+    pcbnew.SaveBoard(BOARD_FILE, b)
+    return round(time.time() - t, 1), None
+
+# ---- copper zones, filled by KiCad ----------------------------------------------------------------
+def add_zones(b, routing=False):
+    # For routing only the planes the pins join: a net poured on both sides joins its bottom plane;
+    # the top pour of that net goes on afterwards, as copper the stitching ties in, since tracks
+    # would cut it into pieces a pin could be left on.
+    for z in list(b.Zones()): b.Delete(z)
+    both = {z["net"] for z in POURS if z["layer"] == "B.Cu"} & {z["net"] for z in POURS if z["layer"] == "F.Cu"}
+    for zi, zs in enumerate(POURS):
+        if routing and zs["layer"] == "F.Cu" and zs["net"] in both: continue
+        net = b.FindNet(zs["net"])
+        if net is None: raise SystemExit("A pour names net %s, which the board does not have." % zs["net"])
+        z = pcbnew.ZONE(b); z.SetLayer(pcbnew.F_Cu if zs["layer"] == "F.Cu" else pcbnew.B_Cu); z.SetNet(net)
+        r = zs.get("rect") or [0, 0, W, H]
+        x0, y0 = max(r[0], 0) + EDGE, max(r[1], 0) + EDGE; x1, y1 = min(r[2], W) - EDGE, min(r[3], H) - EDGE
+        o = z.Outline(); o.NewOutline()
+        for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)): o.Append(mm(x), mm(y))
+        z.SetLocalClearance(mm(max(CLR, 0.3))); z.SetMinThickness(mm(0.25))
+        z.SetIslandRemovalMode(pcbnew.ISLAND_REMOVAL_MODE_ALWAYS)
+        z.SetAssignedPriority(int(zs.get("priority", len(POURS) - zi)))
+        # Power nets join their pads solidly (they carry current); others through thermal spokes.
+        if zs["net"] in POWER: z.SetPadConnection(pcbnew.ZONE_CONNECTION_FULL)
+        else: z.SetPadConnection(pcbnew.ZONE_CONNECTION_THERMAL); z.SetThermalReliefGap(mm(0.5)); z.SetThermalReliefSpokeWidth(mm(0.5))
+        b.Add(z)
+def fill(path):
+    b = pcbnew.LoadBoard(path)
+    b.BuildConnectivity()
+    zones = b.Zones()
+    pcbnew.ZONE_FILLER(b).Fill(zones)
+    pcbnew.SaveBoard(path, b)
+    return pcbnew.LoadBoard(path)
+def pour():
+    # Fill; where a net is poured on both sides, stitching vias on a grid tie the two together (and
+    # every piece of the top pour to the bottom), then fill again around them.
+    b = pcbnew.LoadBoard(BOARD_FILE); add_zones(b); pcbnew.SaveBoard(BOARD_FILE, b)
+    b = fill(BOARD_FILE)
+    both = {}
+    for z in b.Zones(): both.setdefault(z.GetNetname(), {})[z.GetLayer()] = z
+    added = 0
+    keep = VIA_D / 2 + max(CLR, 0.3) + 0.1
+    for name, layers in both.items():
+        if pcbnew.F_Cu not in layers or pcbnew.B_Cu not in layers: continue
+        net = b.FindNet(name); top, bottom = layers[pcbnew.F_Cu], layers[pcbnew.B_Cu]
+        step = float(P.get("stitch_mm", 6.0))
+        y = EDGE + step / 2
+        while y < H - EDGE:
+            x = EDGE + step / 2
+            while x < W - EDGE:
+                ring = [(x, y)] + [(x + keep * math.cos(a), y + keep * math.sin(a)) for a in [k * math.pi / 4 for k in range(8)]]
+                if all(top.HitTestFilledArea(pcbnew.F_Cu, V(px, py), 0) and bottom.HitTestFilledArea(pcbnew.B_Cu, V(px, py), 0) for px, py in ring):
+                    v = pcbnew.PCB_VIA(b); v.SetPosition(V(x, y)); v.SetWidth(mm(VIA_D)); v.SetDrill(mm(VIA_H)); v.SetNet(net)
+                    b.Add(v); added += 1
+                x += step
+            y += step
+    if added:
+        pcbnew.SaveBoard(BOARD_FILE, b)
+        fill(BOARD_FILE)
+    return added
+POWER = {n["name"] for n in nets if n.get("class") == "power"} | {pp["net"] for pp in (P.get("power_paths") or [])}
+
+def drc():
+    out = WORK + "/drc.json"
+    subprocess.run(["kicad-cli", "pcb", "drc", "--format", "json", "--severity-all", "--units", "mm", "-o", out, BOARD_FILE], capture_output=True, text=True, timeout=300)
+    d = json.load(open(out))
+    # Footprints Reality draws itself are in no KiCad library table; that is not a fault of the board.
+    found = [v for v in d.get("violations", []) if not (v.get("type") == "lib_footprint_issues" and "Reality" in v.get("description", ""))]
+    errors = [v for v in found if v.get("severity") == "error"]
+    warnings = [v for v in found if v.get("severity") != "error"]
+    return d, errors, warnings, d.get("unconnected_items", [])
+
+# Route; what does not connect gets more time, then more room (and a new placement).
+budget = float(P.get("routing_seconds", 240))
+for size in range(3):
+    took, problem = route(budget / (1 if size == 0 else 2))
+    if problem is not None: say("Routing round %d: %s" % (size + 1, problem))
+    if problem is None:
+        pour()
+        report, errors, warnings, unconnected = drc()
+        say("Routing round %d: %s s, %d unconnected, KiCad errors: %s" % (size + 1, took, len(unconnected), sorted({e.get("type") for e in errors}) or "none"))
+        for it in unconnected[:4]: say("  open:", " / ".join(i.get("description", "") for i in it.get("items", [])))
+        if not unconnected and not [e for e in errors if e.get("type") not in ("silk_overlap",)]: break
+    if size == 2 or not free or max(W, H) >= 200: break
+    GREW = "where %s did not route" % (", ".join(sorted({it.get("description", "") for it in []})) or "the nets")
+    W = min(200.0, math.ceil(W * 1.15)); H = min(200.0, math.ceil(H * 1.15))
+    board = pcbnew.LoadBoard(BOARD_FILE)
+    for p in parts: p.fpo = next(f for f in board.GetFootprints() if f.GetReference() == p.ref)
+    for d_ in [d_ for d_ in board.GetDrawings() if d_.GetLayer() == pcbnew.Edge_Cuts]: board.Delete(d_)
+    for tr in list(board.GetTracks()): board.Delete(tr)
+    for z in list(board.Zones()): board.Delete(z)
+    place()
+    for p in parts: p.fpo.SetPosition(V(p.x, p.y)); p.fpo.SetOrientationDegrees(p.rot)
+    place_labels(); edge_cuts(); pcbnew.SaveBoard(BOARD_FILE, board)
+if problem: raise SystemExit(problem)
+
+# ---- what came out ------------------------------------------------------------------------------
+b = pcbnew.LoadBoard(BOARD_FILE)
+b.BuildConnectivity()
+tracks = [t for t in b.GetTracks() if t.GetClass() == "PCB_TRACK"]
+vias = [t for t in b.GetTracks() if t.GetClass() == "PCB_VIA"]
+tlen = sum(tomm(t.GetLength()) for t in tracks)
+unrouted_nets = sorted({(it.get("items") or [{}])[0].get("description", "") for it in unconnected})
+real_errors = [e for e in errors if e.get("type") not in ("silk_overlap",)]
+pcbnew.SaveBoard("/output/board.kicad_pcb", b)
+shutil.copy(BOARD_FILE.replace(".kicad_pcb", ".kicad_pro"), "/output/board.kicad_pro") if os.path.exists(BOARD_FILE.replace(".kicad_pcb", ".kicad_pro")) else None
+json.dump(report, open("/output/kicad_drc.json", "w"))
+
+def cli(*args, timeout=300):
+    r = subprocess.run(["kicad-cli", *args], capture_output=True, text=True, timeout=timeout)
+    return r.returncode == 0
+gdir = WORK + "/gerbers"; os.makedirs(gdir, exist_ok=True)
+cli("pcb", "export", "gerbers", "--output", gdir + "/", BOARD_FILE)
+cli("pcb", "export", "drill", "--output", gdir + "/", BOARD_FILE)
+with zipfile.ZipFile("/output/gerbers.zip", "w", zipfile.ZIP_DEFLATED) as z:
+    for f in sorted(os.listdir(gdir)): z.write(os.path.join(gdir, f), f)
+renders = []
+for name, args in (("render_top.png", ["--side", "top"]), ("render_bottom.png", ["--side", "bottom"]),
+                   ("render_iso.png", ["--rotate", "-40,0,30", "--perspective"])):
+    if cli("pcb", "render", *args, "--quality", "high", "--width", "1600", "--height", "1200", "--background", "transparent", "--output", "/output/" + name, BOARD_FILE, timeout=240):
+        renders.append(name)
+if P.get("step_model", True):
+    cli("pcb", "export", "step", "--subst-models", "--output", "/output/board.step", BOARD_FILE, timeout=300)
+
+rows = []
+for p in parts:
+    rows.append(["part", p.ref, p.spec["footprint"], p.fpo.GetFPIDAsString(), p.value, round(p.x, 3), round(p.y, 3), p.rot])
+write_csv("result.csv", ["kind", "ref", "footprint", "library", "value", "x_mm", "y_mm", "rot"], rows)
+write_csv("bom.csv", ["ref", "value", "footprint", "library"], [[p.ref, p.value, p.spec["footprint"], p.fpo.GetFPIDAsString()] for p in parts])
+json.dump(dict(P, board={"width_mm": W, "height_mm": H}, engine="kicad9"), open("/output/design.json", "w"))
+
+ok = not unconnected and not real_errors and not ERC_FAILED
+summary({
+    "model": "KiCad %s board: library footprints, placed by simulated annealing with connectors on their edges and small parts at the pins they serve, routed by Freerouting, copper zones filled by KiCad, judged by KiCad's own design-rule check" % pcbnew.Version(),
+    "engine": "kicad9", "board_width_mm": W, "board_height_mm": H, "parts": len(parts), "nets": len(nets),
+    "nets_routed": len(nets) - len(unrouted_nets), "unrouted": unrouted_nets, "unconnected_items": len(unconnected),
+    "tracks": len(tracks), "vias": len(vias), "track_length_mm": tlen,
+    "drc_violations": len(real_errors), "drc_warnings": len(warnings),
+    "drc_kinds": sorted({e.get("type", "") for e in real_errors}), "warning_kinds": sorted({w.get("type", "") for w in warnings}),
+    "clearance_mm": CLR, "track_mm": TW, "power_track_mm": PW, "via_dia_mm": VIA_D, "via_drill_mm": VIA_H,
+    "pours": [{"net": z["net"], "layer": z["layer"]} for z in POURS], "power_paths": P.get("power_paths") or [],
+    "electrical": ELECTRICAL, "renders": renders, "design_ok": bool(ok), "routing_seconds": took,
+    "footprints": sorted({p.fpo.GetFPIDAsString() for p in parts}),
+    "placement": {p.ref: [round(p.x, 3), round(p.y, 3), p.rot] for p in parts},
+})
+print("%d parts, %d nets: %d of %d routed, %.1f mm of track, %d vias, %d design-rule errors (KiCad), %d unconnected, on a %.0f x %.0f mm board%s." % (
+    len(parts), len(nets), len(nets) - len(unrouted_nets), len(nets), tlen, len(vias), len(real_errors), len(unconnected), W, H,
+    "" if (W, H) == ASKED else " (enlarged from %.0f x %.0f, %s)" % (ASKED[0], ASKED[1], GREW)))
+`;
+
+/**
+ * The independent check, in a fresh container of the board image: the saved board is loaded, its
+ * zones filled again, and judged by KiCad's own design-rule check; every pad's net is compared with
+ * the design, the electrical rules run again on the board as it stands, and the engine's claims
+ * must match what this finds.
+ */
+export const KICAD_CHECK = String.raw`
+import shutil, subprocess
+path = "/tmp/check/board.kicad_pcb"
+os.makedirs("/tmp/check", exist_ok=True)
+shutil.copy("/input/board.kicad_pcb", path)
+b = pcbnew.LoadBoard(path); b.BuildConnectivity()
+pcbnew.ZONE_FILLER(b).Fill(b.Zones()); pcbnew.SaveBoard(path, b)
+subprocess.run(["kicad-cli", "pcb", "drc", "--format", "json", "--severity-all", "--units", "mm", "-o", "/tmp/check/drc.json", path], capture_output=True, text=True, timeout=300)
+d = json.load(open("/tmp/check/drc.json"))
+found = [v for v in d.get("violations", []) if not (v.get("type") == "lib_footprint_issues" and "Reality" in v.get("description", ""))]
+errors = [v for v in found if v.get("severity") == "error"]
+unconnected = d.get("unconnected_items", [])
+mismatches = []
+nets = P["nets"]
+want = {}
+for n in nets:
+    for pin in n["pins"]: want[pin] = n["name"]
+fps = {f.GetReference(): f for f in pcbnew.LoadBoard(path).GetFootprints()}
+for s in P["parts"]:
+    f = fps.get(s["ref"])
+    if f is None: mismatches.append("%s is missing from the board" % s["ref"]); continue
+    _, padmap = library_of(s["footprint"]) if ":" not in s["footprint"] else (None, {})
+    have = {}
+    for pd in f.Pads(): have.setdefault(pd.GetNumber(), set()).add(pd.GetNetname())
+    for pin, net in want.items():
+        ref, num = pin.split(".", 1)
+        if ref != s["ref"]: continue
+        got = have.get(padmap.get(num, num), set())
+        if net not in got: mismatches.append("%s is on %s, the design says %s" % (pin, "/".join(sorted(got)) or "no net", net))
+# The electrical rules again, on the parts where the board has them.
+class Part: pass
+parts = []; refs = {}; pin_net = {}
+for ni, n in enumerate(nets):
+    for pin in n["pins"]: pin_net[pin] = ni
+for s in P["parts"]:
+    f = fps.get(s["ref"])
+    if f is None: continue
+    p = Part(); p.ref = s["ref"]; p.fp = kind_of(s); p.value = s.get("value", ""); p.spec = s
+    q = f.GetPosition(); p.x, p.y = pcbnew.ToMM(q.x), pcbnew.ToMM(q.y)
+    ours = sorted({pin.split(".", 1)[1] for pin in pin_net if pin.split(".", 1)[0] == p.ref})
+    libpads = sorted({pd.GetNumber() for pd in f.Pads() if pd.GetNumber()}, key=lambda x: (len(x), x))
+    p.pads = [(num,) for num in (ours if len(ours) >= len(libpads) else libpads)]
+    parts.append(p); refs[p.ref] = p
+`;
+
+/** Ends the check: compares with the claims and writes the verdict. */
+export const KICAD_CHECK_END = String.raw`
+box = b.GetBoardEdgesBoundingBox()
+size = (round(pcbnew.ToMM(box.GetWidth()), 1), round(pcbnew.ToMM(box.GetHeight()), 1))
+claims = []
+claim = CLAIM or {}
+if claim.get("drc_violations") != len(errors): claims.append("the engine said %s design-rule errors, KiCad finds %d" % (claim.get("drc_violations"), len(errors)))
+if claim.get("unconnected_items") != len(unconnected): claims.append("the engine said %s unconnected, KiCad finds %d" % (claim.get("unconnected_items"), len(unconnected)))
+if abs(float(claim.get("board_width_mm", 0)) - size[0]) > 0.6 or abs(float(claim.get("board_height_mm", 0)) - size[1]) > 0.6:
+    claims.append("the engine said %s x %s mm, the board is %s x %s mm" % (claim.get("board_width_mm"), claim.get("board_height_mm"), size[0], size[1]))
+claimed_erc = (claim.get("electrical") or {}).get("passed")
+if claimed_erc is not None and bool(claimed_erc) != (not ERC_FAILED): claims.append("the engine's electrical verdict differs from the board's")
+problems = []
+if errors: problems.append("%d design-rule errors (%s)" % (len(errors), ", ".join(sorted({e.get("type", "") for e in errors}))))
+if unconnected: problems.append("%d connections open" % len(unconnected))
+if mismatches: problems.append("%d pads on another net than the design (%s)" % (len(mismatches), "; ".join(mismatches[:3])))
+if ERC_FAILED: problems.append("electrical: " + "; ".join(e["detail"] for e in ERC_FAILED[:4]))
+problems += claims
+checked = len(found) + len(want) + len(ERC_PASSED) + len(ERC_FAILED)
+note = ("KiCad %s re-checked the saved board with its zones filled again: %d design-rule errors, %d open connections, %d of %d pads on the design's nets, %d electrical rules from the parts' datasheets hold, %.1f x %.1f mm." % (
+    pcbnew.Version(), len(errors), len(unconnected), len(want) - len(mismatches), len(want), len(ERC_PASSED), size[0], size[1]))
+if problems: note = "Problems: " + "; ".join(problems) + ". " + note
+verdict(not problems, checked, 0.0, mismatches + claims, note)
+`;
+
+export const PCB_KICAD_ENGINE: LabEngine = {
+  name: 'pcb_design',
+  domain: 'electronics',
+  title: 'Printed circuit board',
+  description:
+    'Designs a two-layer printed circuit board in KiCad 9 the way a professional does: real KiCad library footprints with silkscreen, courtyards and 3D models; placement with connectors on their edges and small parts at the pins they serve; routing by Freerouting; copper pours filled by KiCad with stitching vias; judged by KiCad\x27s own design-rule check. Returns the KiCad board, Gerbers and drill files (gerbers.zip), a STEP model, a bill of materials and photo-real renders (top, bottom, 3D). Give board {width_mm, height_mm}, parts [{ref, footprint, value, at, rot, edge}] and nets [{name, pins:["U1.8","R1.1"], class:"power"|"signal", width_mm}]. A footprint is a short name: R/C/L/LED/D with 0402, 0603, 0805 or 1206 (e.g. R0603), SOIC8/14/16, TSSOP14/16/20, TQFP32/44/48/64, PQFN5X6, SOT223, SOD123, R2512, XTAL3225, CAPE8/10 (electrolytics), L_SMD6, SW_TACT, JST<n> (JST GH), PAD_TH<d> (one through-hole pad, d = drill in mm, 1 to 9: battery and ESC leads), XT30/XT60/XT90 (AMASS connectors), SOT23, SOT23_5, DIP8..28, HEADER<n> or HEADER<rows>x<n> (2.54 mm), HOLE<diameter> (mounting hole), TESTPOINT; or any KiCad library footprint by its id, "Library:Name" (e.g. "Package_DFN_QFN:QFN-32-1EP_5x5mm_P0.5mm_EP3.45x3.45mm", "Connector_USB:USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal"); or CUSTOM with pads [{num, shape, x, y, w, h, drill}]. Pad numbers follow the datasheet (pad 1 of a diode or LED is its cathode, pad 1 of CAPE is plus); a library footprint has the library\x27s pad numbers. Parts without "at" are placed automatically; "edge" pins a part to a board edge (connectors). The board keeps its size when the parts fit and grows only where they do not, and says why. Rules: clearance_mm, track_mm, power_track_mm, via_dia_mm, via_drill_mm, edge_clearance_mm. pours [{net, layer, rect, priority}] makes copper planes (a GND net gets them on both sides by itself); currents {net: amps} sizes each power path (IPC-2221) and needs a pour above what a track carries; rails {net: volts} feeds the electrical rules from the datasheets of the known chips (IR2104, MP1584, AMS1117, LM358, NE555, ATMEGA1284, BSC060N10). title is printed on the back. Not covered: more than two layers, impedance control, parts on the bottom side, whether the circuit works on a bench. The ready three-phase motor controller is engine pcb_classic with {"preset":"bldc_driver"}.',
+  params: z
+    .unknown()
+    .superRefine((raw, ctx) => {
+      if (raw && typeof raw === 'object' && 'preset' in raw) {
+        ctx.addIssue({
+          code: 'custom',
+          message:
+            'The ready motor controller is engine pcb_classic with {"preset":"bldc_driver"}; pcb_design takes your own parts and nets.',
+        });
+      }
+    })
+    .pipe(PCB_ENGINE.params) as unknown as z.ZodType<Record<string, unknown>>,
+  requires: [],
+  check: 'pcb_kicad_checked',
+  checkDescription:
+    "The saved board is loaded again in a fresh KiCad, its copper zones filled again and judged by KiCad's own design-rule check; every pad's net is compared with the design, the electrical rules from the parts' datasheets run again on the board as it stands, and the engine's claims must match",
+  body: KICAD_LIBRARY + KICAD_BUILD + PCB_ERC + KICAD_FINISH,
+  image: BOARD_IMAGE,
+  limits: {
+    cpus: 4,
+    pids: 512,
+    timeoutMs: 1_200_000,
+    memoryMb: 3072,
+    maxOutputBytes: 80 * 1024 * 1024,
+    maxOutputFiles: 40,
+    tmpMb: 1024,
+  },
+};
+
+export const PCB_KICAD_CHECK_DEF: Check = {
+  name: 'pcb_kicad_checked',
+  description:
+    "Loads the saved board in a fresh KiCad, fills its zones again and runs KiCad's design-rule check; compares every pad's net with the design, runs the datasheet electrical rules again on the board, and holds the engine's claims to what it finds.",
+  params: z.object({ step: z.string() }).passthrough() as unknown as z.ZodType<
+    Record<string, unknown>
+  >,
+  needsResult: true,
+  needsData: false,
+  needsFiles: true,
+  body: KICAD_LIBRARY + KICAD_CHECK + PCB_ERC + KICAD_CHECK_END,
+  image: BOARD_IMAGE,
+  limits: { cpus: 4, pids: 512, timeoutMs: 600_000, memoryMb: 3072, tmpMb: 1024 },
+};

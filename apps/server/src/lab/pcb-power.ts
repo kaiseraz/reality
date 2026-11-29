@@ -138,6 +138,8 @@ export function footprintPads(name: string, custom?: { num: string | number }[])
   if (/^HOLE[0-9.]+$/.test(n)) return [];
   if (n === 'PQFN5X6') return range(5);
   if (n === 'SOT223') return ['1', '2', '3', '2b'];
+  // The AMASS battery connectors (pcb_design): 1 is plus.
+  if (/^XT(30|60|90)$/.test(n)) return range(2);
   if (n === 'CUSTOM') return custom?.length ? custom.map((p) => String(p.num)) : null;
   return null;
 }
@@ -158,7 +160,8 @@ export function specProblems(spec: {
   const pads = new Map<string, string[] | null>();
   for (const p of spec.parts) {
     if (pads.has(p.ref)) problems.push(`Part reference ${p.ref} is used twice.`);
-    const known = footprintPads(p.footprint, p.pads);
+    // A KiCad library footprint names its own pads; the board lab checks them against the library.
+    const known = p.footprint.includes(':') ? [] : footprintPads(p.footprint, p.pads);
     if (known === null) {
       problems.push(
         p.footprint.toUpperCase() === 'CUSTOM'

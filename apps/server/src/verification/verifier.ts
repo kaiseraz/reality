@@ -96,8 +96,9 @@ export function createVerifier(deps: {
       label: `check:${check.name}`,
       code: checkPrelude(params.data, claim) + check.body,
       inputs,
+      ...(check.image ? { image: check.image } : {}),
       // A busy machine must not turn a right result into a failed check.
-      limits: { timeoutMs: 300_000 },
+      limits: { timeoutMs: 300_000, ...check.limits },
     });
     await exec.result.cleanup();
     if (exec.result.status !== 'succeeded' || !isSummary(exec.summary)) {

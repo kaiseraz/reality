@@ -51,11 +51,11 @@ class DesignerModel implements AgentModel {
     let content: Block[];
     if (this.started === 0 && !this.listed) {
       this.listed = true;
-      content = call('l1', 'list_engines', { engine: 'pcb_design' });
+      content = call('l1', 'list_engines', { engine: 'pcb_classic' });
     } else if (this.started === 0) {
       this.started = 1;
       content = call('r1', 'run_simulation', {
-        engine: 'pcb_design',
+        engine: 'pcb_classic',
         params: board(true),
         question: 'Board with two resistors and one net',
       });
@@ -66,7 +66,7 @@ class DesignerModel implements AgentModel {
     } else if (this.started === 1 && seen.includes('unrouted=[\\"A\\"]')) {
       this.started = 2;
       content = call('r2', 'run_simulation', {
-        engine: 'pcb_design',
+        engine: 'pcb_classic',
         params: board(false),
         question: 'Same board without the mounting holes in the way',
       });

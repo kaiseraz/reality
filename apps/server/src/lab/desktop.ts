@@ -283,8 +283,9 @@ export class LabDesktop {
 
     if (main.name === 'board.kicad_pcb') {
       const design = all.find((f) => f.name === 'design.json');
-      const engine = getLabEngine('pcb_design');
+      const engine = getLabEngine('pcb_classic');
       const designed = (design ? JSON.parse(await this.read(design)) : {}) as {
+        engine?: string;
         route_attempts?: number;
         route_order?: string[];
         power_paths?: unknown;
@@ -294,7 +295,11 @@ export class LabDesktop {
       delete designed.route_order;
       // Written by the spec check from the currents; the spec makes it again.
       delete designed.power_paths;
-      const code = design && engine ? buildLabCode(engine, designed) : { error: '' };
+      // A board from KiCad 9 is finished as it is: it opens, nothing is built again live.
+      const code =
+        design && engine && designed.engine !== 'kicad9'
+          ? buildLabCode(engine, designed)
+          : { error: '' };
       const checked = await this.read(main);
       if ('error' in code) {
         await openBoard(main.name);

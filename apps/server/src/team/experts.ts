@@ -57,7 +57,7 @@ export const EXPERTS: ExpertTemplate[] = [
         'MOSFET conduction loss at 30 A and 2 mΩ is 1.8 W, not milliwatts',
       ],
       tools: [
-        'Reality lab pcb_design (placed, routed, checked boards)',
+        'Reality lab pcb_design (KiCad 9: library footprints, Freerouting, filled pours, KiCad rule check, renders)',
         'KiCad 8 (pcbnew, DRC, 3D viewer)',
         'ngspice for the power stage',
         'Datasheets from the manufacturers',

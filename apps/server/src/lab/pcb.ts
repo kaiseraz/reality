@@ -1678,7 +1678,12 @@ const ref = z
 const part = z
   .object({
     ref,
-    footprint: z.string().min(2).max(24),
+    // A short name, CUSTOM, or (for pcb_design) a KiCad library footprint as "Library:Name".
+    footprint: z
+      .string()
+      .min(2)
+      .max(120)
+      .regex(/^[A-Za-z0-9_.+-]+(:[A-Za-z0-9_.+,-]+)?$/),
     value: z.string().max(40).optional(),
     at: z.tuple([mm, mm]).optional(),
     rot: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]).optional(),
@@ -1738,9 +1743,9 @@ const EXAMPLE = {
 };
 
 export const PCB_ENGINE: LabEngine = {
-  name: 'pcb_design',
+  name: 'pcb_classic',
   domain: 'electronics',
-  title: 'Printed circuit board',
+  title: 'Printed circuit board (classic engine)',
   description:
     'Designs a two-layer printed circuit board: places the parts, routes the nets, and writes a KiCad 8 board file (board.kicad_pcb), Gerber copper and outline layers, an Excellon drill file and a bill of materials. Give board {width_mm, height_mm}, parts [{ref, footprint, value, at, rot, edge}] and nets [{name, pins:["U1.8","R1.1"], class:"power"|"signal", width_mm}]. Footprints: R/C/L/LED/D with 0402, 0603, 0805 or 1206 (e.g. R0603), SOIC8/14/16, TSSOP14/16/20, TQFP32/44/48/64, PQFN5X6, SOT223, SOD123, R2512, XTAL3225, CAPE8/10, L_SMD6, SW_TACT, JST<n>, PAD_TH<d>, SOT23, SOT23_5, DIP8/14/16/20/28, HEADER<n> or HEADER<rows>x<n> (2.54 mm), HOLE<diameter> (mounting hole), TESTPOINT, or CUSTOM with pads [{num, shape, x, y, w, h, drill}]. Pad numbers follow the usual datasheet order (DIP and SOIC: down the left side, up the right); pad 1 of a diode or LED is its cathode, pad 1 of CAPE is plus. Parts without "at" are placed automatically and a board that does not route grows by itself; "edge" pins a part to a board edge (connectors). Rules: clearance_mm, track_mm, power_track_mm, via_dia_mm, via_drill_mm, edge_clearance_mm, grid_mm. pours [{net, layer, rect, priority}] makes copper planes; a board of 30 or more parts with a GND net gets ground planes by itself. rails {net: volts} says what a supply carries, and electrical rules from datasheets judge the known chips (IR2104, MP1584, AMS1117, LM358, NE555, ATMEGA1284, BSC060N10), LEDs and electrolytics; a broken rule fails the board, other chips are named as not covered. currents {net: amps} says what each supply path carries: its tracks get the IPC-2221 width (1 oz outer copper, 10 °C rise), and a current too big for a track needs a copper pour on that net, or the board is refused; give it for every power path. Every part must be connected (mounting holes aside), and the nets must be your own circuit, not the example. Reports routed nets, track length, vias, design-rule violations and the electrical result. A ready motor controller: {"preset":"bldc_driver"}. Not covered: impedance control, parts on the bottom side, schematics, whether the circuit works on a bench.',
   params: z.preprocess(
@@ -1804,6 +1809,12 @@ export const PCB_ENGINE: LabEngine = {
         route_first: z.array(z.string().max(40)).max(300).optional(),
         rails: z.record(z.string(), z.number().min(-100).max(1000)).optional(),
         currents: z.record(z.string(), z.number().min(0).max(500)).optional(),
+        // pcb_design: printed on the back; how hard Freerouting tries; stitching via spacing; STEP model.
+        title: z.string().max(40).optional(),
+        router_passes: z.number().int().min(1).max(500).optional(),
+        optimizer_passes: z.number().int().min(0).max(200).optional(),
+        stitch_mm: z.number().min(2).max(20).optional(),
+        step_model: z.boolean().optional(),
         bench: z.enum(['bldc_six_step']).optional(),
         seed: z.number().int().min(0).max(1e9).default(1),
         placement_iterations: z.number().int().min(1000).max(200_000).default(30_000),

@@ -112,6 +112,7 @@ function describe(engine: string, p: Record<string, unknown>): string {
     case 'rocket_tanks':
       return `tanks of ${Array.isArray(p.stages) ? p.stages.length : 0} stages`;
     case 'pcb_design':
+    case 'pcb_classic':
       return `${Array.isArray(p.parts) ? p.parts.length : 0} parts, ${Array.isArray(p.nets) ? p.nets.length : 0} nets`;
     case 'pcb_recheck':
       return 'the board as saved after a hand edit';

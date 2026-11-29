@@ -61,6 +61,7 @@ export async function runLab(
     label: `lab:${engine.name}`,
     code: built.code,
     readOnlyMounts: resolved.mounts,
+    ...(engine.image ? { image: engine.image } : {}),
     limits: { timeoutMs: 180_000, memoryMb: 1024, ...engine.limits },
   });
   try {
