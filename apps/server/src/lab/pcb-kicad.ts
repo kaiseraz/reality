@@ -16,6 +16,7 @@ import type { Check } from '../verification/checks.ts';
 import type { LabEngine } from './engines.ts';
 import { PCB_ENGINE } from './pcb.ts';
 import { PCB_ERC } from './pcb-erc.ts';
+import { KICAD_SCHEMATIC } from './pcb-schematic.ts';
 
 /** The board image: KiCad 9 with its libraries, Freerouting and Java (sandbox/board). */
 export const BOARD_IMAGE = process.env.BOARD_IMAGE ?? 'reality-board:dev';
@@ -435,7 +436,7 @@ def sexpr_blocks(text, head):
                 depth -= 1
                 if depth == 0: out.append((i, j + 1)); break
         i = j + 1
-def route(seconds):
+def route(seconds, passes):
     b = pcbnew.LoadBoard(BOARD_FILE)
     for tr in list(b.GetTracks()): b.Delete(tr)
     # The pours go on first: KiCad hands them to the router as planes, and the router joins each
@@ -453,7 +454,8 @@ def route(seconds):
     for n in nets:
         w = width_of(n)
         # A plane carries the current; its tracks only join pins to it, so they stay short and narrower.
-        if n["name"] in PLANE: w = min(w, max(TW, 0.8))
+        if n["name"] in TRACKED: w = max(TW, min(w, 1.0))
+        elif n["name"] in PLANE: w = min(w, max(TW, 0.8))
         groups.setdefault(round(w * 1000), []).append(n["name"])
     blocks = sexpr_blocks(text, "class")
     if blocks:
@@ -465,7 +467,7 @@ def route(seconds):
     open(dsn, "w").write(text)
     if os.environ.get("REALITY_DEBUG"): shutil.copy(dsn, "/output/board.dsn")
     cmd = ["java", "-Djava.awt.headless=true", "-jar", "/opt/freerouting/freerouting.jar", "-de", dsn, "-do", ses,
-           "-da", "--gui.enabled=false", "--router.max_passes=%d" % int(P.get("router_passes", 100)),
+           "-da", "--gui.enabled=false", "--router.max_passes=%d" % passes,
            "--router.optimizer.max_passes=%d" % int(P.get("optimizer_passes", 20)),
            "--router.job_timeout=%02d:%02d:%02d" % (int(seconds) // 3600, int(seconds) % 3600 // 60, int(seconds) % 60)]
     t = time.time()
@@ -488,6 +490,7 @@ def add_zones(b, routing=False):
     both = {z["net"] for z in POURS if z["layer"] == "B.Cu"} & {z["net"] for z in POURS if z["layer"] == "F.Cu"}
     for zi, zs in enumerate(POURS):
         if routing and zs["layer"] == "F.Cu" and zs["net"] in both: continue
+        if routing and zs["net"] in TRACKED: continue
         net = b.FindNet(zs["net"])
         if net is None: raise SystemExit("A pour names net %s, which the board does not have." % zs["net"])
         z = pcbnew.ZONE(b); z.SetLayer(pcbnew.F_Cu if zs["layer"] == "F.Cu" else pcbnew.B_Cu); z.SetNet(net)
@@ -548,19 +551,33 @@ def drc():
     warnings = [v for v in found if v.get("severity") != "error"]
     return d, errors, warnings, d.get("unconnected_items", [])
 
-# Route; what does not connect gets more time, then more room (and a new placement).
+# Route. A pour that broke into pieces gets its net run as tracks too; what stays open gets more
+# router passes; only then more room (and a new placement).
+def open_nets(items):
+    return sorted({m for it in items for i in it.get("items", []) for m in re.findall(r"\[([^\]]+)\]", i.get("description", ""))})
 budget = float(P.get("routing_seconds", 240))
-for size in range(3):
-    took, problem = route(budget / (1 if size == 0 else 2))
+TRACKED = set()
+passes = int(P.get("router_passes", 100)); tries = 0; size = 0
+while True:
+    took, problem = route(budget / (1 if size == 0 else 2), passes)
     if problem is not None: say("Routing round %d: %s" % (size + 1, problem))
     if problem is None:
         pour()
         report, errors, warnings, unconnected = drc()
-        say("Routing round %d: %s s, %d unconnected, KiCad errors: %s" % (size + 1, took, len(unconnected), sorted({e.get("type") for e in errors}) or "none"))
+        say("Routing (size %d, %d passes): %s s, %d unconnected, KiCad errors: %s" % (size + 1, passes, took, len(unconnected), sorted({e.get("type") for e in errors}) or "none"))
         for it in unconnected[:4]: say("  open:", " / ".join(i.get("description", "") for i in it.get("items", [])))
         if not unconnected and not [e for e in errors if e.get("type") not in ("silk_overlap",)]: break
+        broken = {m for it in unconnected for i in it.get("items", []) for m in re.findall(r"Zone \[([^\]]+)\]", i.get("description", ""))} - TRACKED
+        if broken and tries < 4:
+            TRACKED |= broken; tries += 1
+            say("  %s also runs as tracks: its pour broke into pieces" % ", ".join(sorted(broken)))
+            continue
+        if passes < 400 and tries < 4:
+            passes *= 2; tries += 1
+            continue
     if size == 2 or not free or max(W, H) >= 200: break
-    GREW = "where %s did not route" % (", ".join(sorted({it.get("description", "") for it in []})) or "the nets")
+    size += 1; tries = 0; passes = int(P.get("router_passes", 100))
+    GREW = "where %s did not route" % (", ".join(open_nets(unconnected)) if problem is None else "the nets")
     W = min(200.0, math.ceil(W * 1.15)); H = min(200.0, math.ceil(H * 1.15))
     board = pcbnew.LoadBoard(BOARD_FILE)
     for p in parts: p.fpo = next(f for f in board.GetFootprints() if f.GetReference() == p.ref)
@@ -578,7 +595,7 @@ b.BuildConnectivity()
 tracks = [t for t in b.GetTracks() if t.GetClass() == "PCB_TRACK"]
 vias = [t for t in b.GetTracks() if t.GetClass() == "PCB_VIA"]
 tlen = sum(tomm(t.GetLength()) for t in tracks)
-unrouted_nets = sorted({(it.get("items") or [{}])[0].get("description", "") for it in unconnected})
+unrouted_nets = open_nets(unconnected)
 real_errors = [e for e in errors if e.get("type") not in ("silk_overlap",)]
 pcbnew.SaveBoard("/output/board.kicad_pcb", b)
 shutil.copy(BOARD_FILE.replace(".kicad_pcb", ".kicad_pro"), "/output/board.kicad_pro") if os.path.exists(BOARD_FILE.replace(".kicad_pcb", ".kicad_pro")) else None
@@ -597,6 +614,18 @@ for name, args in (("render_top.png", ["--side", "top"]), ("render_bottom.png", 
                    ("render_iso.png", ["--rotate", "-40,0,30", "--perspective"])):
     if cli("pcb", "render", *args, "--quality", "high", "--width", "1600", "--height", "1200", "--background", "transparent", "--output", "/output/" + name, BOARD_FILE, timeout=240):
         renders.append(name)
+schematic = None
+try:
+    sch = make_schematic(WORK + "/board.kicad_sch", title or "Board")
+    shutil.copy(sch, "/output/schematic.kicad_sch")
+    os.makedirs(WORK + "/sch", exist_ok=True)
+    if cli("sch", "export", "svg", "--output", WORK + "/sch/", sch, timeout=120):
+        svg = next((f for f in os.listdir(WORK + "/sch") if f.endswith(".svg")), None)
+        if svg:
+            shutil.copy(WORK + "/sch/" + svg, "/output/schematic.svg"); schematic = "schematic.svg"
+    cli("sch", "export", "pdf", "--output", "/output/schematic.pdf", sch, timeout=120)
+except Exception as e:
+    say("The schematic could not be drawn: %s" % e)
 if P.get("step_model", True):
     cli("pcb", "export", "step", "--subst-models", "--output", "/output/board.step", BOARD_FILE, timeout=300)
 
@@ -617,7 +646,7 @@ summary({
     "drc_kinds": sorted({e.get("type", "") for e in real_errors}), "warning_kinds": sorted({w.get("type", "") for w in warnings}),
     "clearance_mm": CLR, "track_mm": TW, "power_track_mm": PW, "via_dia_mm": VIA_D, "via_drill_mm": VIA_H,
     "pours": [{"net": z["net"], "layer": z["layer"]} for z in POURS], "power_paths": P.get("power_paths") or [],
-    "electrical": ELECTRICAL, "renders": renders, "design_ok": bool(ok), "routing_seconds": took,
+    "electrical": ELECTRICAL, "renders": renders, "schematic": schematic, "design_ok": bool(ok), "routing_seconds": took,
     "footprints": sorted({p.fpo.GetFPIDAsString() for p in parts}),
     "placement": {p.ref: [round(p.x, 3), round(p.y, 3), p.rot] for p in parts},
 })
@@ -724,7 +753,7 @@ export const PCB_KICAD_ENGINE: LabEngine = {
   check: 'pcb_kicad_checked',
   checkDescription:
     "The saved board is loaded again in a fresh KiCad, its copper zones filled again and judged by KiCad's own design-rule check; every pad's net is compared with the design, the electrical rules from the parts' datasheets run again on the board as it stands, and the engine's claims must match",
-  body: KICAD_LIBRARY + KICAD_BUILD + PCB_ERC + KICAD_FINISH,
+  body: KICAD_LIBRARY + KICAD_BUILD + PCB_ERC + KICAD_SCHEMATIC + KICAD_FINISH,
   image: BOARD_IMAGE,
   limits: {
     cpus: 4,

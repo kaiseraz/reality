@@ -114,12 +114,21 @@ describe.skipIf(!hasImage)('pcb design in KiCad 9 (database, board image)', () =
       ]),
     );
     expect(s.renders).toEqual(['render_top.png', 'render_bottom.png', 'render_iso.png']);
+    expect(s.schematic).toBe('schematic.svg');
     expect(checks).toHaveLength(1);
     expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
     expect(checks[0]?.detail).toMatch(/0 design-rule errors, 0 open connections/);
     const files = await runtime.files.forStep(detail.id, 'simulate');
     const names = files.map((f) => f.name);
-    for (const n of ['board.kicad_pcb', 'gerbers.zip', 'board.step', 'render_iso.png']) {
+    for (const n of [
+      'board.kicad_pcb',
+      'gerbers.zip',
+      'board.step',
+      'render_iso.png',
+      'schematic.kicad_sch',
+      'schematic.svg',
+      'schematic.pdf',
+    ]) {
       expect(names).toContain(n);
     }
     const board = await readFile(
@@ -129,6 +138,15 @@ describe.skipIf(!hasImage)('pcb design in KiCad 9 (database, board image)', () =
     expect(board).toMatch(/^\(kicad_pcb/);
     expect(board).toContain('(zone');
     expect(board).toContain('Reality 555');
+    // The schematic: KiCad's own symbols for the passives, the 555 as a box with its pin names.
+    const sch = await readFile(
+      runtime.files.filePath(files.find((f) => f.name === 'schematic.kicad_sch')!),
+      'utf8',
+    );
+    expect(sch).toContain('(lib_id "Device:R")');
+    expect(sch).toContain('(lib_id "Reality:U1")');
+    expect(sch).toContain('(name "TRIG"');
+    expect(sch).toContain('(label "VCC"');
     last = { detail, sim };
   }, 900_000);
 

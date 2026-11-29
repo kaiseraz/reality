@@ -29,6 +29,10 @@ const MEDIA: Record<string, string> = {
   glb: 'model/gltf-binary',
   json: 'application/json',
   txt: 'text/plain',
+  png: 'image/png',
+  svg: 'image/svg+xml',
+  pdf: 'application/pdf',
+  zip: 'application/zip',
 };
 
 export const mediaTypeOf = (name: string) =>

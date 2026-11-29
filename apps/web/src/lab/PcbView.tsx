@@ -80,11 +80,14 @@ const VIEWS: [string, string][] = [
   ['render_iso.png', '3D'],
   ['render_top.png', 'Top'],
   ['render_bottom.png', 'Bottom'],
+  ['schematic.svg', 'Schematic'],
 ];
 const KICAD_FILES: [string, string][] = [
   ['board.kicad_pcb', 'KiCad board'],
   ['gerbers.zip', 'Gerbers and drill'],
   ['board.step', 'STEP model'],
+  ['schematic.pdf', 'Schematic (PDF)'],
+  ['schematic.kicad_sch', 'KiCad schematic'],
   ['kicad_drc.json', 'KiCad rule check'],
 ];
 
@@ -103,7 +106,7 @@ function KicadBoardView({ card }: { card: LabCard }) {
   return (
     <>
       {shown && (
-        <figure className="pcb-render">
+        <figure className={`pcb-render${view === 'schematic.svg' ? ' paper' : ''}`}>
           <a href={`/api/files/${shown.id}`} target="_blank" rel="noreferrer" title="Full size">
             <img
               src={`/api/files/${shown.id}`}

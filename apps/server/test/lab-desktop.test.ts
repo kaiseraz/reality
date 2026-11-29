@@ -26,12 +26,12 @@ describe('lab results on the bot desktop', () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  const setup = async (names: string[], running: string[]) => {
+  const setup = async (names: string[], running: string[], design = '{}') => {
     const list = names.map((n) => stored(n));
     for (const f of list) {
       await writeFile(
         join(dir, f.sha256),
-        f.name === 'design.json' ? '{}' : `content of ${f.name}`,
+        f.name === 'design.json' ? design : `content of ${f.name}`,
       );
     }
     const calls: string[] = [];
@@ -104,6 +104,22 @@ describe('lab results on the bot desktop', () => {
       loadSeconds: 1,
     });
     expect(shown?.opened).toEqual(['board.kicad_pcb', '3D viewer']);
+  });
+
+  it('opens a board from KiCad 9 as its 3D model in FreeCAD, which the desktop can read', async () => {
+    const { desktop, calls } = await setup(
+      ['board.kicad_pcb', 'board.step', 'design.json'],
+      ['bot-1'],
+      '{"engine": "kicad9"}',
+    );
+    const shown = await desktop.show('bot-1', 'a1b2c3d4-0000-0000-0000-000000000000');
+    expect(shown?.opened).toEqual(['board.step']);
+    expect(
+      calls.some((c) => c.includes("freecad '/home/gem/workspace/lab-a1b2c3d4/board.step'")),
+    ).toBe(true);
+    expect(calls.some((c) => c.includes('pcbnew'))).toBe(false);
+    // The KiCad file goes along, for whoever opens it in KiCad 9.
+    expect(shown?.copied).toContain('board.kicad_pcb');
   });
 
   it('opens an assembly in FreeCAD', async () => {

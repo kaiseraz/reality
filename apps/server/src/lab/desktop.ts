@@ -207,7 +207,15 @@ export class LabDesktop {
     const staged = byName.has('build.json') && byName.has('parts.brep');
     // With the parts file, the big STEP file stays behind: it carries the same parts.
     const wanted = staged ? usable.filter((f) => f.name !== 'assembly.step') : usable;
-    const main = byName.get('board.kicad_pcb') ?? byName.get('assembly.step');
+    // A board from KiCad 9 opens as its 3D model in FreeCAD: the desktop's KiCad 8 cannot read it,
+    // and the model carries every part with its body.
+    const design = all.find((f) => f.name === 'design.json');
+    const kicad9 = design
+      ? (JSON.parse(await this.read(design)) as { engine?: string }).engine === 'kicad9'
+      : false;
+    const main = kicad9
+      ? byName.get('board.step')
+      : (byName.get('board.kicad_pcb') ?? byName.get('assembly.step'));
     if (!main) return null;
 
     const dir = `${HOME}/lab-${taskId.slice(0, 8)}`;
@@ -282,10 +290,8 @@ export class LabDesktop {
     };
 
     if (main.name === 'board.kicad_pcb') {
-      const design = all.find((f) => f.name === 'design.json');
       const engine = getLabEngine('pcb_classic');
       const designed = (design ? JSON.parse(await this.read(design)) : {}) as {
-        engine?: string;
         route_attempts?: number;
         route_order?: string[];
         power_paths?: unknown;
@@ -295,11 +301,7 @@ export class LabDesktop {
       delete designed.route_order;
       // Written by the spec check from the currents; the spec makes it again.
       delete designed.power_paths;
-      // A board from KiCad 9 is finished as it is: it opens, nothing is built again live.
-      const code =
-        design && engine && designed.engine !== 'kicad9'
-          ? buildLabCode(engine, designed)
-          : { error: '' };
+      const code = design && engine ? buildLabCode(engine, designed) : { error: '' };
       const checked = await this.read(main);
       if ('error' in code) {
         await openBoard(main.name);

@@ -350,6 +350,13 @@ function registerWorkspaceRoutes(app: FastifyInstance, runtime: Runtime, config:
       return reply.code(404).send({ error: 'not_found' });
     }
     const safe = file.name.replace(/[^A-Za-z0-9._-]/g, '_');
+    // An SVG drawing (a schematic) is shown as a picture, never run: no script, no request out.
+    if (file.mediaType === 'image/svg+xml') {
+      reply.header(
+        'content-security-policy',
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+      );
+    }
     return reply
       .header('content-type', file.mediaType)
       .header('cache-control', 'private, max-age=31536000, immutable')
