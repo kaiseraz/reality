@@ -59,6 +59,7 @@ CHIPS = {
     "AMS1117": {"1": "GND", "2": "OUT", "3": "IN"},
     "LM358": {"1": "OUT1", "2": "IN1-", "3": "IN1+", "4": "GND", "5": "IN2+", "6": "IN2-", "7": "OUT2", "8": "V+"},
     "NE555": {"1": "GND", "2": "TRIG", "3": "OUT", "4": "RESET", "5": "CV", "6": "THR", "7": "DIS", "8": "VCC"},
+    "MCP73831": {"1": "STAT", "2": "VSS", "3": "VBAT", "4": "VDD", "5": "PROG"},
     "ATMEGA1284": {"1": "MOSI", "2": "MISO", "3": "SCK", "4": "RESET", "5": "VCC", "6": "GND", "7": "XTAL2", "8": "XTAL1", "17": "VCC", "18": "GND", "27": "AVCC", "28": "GND", "29": "AREF", "38": "VCC", "39": "GND"},
 }
 MCU_PWM = {"43": "OC0A", "44": "OC0B", "14": "OC1A", "13": "OC1B", "16": "OC2A", "15": "OC2B"}
@@ -205,6 +206,21 @@ for p in parts:
         vcc, gnd, rst = [_on(p.ref, chip, k) for k in ("VCC", "GND", "RESET")]
         _judge(gnd == GROUND, "%s ground" % p.ref, "%s GND is on ground" % p.ref, "%s GND is on %s" % (p.ref, gnd))
         _judge(rst == vcc, "%s reset" % p.ref, "%s RESET is held high" % p.ref, "%s RESET is on %s, not VCC" % (p.ref, rst))
+    elif chip == "MCP73831":
+        # Microchip MCP73831 Li-ion charger: VDD 3.75 to 6 V, a capacitor on VDD and on VBAT, and
+        # R_PROG to ground sets the charge current, I = 1000 V / R_PROG (15 to 500 mA).
+        vdd, vss, vbat, prog = [_on(p.ref, chip, k) for k in ("VDD", "VSS", "VBAT", "PROG")]
+        _rail_between("%s input" % p.ref, vdd, 3.75, 6.0, p.ref)
+        _judge(vss == GROUND, "%s ground" % p.ref, "%s VSS is on ground" % p.ref, "%s VSS is on %s" % (p.ref, vss))
+        _decoupled(p, vdd)
+        _judge(bool(_between(vbat, GROUND, "C")), "%s battery capacitor" % p.ref, "%s has its capacitor from VBAT to ground" % p.ref, "%s needs a capacitor from VBAT to ground (4.7 uF)" % p.ref)
+        rp = _between(prog, GROUND, "R") if prog else []
+        if _judge(bool(rp), "%s charge current" % p.ref, "%s PROG has its resistor to ground" % p.ref, "%s PROG needs a resistor to ground: it sets the charge current (I = 1000 V / R)" % p.ref):
+            ohms = _value(rp[0].value)
+            if ohms:
+                ma = 1000.0 / ohms * 1000.0
+                if _judge(15 <= ma <= 500, "%s charge current range" % p.ref, "%s charges at %.0f mA (R_PROG %s)" % (p.ref, ma, rp[0].value), "%s would charge at %.0f mA with R_PROG %s; the MCP73831 does 15 to 500 mA" % (p.ref, ma, rp[0].value)):
+                    ERC_NOTES.append("%s charges at %.0f mA" % (p.ref, ma))
 
 for p in parts:
     if _is(p, "LED") and len(p.pads) == 2:

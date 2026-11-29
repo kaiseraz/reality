@@ -22,8 +22,21 @@ describe('pcb design (pure)', () => {
     expect(engine.params.safeParse({}).success).toBe(true);
     const bad = (extra: Record<string, unknown>) => engine.params.safeParse(extra).success;
     expect(
-      bad({ parts: [{ ref: 'R1', footprint: 'R0603' }], nets: [{ name: 'A', pins: ['R1.1'] }] }),
+      bad({
+        parts: [
+          { ref: 'R1', footprint: 'R0603' },
+          { ref: 'R2', footprint: 'R0603' },
+        ],
+        nets: [
+          { name: 'A', pins: ['R1.1', 'R2.1'] },
+          { name: 'B', pins: ['R1.2', 'R2.2'] },
+        ],
+      }),
     ).toBe(true);
+    // A net that reaches one pad of a resistor connects nothing.
+    expect(
+      bad({ parts: [{ ref: 'R1', footprint: 'R0603' }], nets: [{ name: 'A', pins: ['R1.1'] }] }),
+    ).toBe(false);
     expect(
       bad({ parts: [{ ref: '1R', footprint: 'R0603' }], nets: [{ name: 'A', pins: ['R1.1'] }] }),
     ).toBe(false);

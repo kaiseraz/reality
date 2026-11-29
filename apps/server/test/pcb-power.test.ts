@@ -114,3 +114,31 @@ describe('a board is its own circuit, with copper for its currents', () => {
     expect(footprintPads('CUSTOM')).toBeNull();
   });
 });
+
+describe('a net reaches two pads at least', () => {
+  const engine2 = () => getLabEngine('pcb_design')!;
+  it("refuses a battery's minus or a resistor's end alone on a net, and keeps a chip's spare pin", () => {
+    const r = engine2().params.safeParse({
+      board: { width_mm: 25, height_mm: 20 },
+      parts: [
+        { ref: 'U1', footprint: 'SOT23_5', value: 'MCP73831' },
+        { ref: 'R1', footprint: 'R0603', value: '2k' },
+        { ref: 'J2', footprint: 'JSTPH2', value: 'battery' },
+      ],
+      nets: [
+        { name: 'PROG', pins: ['U1.5', 'R1.1'] },
+        { name: 'PROG_GND', pins: ['R1.2'] },
+        { name: 'BAT', pins: ['U1.3', 'J2.1'] },
+        { name: 'BAT_GND', pins: ['J2.2'] },
+        { name: 'GND', pins: ['U1.2', 'U1.4'] },
+        { name: 'STAT', pins: ['U1.1'] },
+      ],
+    });
+    expect(r.success).toBe(false);
+    const said = r.success ? '' : r.error.issues.map((i) => i.message).join(' ');
+    expect(said).toContain('PROG_GND reaches only R1.2');
+    expect(said).toContain('BAT_GND reaches only J2.2');
+    // A chip's pin alone on a named net is a spare pin, not a fault.
+    expect(said).not.toContain('STAT reaches only');
+  });
+});

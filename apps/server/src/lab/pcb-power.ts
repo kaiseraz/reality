@@ -9,7 +9,12 @@
 const UNWIRED = /^HOLE/i;
 
 export interface BoardSpec {
-  parts: { ref: string; footprint: string; value?: string | undefined }[];
+  parts: {
+    ref: string;
+    footprint: string;
+    value?: string | undefined;
+    pads?: { num: string | number }[] | undefined;
+  }[];
   nets: {
     name: string;
     pins: string[];
@@ -62,6 +67,28 @@ export function circuitProblems(spec: BoardSpec, example: BoardSpec): string[] {
   if (loose.length) {
     problems.push(
       `${loose.join(', ')} ${loose.length === 1 ? 'is' : 'are'} not connected to anything: no net names a pad of ${loose.length === 1 ? 'it' : 'them'}. Connect every part, or leave it off the board.`,
+    );
+  }
+  // A net that reaches one pad connects nothing. On a chip that is a named spare pin; on a
+  // two-pad part or a connector it is a fault: a bot once left a battery's minus and a charge
+  // resistor's other end each alone on a net of their own.
+  const byRef = new Map(spec.parts.map((p) => [p.ref, p] as const));
+  const alone = spec.nets
+    .filter((n) => n.pins.length === 1)
+    .flatMap((n) => {
+      const pin = n.pins[0] ?? '';
+      const part = byRef.get(pin.split('.', 1)[0] ?? '');
+      if (!part) return [];
+      const pads = footprintPads(part.footprint, part.pads);
+      const connector =
+        /^(HEADER|JST|XT\d|PAD_TH|USB)/i.test(part.footprint) || /connector/i.test(part.footprint);
+      return (pads !== null && pads.length > 0 && pads.length <= 2) || connector
+        ? [`${n.name} reaches only ${pin}`]
+        : [];
+    });
+  if (alone.length) {
+    problems.push(
+      `${alone.join('; ')}. A net joins two pads at least: a resistor's other end, a battery's minus and the like belong on a real net (often GND); a pad meant to stay open is left out of every net.`,
     );
   }
   return problems;
@@ -129,6 +156,8 @@ export function footprintPads(name: string, custom?: { num: string | number }[])
     return range(Number(m[1] ?? m[2] ?? m[3] ?? m[4]));
   }
   if ((m = /^HEADER(?:(\d+)X)?(\d+)$/.exec(n))) return range(Number(m[1] ?? 1) * Number(m[2]));
+  // JST PH (2.00 mm) and XH (2.50 mm), through-hole, for batteries (pcb_design).
+  if ((m = /^JST(PH|XH)(\d+)$/.exec(n))) return range(Number(m[2]));
   if ((m = /^JST(\d+)$/.exec(n))) return [...range(Number(m[1])), 'MP1', 'MP2'];
   if (n === 'SOT23') return range(3);
   if (n === 'SOT23_5') return range(5);

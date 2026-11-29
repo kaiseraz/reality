@@ -213,4 +213,26 @@ describe.skipIf(!hasImage)('pcb design in KiCad 9 (database, board image)', () =
     );
     expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
   }, 900_000);
+
+  it('builds a USB-C LiPo charger from library parts and judges the MCP73831 by its datasheet', async () => {
+    const params = JSON.parse(
+      await readFile(new URL('./fixtures/charger-usbc.json', import.meta.url), 'utf8'),
+    ) as Record<string, unknown>;
+    const { sim, checks } = await design(params);
+    expect(sim?.status, sim?.detail).toBe('done');
+    const s = sim?.summary as Record<string, unknown>;
+    expect(s.nets_routed).toBe(s.nets);
+    expect(s.drc_violations).toBe(0);
+    const electrical = s.electrical as { passed: boolean; notes: string[]; not_covered: string[] };
+    expect(electrical.passed).toBe(true);
+    expect(electrical.not_covered).toEqual([]);
+    expect(electrical.notes).toContain('U1 charges at 500 mA');
+    expect(s.footprints).toEqual(
+      expect.arrayContaining([
+        'Connector_USB:USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal',
+        'Connector_JST:JST_PH_B2B-PH-K_1x02_P2.00mm_Vertical',
+      ]),
+    );
+    expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
+  }, 900_000);
 });

@@ -72,6 +72,12 @@ PADMAP = {"SOT223": {"2b": "2"}}
 HOLES = {"2.2": "MountingHole:MountingHole_2.2mm_M2", "2.7": "MountingHole:MountingHole_2.7mm_M2.5",
          "3.2": "MountingHole:MountingHole_3.2mm_M3", "4.3": "MountingHole:MountingHole_4.3mm_M4"}
 
+def apply_rules(b):
+    # The bot's rules are the board's rules: KiCad's own check judges by them, not by its defaults.
+    ds = b.GetDesignSettings()
+    ds.m_CopperEdgeClearance = mm(EDGE)
+    nc = ds.m_NetSettings.GetDefaultNetclass()
+    nc.SetClearance(mm(CLR)); nc.SetTrackWidth(mm(TW)); nc.SetViaDiameter(mm(VIA_D)); nc.SetViaDrill(mm(VIA_H))
 def library_of(name):
     n = name.upper()
     m = re.fullmatch(r"(R|C|L|LED|D)(0402|0603|0805|1206)", n)
@@ -80,6 +86,11 @@ def library_of(name):
     if m: return "Package_DIP:DIP-%s_W7.62mm" % m.group(1), {}
     m = re.fullmatch(r"HEADER(?:(\d+)X)?(\d+)", n)
     if m: return "Connector_PinHeader_2.54mm:PinHeader_%dx%02d_P2.54mm_Vertical" % (int(m.group(1) or 1), int(m.group(2))), {}
+    m = re.fullmatch(r"JST(PH|XH)(\d+)", n)
+    if m:
+        k = int(m.group(2))
+        if m.group(1) == "PH": return "Connector_JST:JST_PH_B%dB-PH-K_1x%02d_P2.00mm_Vertical" % (k, k), {}
+        return "Connector_JST:JST_XH_B%dB-XH-A_1x%02d_P2.50mm_Vertical" % (k, k), {}
     m = re.fullmatch(r"JST(\d+)", n)
     if m:
         k = int(m.group(1))
@@ -169,6 +180,7 @@ def load_footprint(spec):
 export const KICAD_BUILD = String.raw`
 # ---- the board ---------------------------------------------------------------------------------
 board = pcbnew.CreateEmptyBoard()
+apply_rules(board)
 specs = P["parts"]
 nets = P["nets"]
 if len({s["ref"] for s in specs}) != len(specs): raise SystemExit("Part references must be unique.")
@@ -707,7 +719,7 @@ import shutil, subprocess
 path = "/tmp/check/board.kicad_pcb"
 os.makedirs("/tmp/check", exist_ok=True)
 shutil.copy("/input/board.kicad_pcb", path)
-b = pcbnew.LoadBoard(path); b.BuildConnectivity()
+b = pcbnew.LoadBoard(path); apply_rules(b); b.BuildConnectivity()
 pcbnew.ZONE_FILLER(b).Fill(b.Zones()); pcbnew.SaveBoard(path, b)
 subprocess.run(["kicad-cli", "pcb", "drc", "--format", "json", "--severity-all", "--units", "mm", "-o", "/tmp/check/drc.json", path], capture_output=True, text=True, timeout=300)
 d = json.load(open("/tmp/check/drc.json"))
@@ -758,7 +770,7 @@ if claim.get("unconnected_items") != len(unconnected): claims.append("the engine
 if abs(float(claim.get("board_width_mm", 0)) - size[0]) > 0.6 or abs(float(claim.get("board_height_mm", 0)) - size[1]) > 0.6:
     claims.append("the engine said %s x %s mm, the board is %s x %s mm" % (claim.get("board_width_mm"), claim.get("board_height_mm"), size[0], size[1]))
 claimed_erc = (claim.get("electrical") or {}).get("passed")
-if claimed_erc is not None and bool(claimed_erc) != (not ERC_FAILED): claims.append("the engine's electrical verdict differs from the board's")
+if claimed_erc is not None and bool(claimed_erc) != bool(ELECTRICAL.get("passed")): claims.append("the engine's electrical verdict differs from the board's")
 problems = []
 if errors: problems.append("%d design-rule errors (%s)" % (len(errors), ", ".join(sorted({e.get("type", "") for e in errors}))))
 if unconnected: problems.append("%d connections open" % len(unconnected))
@@ -777,7 +789,7 @@ export const PCB_KICAD_ENGINE: LabEngine = {
   domain: 'electronics',
   title: 'Printed circuit board',
   description:
-    'Designs a two-layer printed circuit board in KiCad 9 the way a professional does: real KiCad library footprints with silkscreen, courtyards and 3D models; placement with connectors on their edges and small parts at the pins they serve; routing by Freerouting; copper pours filled by KiCad with stitching vias; judged by KiCad\x27s own design-rule check. Returns the KiCad board, Gerbers and drill files (gerbers.zip), a STEP model, a bill of materials and photo-real renders (top, bottom, 3D). Give board {width_mm, height_mm}, parts [{ref, footprint, value, at, rot, edge}] and nets [{name, pins:["U1.8","R1.1"], class:"power"|"signal", width_mm}]. A footprint is a short name: R/C/L/LED/D with 0402, 0603, 0805 or 1206 (e.g. R0603), SOIC8/14/16, TSSOP14/16/20, TQFP32/44/48/64, PQFN5X6, SOT223, SOD123, R2512, XTAL3225, CAPE8/10 (electrolytics), L_SMD6, SW_TACT, JST<n> (JST GH), PAD_TH<d> (one through-hole pad, d = drill in mm, 1 to 9: battery and ESC leads), XT30/XT60/XT90 (AMASS connectors), SOT23, SOT23_5, DIP8..28, HEADER<n> or HEADER<rows>x<n> (2.54 mm), HOLE<diameter> (mounting hole), TESTPOINT; or any KiCad library footprint by its id, "Library:Name" (e.g. "Package_DFN_QFN:QFN-32-1EP_5x5mm_P0.5mm_EP3.45x3.45mm", "Connector_USB:USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal"); or CUSTOM with pads [{num, shape, x, y, w, h, drill}]. Pad numbers follow the datasheet (pad 1 of a diode or LED is its cathode, pad 1 of CAPE is plus); a library footprint has the library\x27s pad numbers. Parts without "at" are placed automatically; "edge" pins a part to a board edge (connectors). The board keeps its size when the parts fit and grows only where they do not, and says why. Rules: clearance_mm, track_mm, power_track_mm, via_dia_mm, via_drill_mm, edge_clearance_mm. pours [{net, layer, rect, priority}] makes copper planes (a GND net gets them on both sides by itself); currents {net: amps} sizes each power path (IPC-2221) and needs a pour above what a track carries; rails {net: volts} feeds the electrical rules from the datasheets of the known chips (IR2104, MP1584, AMS1117, LM358, NE555, ATMEGA1284, BSC060N10). title is printed on the back. Not covered: more than two layers, impedance control, parts on the bottom side, whether the circuit works on a bench. The ready three-phase motor controller is engine pcb_classic with {"preset":"bldc_driver"}.',
+    'Designs a two-layer printed circuit board in KiCad 9 the way a professional does: real KiCad library footprints with silkscreen, courtyards and 3D models; placement with connectors on their edges and small parts at the pins they serve; routing by Freerouting; copper pours filled by KiCad with stitching vias; judged by KiCad\x27s own design-rule check. Returns the KiCad board, Gerbers and drill files (gerbers.zip), a STEP model, a bill of materials and photo-real renders (top, bottom, 3D). Give board {width_mm, height_mm}, parts [{ref, footprint, value, at, rot, edge}] and nets [{name, pins:["U1.8","R1.1"], class:"power"|"signal", width_mm}]. A footprint is a short name: R/C/L/LED/D with 0402, 0603, 0805 or 1206 (e.g. R0603), SOIC8/14/16, TSSOP14/16/20, TQFP32/44/48/64, PQFN5X6, SOT223, SOD123, R2512, XTAL3225, CAPE8/10 (electrolytics), L_SMD6, SW_TACT, JST<n> (JST GH), PAD_TH<d> (one through-hole pad, d = drill in mm, 1 to 9: battery and ESC leads), XT30/XT60/XT90 (AMASS connectors), JSTPH<n> and JSTXH<n> (JST PH 2.00 mm and XH 2.50 mm, through-hole: batteries), SOT23, SOT23_5, DIP8..28, HEADER<n> or HEADER<rows>x<n> (2.54 mm), HOLE<diameter> (mounting hole), TESTPOINT; or any KiCad library footprint by its id, "Library:Name" (e.g. "Package_DFN_QFN:QFN-32-1EP_5x5mm_P0.5mm_EP3.45x3.45mm", "Connector_USB:USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal"); or CUSTOM with pads [{num, shape, x, y, w, h, drill}]. Pad numbers follow the datasheet (pad 1 of a diode or LED is its cathode, pad 1 of CAPE is plus); a library footprint has the library\x27s pad numbers. Parts without "at" are placed automatically, and better than by hand: give "at" only where the mechanics fix a place (mounting holes, a connector at a fixed spot); "edge" puts a part on a board edge (connectors). A net joins two pads at least; a pad meant to stay open is in no net. The board keeps its size when the parts fit and grows only where they do not, and says why. Rules: clearance_mm, track_mm, power_track_mm, via_dia_mm, via_drill_mm, edge_clearance_mm. pours [{net, layer, rect, priority}] makes copper planes (a GND net gets them on both sides by itself); currents {net: amps} sizes each power path (IPC-2221) and needs a pour above what a track carries; rails {net: volts} feeds the electrical rules from the datasheets of the known chips (IR2104, MP1584, AMS1117, LM358, NE555, MCP73831, ATMEGA1284, BSC060N10). title is printed on the back. Not covered: more than two layers, impedance control, parts on the bottom side, whether the circuit works on a bench. The ready three-phase motor controller is engine pcb_classic with {"preset":"bldc_driver"}.',
   params: z
     .unknown()
     .superRefine((raw, ctx) => {
