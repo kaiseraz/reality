@@ -150,7 +150,8 @@ describe('pcb design (database, sandbox)', () => {
     expect(s.nets_routed).toBe(s.nets);
     expect(s.drc_violations).toBe(0);
     // When it grows, it says why.
-    if ((s.board_width_mm ?? 0) > 55) expect(sim?.detail).toMatch(/where [A-Z0-9_, ]+ did not route/);
+    if ((s.board_width_mm ?? 0) > 55)
+      expect(sim?.detail).toMatch(/where [A-Z0-9_, ]+ did not route/);
     expect(checks[0]?.detail).not.toMatch(/clearance violation/);
   }, 600_000);
 
