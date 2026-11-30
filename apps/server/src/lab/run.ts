@@ -69,7 +69,14 @@ export async function runLab(
       const why =
         exec.result.status === 'output_rejected'
           ? exec.result.outputErrors.join('; ')
-          : tail(exec.result.stderr.trim() || `exit code ${exec.result.exitCode}`);
+          : tail(
+              // KiCad prints a page of wxWidgets debug lines; the reason is among the rest.
+              exec.result.stderr
+                .split('\n')
+                .filter((l) => !/: Debug: |swig\/python detected a memory leak/.test(l))
+                .join('\n')
+                .trim() || `exit code ${exec.result.exitCode}`,
+            );
       return {
         stepId: step.id,
         status: 'failed',

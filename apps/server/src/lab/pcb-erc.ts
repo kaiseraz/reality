@@ -96,6 +96,14 @@ for p in parts:
     elif _is(p, "SOIC", "TSSOP", "TQFP", "SOT23", "SOT223", "DIP", "PQFN") and (p.value or "").upper() not in FETS:
         ERC_UNCOVERED.append("%s (%s)" % (p.ref, p.value or p.fp))
 
+    # A four-pad 3225 crystal has the crystal between pads 1 and 3; pads 2 and 4 are its lid.
+    if _is(p, "XTAL3225"):
+        a, c = _net_of(p.ref, "1"), _net_of(p.ref, "3")
+        lid = {_net_of(p.ref, k) for k in ("2", "4")} - {None, GROUND}
+        _judge(a is not None and c is not None and a != c and not lid, "%s crystal pads" % p.ref, "%s has its crystal on pads 1 and 3" % p.ref,
+               "%s: the crystal is between pads 1 and 3 (pads 2 and 4 are its lid, ground or open); it has 1 on %s, 3 on %s, 2/4 on %s" % (
+                   p.ref, a, c, sorted(str(x) for x in {_net_of(p.ref, k) for k in ("2", "4")})))
+
 for n in nets:
     if len(n["pins"]) == 1:
         ref, pin = n["pins"][0].split(".", 1)
@@ -182,10 +190,14 @@ for p in parts:
         _judge(bool(_between(reset, supply[0], "R")), "%s reset" % p.ref, "%s RESET is pulled up" % p.ref, "%s RESET needs a pull-up" % p.ref)
         x1, x2 = _on(p.ref, chip, "XTAL1"), _on(p.ref, chip, "XTAL2")
         xtal = next((c for c, _ in _parts_on(x1) if _is(c, "XTAL")), None) if x1 else None
-        if _judge(xtal is not None and x2 in [_net_of(xtal.ref, k) for k, *_ in xtal.pads], "%s crystal" % p.ref, "%s has a crystal across XTAL1 and XTAL2" % p.ref, "%s needs a crystal across XTAL1 and XTAL2" % p.ref):
+        across = [_net_of(xtal.ref, "1"), _net_of(xtal.ref, "3")] if xtal is not None and _is(xtal, "XTAL3225") else [_net_of(xtal.ref, k) for k, *_ in xtal.pads] if xtal is not None else []
+        if _judge(xtal is not None and x1 in across and x2 in across, "%s crystal" % p.ref, "%s has a crystal across XTAL1 and XTAL2" % p.ref, "%s needs a crystal across XTAL1 and XTAL2" % p.ref):
             mhz = (_value(xtal.value) or 0) / 1e6; v = RAILS.get(supply[0], 0)
             limit = 4 + (v - 1.8) / 0.9 * 6 if v <= 2.7 else min(20, 10 + (v - 2.7) / 1.8 * 10)
-            _judge(mhz <= limit, "%s clock" % p.ref, "%g MHz is within %.1f MHz at %g V" % (mhz, limit, v), "%g MHz is over the %.1f MHz this chip allows at %g V" % (mhz, limit, v))
+            # Without the supply's voltage the speed limit is not known (the supply rule says so already).
+            if v < 1.8:
+                ERC_NOTES.append("%s clock speed not judged: the supply voltage is not known" % p.ref)
+            else: _judge(mhz <= limit, "%s clock" % p.ref, "%g MHz is within %.1f MHz at %g V" % (mhz, limit, v), "%g MHz is over the %.1f MHz this chip allows at %g V" % (mhz, limit, v))
             _judge(bool(_between(x1, GROUND, "C")) and bool(_between(x2, GROUND, "C")), "%s load capacitors" % p.ref, "%s crystal has both load capacitors" % p.ref, "%s crystal needs a load capacitor on each side" % p.ref)
         # Signals the chip must make or read on particular pins.
         for d in parts:
@@ -245,6 +257,13 @@ for p in parts:
             if rated: _judge(abs(vp - vm) <= 0.8 * rated, "%s voltage" % p.ref, "%s sees %g V of its %g V" % (p.ref, abs(vp - vm), rated), "%s sees %g V, over 80%% of its %g V" % (p.ref, abs(vp - vm), rated))
 
 _covered = bool(ERC_PASSED or ERC_FAILED)
+# A chip that broke a rule is most often wired by the wrong pin numbers: its pins by the datasheet
+# come first, so whoever fixes it reads them before anything else.
+for p in parts:
+    chip = _chip(p)
+    if chip and any(r["rule"].startswith(p.ref + " ") for r in ERC_FAILED):
+        order = sorted(CHIPS[chip].items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 999)
+        ERC_FAILED.insert(0, {"rule": "%s pinout" % p.ref, "detail": "%s is a %s; wire it by its datasheet pins: %s" % (p.ref, chip, ", ".join("%s %s" % kv for kv in order))})
 ELECTRICAL = {"rules_passed": len(ERC_PASSED), "failed": ERC_FAILED, "not_covered": ERC_UNCOVERED, "notes": ERC_NOTES, "rails": RAILS, "covered": _covered, "passed": _covered and not ERC_FAILED}
 # Text, not a table: a .csv here would count as a data result, and this is a report for the person.
 with open("/output/electrical_check.txt", "w") as _f:

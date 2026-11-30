@@ -127,9 +127,10 @@ export function powerPaths(spec: BoardSpec): { paths: PowerPath[]; problems: str
       continue;
     }
     // Under a pour the plane carries the current; the track only joins the pads to it.
+    // A small current never makes a track thinner than the board's own (0.1 mm is the least a spec takes).
     const track = Math.min(
       MAX_TRACK_MM,
-      Math.max(n.width_mm ?? 0, pour ? Math.min(need, 2) : need),
+      Math.max(n.width_mm ?? 0, 0.1, pour ? Math.min(need, 2) : need),
     );
     paths.push({
       net,

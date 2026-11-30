@@ -142,3 +142,13 @@ describe('a net reaches two pads at least', () => {
     expect(said).not.toContain('STAT reaches only');
   });
 });
+
+describe('a small current', () => {
+  it('never makes a track thinner than a spec takes, so the parsed spec reads again', () => {
+    const e = getLabEngine('pcb_design')!;
+    const once = e.params.parse(pdb({ currents: { VBAT: 0.05 } })) as Record<string, unknown>;
+    const nets = once.nets as { name: string; width_mm?: number }[];
+    expect(nets.find((n) => n.name === 'VBAT')?.width_mm).toBeGreaterThanOrEqual(0.1);
+    expect(e.params.safeParse(JSON.parse(JSON.stringify(once))).success).toBe(true);
+  });
+});

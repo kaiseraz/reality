@@ -18,6 +18,18 @@ import { PCB_ENGINE } from './pcb.ts';
 import { PCB_ERC } from './pcb-erc.ts';
 import { KICAD_SCHEMATIC } from './pcb-schematic.ts';
 
+/** The chips whose datasheets the electrical rules know, with their pins: what a bot wires by. */
+export const KNOWN_PINOUTS = (() => {
+  const start = PCB_ERC.indexOf('CHIPS = {');
+  const block = PCB_ERC.slice(start, PCB_ERC.indexOf('\n}', start));
+  return [...block.matchAll(/"([A-Z0-9]+)": \{([^}]*)\}/g)]
+    .map(
+      ([, chip, body]) =>
+        `${chip}: ${[...(body ?? '').matchAll(/"(\w+)": "([^"]+)"/g)].map((m) => `${m[1]} ${m[2]}`).join(', ')}`,
+    )
+    .join('; ');
+})();
+
 /** The board image: KiCad 9 with its libraries, Freerouting and Java (sandbox/board). */
 export const BOARD_IMAGE = process.env.BOARD_IMAGE ?? 'reality-board:dev';
 
@@ -40,7 +52,7 @@ T0 = time.time()
 def mm(v): return pcbnew.FromMM(float(v))
 def V(x, y): return pcbnew.VECTOR2I(mm(x), mm(y))
 def tomm(v): return pcbnew.ToMM(v)
-def say(*a): print(*a, flush=True)
+def say(*a): print(*((("[%4.0fs]" % (time.time() - T0)),) if os.environ.get("REALITY_DEBUG") else ()), *a, flush=True)
 
 R = P["rules"]
 CLR, TW, PW = float(R["clearance_mm"]), float(R["track_mm"]), float(R["power_track_mm"])
@@ -229,6 +241,22 @@ for s in specs:
         p.padpos[rot] = {}
         for pd in fp.Pads():
             q = pd.GetPosition(); p.padpos[rot].setdefault(pd.GetNumber(), (tomm(q.x), tomm(q.y)))
+    # A connector whose library footprint marks the "PCB Edge" (USB, card sockets) faces out of that
+    # edge, its mouth flush with it: turned so, and kept so.
+    p.mouth = None
+    fp.SetPosition(V(0, 0)); fp.SetOrientationDegrees(0)
+    if p.edge and any(g.GetClass() == "PCB_TEXT" and "PCB Edge" in g.GetText() for g in fp.GraphicalItems()):
+        segs = [g for g in fp.GraphicalItems() if g.GetClass() == "PCB_SHAPE" and g.GetLayer() == pcbnew.Dwgs_User and g.GetShape() == pcbnew.SHAPE_T_SEGMENT]
+        if segs:
+            g = max(segs, key=lambda g: g.GetLength())
+            a_, z_ = g.GetStart(), g.GetEnd()
+            side = None
+            if abs(a_.y - z_.y) < mm(0.01): c_ = tomm(a_.y); side = "bottom" if c_ > 0 else "top"
+            elif abs(a_.x - z_.x) < mm(0.01): c_ = tomm(a_.x); side = "right" if c_ > 0 else "left"
+            if side:
+                turn = ["bottom", "right", "top", "left"]
+                p.rot = 90 * ((turn.index(p.edge) - turn.index(side)) % 4)
+                p.mouth = abs(c_)
     parts.append(p); refs[p.ref] = p
 for pin in pin_net:
     if pin.split(".", 1)[0] not in refs: raise SystemExit("Net %s refers to unknown part %s" % (nets[pin_net[pin]]["name"], pin.split(".", 1)[0]))
@@ -239,6 +267,11 @@ GROUND = next((n["name"] for n in nets if n["name"].upper() in ("GND", "VSS", "0
 if not POURS and GROUND:
     # A two-layer board grounds both sides, the way it is made.
     POURS = [{"net": GROUND, "layer": "B.Cu"}, {"net": GROUND, "layer": "F.Cu", "priority": 0}]
+elif GROUND:
+    # Pours the design gives for some nets: ground still fills the rest of each side, under them.
+    for side in ("B.Cu", "F.Cu"):
+        if not any(z["net"] == GROUND and z["layer"] == side for z in POURS):
+            POURS.append({"net": GROUND, "layer": side, "priority": 0})
 def covers_board(z):
     r = z.get("rect")
     return not r or (r[2] - r[0]) * (r[3] - r[1]) >= 0.8 * W * H
@@ -247,7 +280,12 @@ PLANE = {z["net"] for z in POURS if covers_board(z)}
 def rect(p, x=None, y=None, rot=None):
     x0, y0, x1, y1 = p.box[p.rot if rot is None else rot]
     x = p.x if x is None else x; y = p.y if y is None else y
-    return x + x0, y + y0, x + x1, y + y1
+    r = [x + x0, y + y0, x + x1, y + y1]
+    if p.mouth is not None:
+        # The mouth reaches past the board edge, as the footprint means it to: no clash with the edge.
+        m = EDGE + 0.3; side = {"left": 0, "top": 1, "right": 2, "bottom": 3}[p.edge]
+        r[side] = max(r[side], m) if side < 2 else min(r[side], (W, H)[side - 2] - m)
+    return tuple(r)
 def pad_xy(p, num):
     dx, dy = p.padpos[p.rot].get(p.padmap.get(num, num), (0.0, 0.0))
     return p.x + dx, p.y + dy
@@ -259,35 +297,54 @@ for n in nets:
 # A small part on a plane net (a decoupling capacitor, a pull-up) belongs at the pin of the chip or
 # connector it serves on that net: the plane connects it, but only a short way decouples.
 anchors = [p for p in parts if len(p.libpads) >= 4 or p.edge]
+# A small capacitor from a rail to ground decouples a chip on that rail: it belongs at that chip's
+# pin (not at a connector the rail also reaches), and closer than anything else pulls it.
 serves = []
 for p in parts:
     if len(set(p.libpads)) > 3 or p.edge: continue
-    for num, in p.pads:
-        i = pin_net.get("%s.%s" % (p.ref, num))
-        if i is None or nets[i]["name"] not in PLANE or nets[i]["name"] == GROUND: continue
+    on = [(num, pin_net.get("%s.%s" % (p.ref, num))) for num, in p.pads]
+    decap = (re.match(r"C\d", p.fp.upper()) is not None or p.fpo.GetFPIDAsString().startswith("Capacitor_SMD:C_")) and any(
+        i is not None and nets[i]["name"] == GROUND for _, i in on)
+    for num, i in on:
+        if i is None or nets[i]["name"] == GROUND or (nets[i]["name"] not in PLANE and not decap): continue
         targets = [(a, b.split(".", 1)[1]) for b in nets[i]["pins"] for a in [refs[b.split(".", 1)[0]]] if a in anchors and a is not p]
-        if targets: serves.append((p, num, targets))
+        chips = [t for t in targets if not t[0].edge and len(set(t[0].libpads)) >= 4]
+        if decap and chips: targets = chips
+        if targets: serves.append((p, num, targets, 3.0 if decap and chips else 1.5))
 def wirelength():
     total = 0.0
     for pins in signal_nets:
         pts = [pad_xy(p, num) for p, num in pins]
         xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
         total += (max(xs) - min(xs)) + (max(ys) - min(ys))
-    for p, num, targets in serves:
+    for p, num, targets, pull in serves:
         x, y = pad_xy(p, num)
-        total += 1.5 * min(abs(x - tx) + abs(y - ty) for tx, ty in (pad_xy(a, n_) for a, n_ in targets))
+        total += pull * min(abs(x - tx) + abs(y - ty) for tx, ty in (pad_xy(a, n_) for a, n_ in targets))
     return total
 GAP = 0.3
+# Room between parts for the tracks to leave them: more around parts with many pins, as much as the
+# board has to spare (a dense board packs tight, a roomy one leaves channels). A soft pull, under the
+# wires': a capacitor still sits by the pin it serves.
+_area = sum((p.box[0][2] - p.box[0][0]) * (p.box[0][3] - p.box[0][1]) for p in parts)
+def set_room():
+    global ROOMS
+    room = max(GAP, min(2.5, 0.25 * math.sqrt(max(0.0, W * H - _area) / max(1, len(parts)))))
+    ROOMS = [[min(room, 0.5 + 0.25 * (math.sqrt(len(set(a.libpads))) + math.sqrt(len(set(b.libpads))))) for b in parts] for a in parts]
+def pair_cost(i, j, a, b):
+    ox = min(a[2], b[2]) - max(a[0], b[0]) + GAP; oy = min(a[3], b[3]) - max(a[1], b[1]) + GAP
+    if ox > 0 and oy > 0: return min(ox, oy) * 40 + ox * oy
+    apart = max(max(a[0], b[0]) - min(a[2], b[2]), max(a[1], b[1]) - min(a[3], b[3]))
+    return ROOMS[i][j] - apart if apart < ROOMS[i][j] else 0.0
+def edge_cost(a):
+    m = EDGE + 0.3
+    return 80 * (max(0, m - a[0]) + max(0, a[2] + m - W) + max(0, m - a[1]) + max(0, a[3] + m - H))
 def overlap_cost():
-    c = 0.0
     rs = [rect(p) for p in parts]
-    for i, a in enumerate(rs):
-        for b in rs[i + 1:]:
-            ox = min(a[2], b[2]) - max(a[0], b[0]) + GAP; oy = min(a[3], b[3]) - max(a[1], b[1]) + GAP
-            if ox > 0 and oy > 0: c += min(ox, oy) * 40 + ox * oy
-        m = EDGE + 0.3
-        c += 80 * (max(0, m - a[0]) + max(0, a[2] + m - W) + max(0, m - a[1]) + max(0, a[3] + m - H))
-    return c
+    return sum(pair_cost(i, j, rs[i], rs[j]) for i in range(len(rs)) for j in range(i + 1, len(rs))) + sum(edge_cost(a) for a in rs)
+def part_overlap(i, rs):
+    # What one part adds: with each other part, and with the edge (the annealing moves one at a time).
+    a = rs[i]
+    return sum(pair_cost(i, j, a, rs[j]) for j in range(len(rs)) if j != i) + edge_cost(a)
 SPREAD = float(P.get("spread", 6.0))
 def spread_cost():
     # Wire length alone pulls everything into one corner: the parts' centre stays near the middle.
@@ -301,6 +358,12 @@ def snap_edge(p):
     e = p.edge
     if not e: return
     x0, y0, x1, y1 = p.box[p.rot]; m = EDGE + 0.3
+    if p.mouth is not None:
+        if e == "left": p.x = p.mouth
+        elif e == "right": p.x = W - p.mouth
+        elif e == "top": p.y = p.mouth
+        elif e == "bottom": p.y = H - p.mouth
+        return
     if e == "left": p.x = m - x0
     elif e == "right": p.x = W - m - x1
     elif e == "top": p.y = m - y0
@@ -308,24 +371,34 @@ def snap_edge(p):
 free = [p for p in parts if not p.fixed]
 def place():
     rnd = random.Random(int(P.get("seed", 1)) + int(W) * 1000 + int(H))
+    set_room()
     for p in free:
         p.x = rnd.uniform(W * 0.2, W * 0.8); p.y = rnd.uniform(H * 0.2, H * 0.8); snap_edge(p)
     if not free: return
-    cost = wirelength() + overlap_cost() + tidy_cost() + spread_cost(); temp = max(W, H) / 4
+    index = {p.ref: i for i, p in enumerate(parts)}
+    rs = [rect(p) for p in parts]
+    ov = overlap_cost()
+    cost = wirelength() + ov + tidy_cost() + spread_cost(); temp = max(W, H) / 4
     iters = int(P.get("placement_iterations", 30000))
     for it in range(iters):
         t = temp * (1 - it / iters) ** 2 + 0.01
-        p = rnd.choice(free); old = (p.x, p.y, p.rot); r = rnd.random()
+        p = rnd.choice(free); i = index[p.ref]; old = (p.x, p.y, p.rot); r = rnd.random()
+        before = part_overlap(i, rs)
         if r < 0.7: p.x += rnd.gauss(0, t); p.y += rnd.gauss(0, t)
-        elif r < 0.9 and not p.spec.get("rot_locked"): p.rot = (p.rot + 90) % 360
+        elif r < 0.9 and not p.spec.get("rot_locked") and p.mouth is None: p.rot = (p.rot + 90) % 360
         else:
             q = rnd.choice(free)
             if q is not p and not p.edge and not q.edge: p.x, q.x, p.y, q.y = q.x, p.x, q.y, p.y; old = ("swap", q)
         snap_edge(p)
-        new = wirelength() + overlap_cost() + tidy_cost() + spread_cost()
-        if new <= cost or rnd.random() < math.exp(-(new - cost) / max(t, 1e-3)): cost = new
-        elif old[0] == "swap": q = old[1]; p.x, q.x, p.y, q.y = q.x, p.x, q.y, p.y
-        else: p.x, p.y, p.rot = old
+        if old[0] == "swap":
+            q = old[1]; rs[i] = rect(p); rs[index[q.ref]] = rect(q); ov_new = overlap_cost()
+        else:
+            rs[i] = rect(p); ov_new = ov - before + part_overlap(i, rs)
+        new = wirelength() + ov_new + tidy_cost() + spread_cost()
+        if new <= cost or rnd.random() < math.exp(-(new - cost) / max(t, 1e-3)): cost = new; ov = ov_new
+        elif old[0] == "swap":
+            q = old[1]; p.x, q.x, p.y, q.y = q.x, p.x, q.y, p.y; rs[i] = rect(p); rs[index[q.ref]] = rect(q)
+        else: p.x, p.y, p.rot = old; rs[i] = rect(p)
     for p in free:
         p.x = round(p.x * 4) / 4; p.y = round(p.y * 4) / 4; snap_edge(p)
     legalize()
@@ -425,6 +498,27 @@ for p in parts:
             if p.padmap.get(num, num) == pd.GetNumber():
                 i = pin_net.get("%s.%s" % (p.ref, num))
                 if i is not None: pd.SetNet(NETS[nets[i]["name"]])
+# Contacts a connector ties together inside itself share the net the design gives one of them: USB-C
+# has four ground and four VBUS contacts, and its footprint stacks pairs of them so close their pads
+# are within any clearance. So does a pad the footprint draws over another one.
+for p in parts:
+    pads = [pd for pd in p.fpo.Pads() if pd.GetNumber()]
+    groups = [("A1", "A12", "B1", "B12"), ("A4", "A9", "B4", "B9")] if "USB_C" in p.fpo.GetFPIDAsString() else []
+    for group in groups:
+        named = {pd.GetNetname() for pd in pads if pd.GetNumber() in group and pd.GetNetname()}
+        if len(named) == 1:
+            name = named.pop()
+            for pd in pads:
+                if pd.GetNumber() in group and not pd.GetNetname(): pd.SetNet(NETS[name])
+    for pd in pads:
+        if pd.GetNetname(): continue
+        touching = {q.GetNetname() for q in pads if q.GetNetname() and q.GetLayerSet().Contains(pcbnew.F_Cu) == pd.GetLayerSet().Contains(pcbnew.F_Cu)
+                    and pd.GetEffectiveShape(pcbnew.F_Cu).Collide(q.GetEffectiveShape(pcbnew.F_Cu), 0)}
+        if len(touching) == 1: pd.SetNet(NETS[touching.pop()])
+    for pd in pads:
+        key = "%s.%s" % (p.ref, pd.GetNumber())
+        if not p.padmap and pd.GetNetname() and key not in pin_net and pd.GetNumber() in [n for n, in p.pads]:
+            pin_net[key] = next(i for i, n in enumerate(nets) if n["name"] == pd.GetNetname())
 place_labels()
 say("Placed %d parts on %.0f x %.0f mm%s." % (len(parts), W, H, "" if (W, H) == ASKED else " (grown from %.0f x %.0f)" % ASKED))
 `;
@@ -496,11 +590,17 @@ def route(seconds, passes):
     text = re.sub(r'\(padstack "%s"\s*\(shape \(circle F\.Cu \d+[^)]*\)\)\s*\(shape \(circle B\.Cu \d+[^)]*\)\)' % re.escape(via),
                   '(padstack "%s" (shape (circle F.Cu %d 0 0)) (shape (circle B.Cu %d 0 0))' % (via, round(VIA_D * 1000), round(VIA_D * 1000)), text)
     groups = {}
+    # The router lays a net at one width, and a 2 mm track cannot reach a 0.6 mm pin between other
+    # pins: it routes each net no wider than its narrowest pad, and widen() brings the track to the
+    # width its current needs wherever there is room (narrow at the pins, wide along the way).
+    narrowest = {}
+    for pd in b.GetPads():
+        if not pd.GetNetname(): continue
+        s = pd.GetSize(pcbnew.F_Cu if pd.IsOnLayer(pcbnew.F_Cu) else pcbnew.B_Cu)
+        narrowest[pd.GetNetname()] = min(narrowest.get(pd.GetNetname(), 1e9), tomm(min(s.x, s.y)))
     for n in nets:
-        w = width_of(n)
-        # A plane carries the current; its tracks only join pins to it, so they stay short and narrower.
-        if n["name"] in TRACKED: w = max(TW, min(w, 1.0))
-        elif n["name"] in PLANE: w = min(w, max(TW, 0.8))
+        w = route_width(n)
+        w = min(w, max(TW, narrowest.get(n["name"], w)))
         groups.setdefault(round(w * 1000), []).append(n["name"])
     blocks = sexpr_blocks(text, "class")
     if blocks:
@@ -523,8 +623,61 @@ def route(seconds, passes):
         log = "timeout"
     if not os.path.exists(ses): return None, "Freerouting gave no result (%s)" % log.strip().splitlines()[-1][:200] if log.strip() else "no output"
     if not pcbnew.ImportSpecctraSES(b, ses): return None, "KiCad could not read the routed result."
+    widen(b)
     pcbnew.SaveBoard(BOARD_FILE, b)
     return round(time.time() - t, 1), None
+def route_width(n):
+    # A plane carries the current; its tracks only join pins to it, so they stay short and narrower.
+    w = width_of(n)
+    if n["name"] in TRACKED: return max(TW, min(w, 1.0))
+    if n["name"] in PLANE: return min(w, max(TW, 0.8))
+    return w
+NECKS = {}
+def widen(b):
+    # Each track the router laid narrower than its net wants, cut in pieces of under a millimetre and
+    # each piece made as wide as it can be (up to what the net wants) clear of every other net's
+    # copper and the board edge. What stays narrower is recorded: the narrowest width and its length.
+    NECKS.clear()
+    want = {n["name"]: mm(route_width(n)) for n in nets}
+    clr = mm(CLR); lo, hi_x, hi_y = mm(EDGE), mm(W - EDGE), mm(H - EDGE)
+    pieces = []
+    for t in [t for t in b.GetTracks() if t.GetClass() == "PCB_TRACK"]:
+        goal = want.get(t.GetNetname(), 0)
+        if goal <= t.GetWidth(): continue
+        a, z, w0, layer, net = t.GetStart(), t.GetEnd(), t.GetWidth(), t.GetLayer(), t.GetNet()
+        k = max(1, int(math.ceil(tomm(t.GetLength()) / 0.8)))
+        pts = [pcbnew.VECTOR2I(int(round(a.x + (z.x - a.x) * i / k)), int(round(a.y + (z.y - a.y) * i / k))) for i in range(k + 1)]
+        b.Delete(t)
+        for i in range(k):
+            s = pcbnew.PCB_TRACK(b); s.SetStart(pts[i]); s.SetEnd(pts[i + 1]); s.SetWidth(w0); s.SetLayer(layer); s.SetNet(net)
+            b.Add(s); pieces.append((s, goal, w0))
+    if not pieces: return
+    # Everything copper, in 4 mm cells, so a piece is only tested against what is near it.
+    cell = mm(4); grid = {}
+    def cells(box):
+        for cx in range(box.GetLeft() // cell, box.GetRight() // cell + 1):
+            for cy in range(box.GetTop() // cell, box.GetBottom() // cell + 1): yield (cx, cy)
+    items = [(pd, pd.GetBoundingBox()) for pd in b.GetPads()] + [(t, t.GetBoundingBox()) for t in b.GetTracks()]
+    for it, box in items:
+        box.Inflate(mm(3))
+        for c in cells(box): grid.setdefault(c, []).append(it)
+    for s, goal, w0 in pieces:
+        layer, code = s.GetLayer(), s.GetNetCode()
+        near = {id(o): o for c in cells(s.GetBoundingBox()) for o in grid.get(c, [])}.values()
+        others = [o for o in near if o is not s and (o.GetNetCode() != code or code == 0) and o.IsOnLayer(layer)]
+        p, q = s.GetStart(), s.GetEnd()
+        best = w0
+        for w in sorted({goal, int(goal * 0.8), int(goal * 0.6), int(goal * 0.45), int(goal * 0.3)}, reverse=True):
+            if w <= w0: break
+            if min(p.x, q.x) - w // 2 < lo or min(p.y, q.y) - w // 2 < lo or max(p.x, q.x) + w // 2 > hi_x or max(p.y, q.y) + w // 2 > hi_y: continue
+            s.SetWidth(w)
+            mine = s.GetEffectiveShape(layer)
+            if not any(mine.Collide(o.GetEffectiveShape(layer), clr) for o in others):
+                best = w; break
+        s.SetWidth(best)
+        if s.GetWidth() < goal:
+            name = s.GetNetname(); got = NECKS.setdefault(name, [tomm(goal), 1e9, 0.0])
+            got[1] = min(got[1], tomm(s.GetWidth())); got[2] += tomm(s.GetLength())
 
 # ---- copper zones, filled by KiCad ----------------------------------------------------------------
 def add_zones(b, routing=False):
@@ -604,10 +757,15 @@ ROUTING_ERRORS = {"clearance", "tracks_crossing", "shorting_items", "hole_cleara
 def open_nets(items):
     return sorted({m for it in items for i in it.get("items", []) for m in re.findall(r"\[([^\]]+)\]", i.get("description", ""))})
 budget = float(P.get("routing_seconds", 240))
+# Routing as a whole has a limit, inside what the run may take: three rounds of what one round may
+# take, and time left for the pours, KiCad's check and the renders. What is open when it is spent is
+# reported as open; a dense board was cut off with nothing to show after twenty minutes.
+ROUTE_END = time.time() + min(3 * budget, max(120.0, 1200.0 - 330.0 - (time.time() - T0)))
+def time_left(): return ROUTE_END - time.time()
 TRACKED = set()
 passes = int(P.get("router_passes", 100)); tries = 0; size = 0
 while True:
-    took, problem = route(budget / (1 if size == 0 else 2), passes)
+    took, problem = route(max(30.0, min(budget / (1 if size == 0 else 2), time_left())), passes)
     if problem is not None: say("Routing round %d: %s" % (size + 1, problem))
     if problem is None:
         pour()
@@ -618,6 +776,9 @@ while True:
         # move, reported, not a reason for more room.
         routed_wrong = [e for e in errors if e.get("type") in ROUTING_ERRORS]
         if not unconnected and not routed_wrong: break
+        if time_left() < 45:
+            say("  The routing time is spent; what is still open is reported as open.")
+            break
         broken = {m for it in unconnected for i in it.get("items", []) for m in re.findall(r"Zone \[([^\]]+)\]", i.get("description", ""))} - TRACKED
         if broken and tries < 4:
             TRACKED |= broken; tries += 1
@@ -626,7 +787,7 @@ while True:
         if passes < 400 and tries < 4:
             passes *= 2; tries += 1
             continue
-    if size == 2 or not free or max(W, H) >= 200: break
+    if size == 2 or not free or max(W, H) >= 200 or time_left() < 60: break
     size += 1; tries = 0; passes = int(P.get("router_passes", 100))
     if problem is not None: GREW = "where the router gave no result"
     elif open_nets(unconnected): GREW = "where %s did not route" % ", ".join(open_nets(unconnected))
@@ -701,6 +862,8 @@ summary({
     "pours": [{"net": z["net"], "layer": z["layer"]} for z in POURS], "power_paths": P.get("power_paths") or [],
     "electrical": ELECTRICAL, "renders": renders, "schematic": schematic, "design_ok": bool(ok), "routing_seconds": took,
     "footprints": sorted({p.fpo.GetFPIDAsString() for p in parts}),
+    # Where a net's track is narrower than its current wants (at fine pins, between parts): how narrow, over how long.
+    "necks": {k: {"want_mm": round(v[0], 2), "min_mm": round(v[1], 2), "length_mm": round(v[2], 1)} for k, v in sorted(NECKS.items())},
     "placement": {p.ref: [round(p.x, 3), round(p.y, 3), p.rot] for p in parts},
 })
 print("%d parts, %d nets: %d of %d routed, %.1f mm of track, %d vias, %d design-rule errors (KiCad), %d unconnected, on a %.0f x %.0f mm board%s." % (
@@ -789,7 +952,9 @@ export const PCB_KICAD_ENGINE: LabEngine = {
   domain: 'electronics',
   title: 'Printed circuit board',
   description:
-    'Designs a two-layer printed circuit board in KiCad 9 the way a professional does: real KiCad library footprints with silkscreen, courtyards and 3D models; placement with connectors on their edges and small parts at the pins they serve; routing by Freerouting; copper pours filled by KiCad with stitching vias; judged by KiCad\x27s own design-rule check. Returns the KiCad board, Gerbers and drill files (gerbers.zip), a STEP model, a bill of materials and photo-real renders (top, bottom, 3D). Give board {width_mm, height_mm}, parts [{ref, footprint, value, at, rot, edge}] and nets [{name, pins:["U1.8","R1.1"], class:"power"|"signal", width_mm}]. A footprint is a short name: R/C/L/LED/D with 0402, 0603, 0805 or 1206 (e.g. R0603), SOIC8/14/16, TSSOP14/16/20, TQFP32/44/48/64, PQFN5X6, SOT223, SOD123, R2512, XTAL3225, CAPE8/10 (electrolytics), L_SMD6, SW_TACT, JST<n> (JST GH), PAD_TH<d> (one through-hole pad, d = drill in mm, 1 to 9: battery and ESC leads), XT30/XT60/XT90 (AMASS connectors), JSTPH<n> and JSTXH<n> (JST PH 2.00 mm and XH 2.50 mm, through-hole: batteries), SOT23, SOT23_5, DIP8..28, HEADER<n> or HEADER<rows>x<n> (2.54 mm), HOLE<diameter> (mounting hole), TESTPOINT; or any KiCad library footprint by its id, "Library:Name" (e.g. "Package_DFN_QFN:QFN-32-1EP_5x5mm_P0.5mm_EP3.45x3.45mm", "Connector_USB:USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal"); or CUSTOM with pads [{num, shape, x, y, w, h, drill}]. Pad numbers follow the datasheet (pad 1 of a diode or LED is its cathode, pad 1 of CAPE is plus); a library footprint has the library\x27s pad numbers. Parts without "at" are placed automatically, and better than by hand: give "at" only where the mechanics fix a place (mounting holes, a connector at a fixed spot); "edge" puts a part on a board edge (connectors). A net joins two pads at least; a pad meant to stay open is in no net. The board keeps its size when the parts fit and grows only where they do not, and says why. Rules: clearance_mm, track_mm, power_track_mm, via_dia_mm, via_drill_mm, edge_clearance_mm. pours [{net, layer, rect, priority}] makes copper planes (a GND net gets them on both sides by itself); currents {net: amps} sizes each power path (IPC-2221) and needs a pour above what a track carries; rails {net: volts} feeds the electrical rules from the datasheets of the known chips (IR2104, MP1584, AMS1117, LM358, NE555, MCP73831, ATMEGA1284, BSC060N10). title is printed on the back. Not covered: more than two layers, impedance control, parts on the bottom side, whether the circuit works on a bench. The ready three-phase motor controller is engine pcb_classic with {"preset":"bldc_driver"}.',
+    'Designs a two-layer printed circuit board in KiCad 9 the way a professional does: real KiCad library footprints with silkscreen, courtyards and 3D models; placement with connectors on their edges and small parts at the pins they serve; routing by Freerouting; copper pours filled by KiCad with stitching vias; judged by KiCad\x27s own design-rule check. Returns the KiCad board, Gerbers and drill files (gerbers.zip), a STEP model, a bill of materials and photo-real renders (top, bottom, 3D). Give board {width_mm, height_mm}, parts [{ref, footprint, value, at, rot, edge}] and nets [{name, pins:["U1.8","R1.1"], class:"power"|"signal", width_mm}]. A footprint is a short name: R/C/L/LED/D with 0402, 0603, 0805 or 1206 (e.g. R0603), SOIC8/14/16, TSSOP14/16/20, TQFP32/44/48/64, PQFN5X6, SOT223, SOD123, R2512, XTAL3225 (crystal between pads 1 and 3; pads 2 and 4 are its lid, to ground), CAPE8/10 (electrolytics), L_SMD6, SW_TACT, JST<n> (JST GH), PAD_TH<d> (one through-hole pad, d = drill in mm, 1 to 9: battery and ESC leads), XT30/XT60/XT90 (AMASS connectors), JSTPH<n> and JSTXH<n> (JST PH 2.00 mm and XH 2.50 mm, through-hole: batteries), SOT23, SOT23_5, DIP8..28, HEADER<n> or HEADER<rows>x<n> (2.54 mm), HOLE<diameter> (mounting hole), TESTPOINT; or any KiCad library footprint by its id, "Library:Name" (e.g. "Package_DFN_QFN:QFN-32-1EP_5x5mm_P0.5mm_EP3.45x3.45mm", "Connector_USB:USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal"); or CUSTOM with pads [{num, shape, x, y, w, h, drill}]. Pad numbers follow the datasheet (pad 1 of a diode or LED is its cathode, pad 1 of CAPE is plus); a library footprint has the library\x27s pad numbers. Parts without "at" are placed automatically, and better than by hand: give "at" only where the mechanics fix a place (mounting holes, a connector at a fixed spot); "edge" puts a part on a board edge (connectors). A net joins two pads at least; a pad meant to stay open is in no net. The board keeps its size when the parts fit and grows only where they do not, and says why. Rules: clearance_mm, track_mm, power_track_mm, via_dia_mm, via_drill_mm, edge_clearance_mm. pours [{net, layer, rect, priority}] makes copper planes (a GND net gets them on both sides by itself); currents {net: amps} sizes each power path (IPC-2221) and needs a pour above what a track carries; rails {net: volts} feeds the electrical rules from the datasheets of the known chips (IR2104, MP1584, AMS1117, LM358, NE555, MCP73831, ATMEGA1284, BSC060N10). title is printed on the back. The chips Reality knows, by their datasheet pins (wire them by exactly these numbers): ' +
+    KNOWN_PINOUTS +
+    '; BSC060N10 (PQFN5X6): 1 to 3 S, 4 G, 5 D. Not covered: more than two layers, impedance control, parts on the bottom side, whether the circuit works on a bench. The ready three-phase motor controller is engine pcb_classic with {"preset":"bldc_driver"}.',
   params: z
     .unknown()
     .superRefine((raw, ctx) => {
