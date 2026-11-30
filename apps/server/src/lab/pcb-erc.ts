@@ -62,14 +62,25 @@ CHIPS = {
     "MCP73831": {"1": "STAT", "2": "VSS", "3": "VBAT", "4": "VDD", "5": "PROG"},
     "ATMEGA1284": {"1": "MOSI", "2": "MISO", "3": "SCK", "4": "RESET", "5": "VCC", "6": "GND", "7": "XTAL2", "8": "XTAL1", "17": "VCC", "18": "GND", "27": "AVCC", "28": "GND", "29": "AREF", "38": "VCC", "39": "GND"},
 }
+# The pins above are the TQFP and QFN numbers; a chip in another package has its own, by its datasheet.
+PACKAGES = {
+    ("ATMEGA1284", "DIP"): {"6": "MOSI", "7": "MISO", "8": "SCK", "9": "RESET", "10": "VCC", "11": "GND", "12": "XTAL2", "13": "XTAL1", "30": "AVCC", "31": "GND", "32": "AREF"},
+}
 MCU_PWM = {"43": "OC0A", "44": "OC0B", "14": "OC1A", "13": "OC1B", "16": "OC2A", "15": "OC2B"}
 MCU_ADC = {str(37 - k): "ADC%d" % k for k in range(8)}
+MCU_PWM_DIP = {"4": "OC0A", "5": "OC0B", "19": "OC1A", "18": "OC1B", "21": "OC2A", "20": "OC2B"}
+MCU_ADC_DIP = {str(40 - k): "ADC%d" % k for k in range(8)}
 FETS = {"BSC060N10": 100.0}
 def _chip(p):
     v = (p.value or "").upper()
     return next((k for k in CHIPS if v.startswith(k)), None)
+def _package(ref):
+    q = refs.get(ref)
+    return q.fp.upper() if q is not None else ""
+def _pinmap(chip, ref):
+    return next((m for (c, pkg), m in PACKAGES.items() if c == chip and _package(ref).startswith(pkg)), CHIPS[chip])
 def _function(chip, ref, name):
-    return [k for k, f in CHIPS[chip].items() if f == name]
+    return [k for k, f in _pinmap(chip, ref).items() if f == name]
 def _on(ref, chip, name):
     k = _function(chip, ref, name)
     return _net_of(ref, k[0]) if k else None
@@ -91,7 +102,15 @@ for p in parts:
 for p in parts:
     chip = _chip(p)
     if chip:
-        for pin, name in CHIPS[chip].items():
+        for pin, name in _pinmap(chip, p.ref).items():
+            # An op-amp channel left unused has its inputs tied and its output open, as datasheets advise.
+            if chip == "LM358" and name.startswith("OUT") and _net_of(p.ref, pin) is None:
+                ins = [_on(p.ref, chip, "IN%s%s" % (name[3:], s_)) for s_ in "+-"]
+                if all(n is not None and n in RAILS for n in ins):
+                    ERC_NOTES.append("%s channel %s is unused: inputs tied, output open" % (p.ref, name[3:])); continue
+                _bad("%s %s connected" % (p.ref, name), "%s pin %s (%s) is open and channel %s's inputs are not tied: an unused channel is a follower (%s to IN%s-, IN%s+ to ground) or has both inputs on rails" % (
+                    p.ref, pin, name, name[3:], name, name[3:], name[3:]))
+                continue
             _judge(_net_of(p.ref, pin) is not None, "%s %s connected" % (p.ref, name), "%s pin %s (%s) is connected" % (p.ref, pin, name), "%s pin %s (%s) is not connected to anything" % (p.ref, pin, name))
     elif _is(p, "SOIC", "TSSOP", "TQFP", "SOT23", "SOT223", "DIP", "PQFN") and (p.value or "").upper() not in FETS:
         ERC_UNCOVERED.append("%s (%s)" % (p.ref, p.value or p.fp))
@@ -157,6 +176,8 @@ for p in parts:
         if _judge(low is not None, "%s low side" % p.ref, "%s LO drives %s" % (p.ref, low.ref if low else ""), "%s LO reaches no MOSFET gate" % p.ref):
             _judge(_net_of(low.ref, "5") == vs, "%s low side drain" % p.ref, "%s drain is on VS (%s)" % (low.ref, vs), "%s drain is on %s, not VS (%s)" % (low.ref, _net_of(low.ref, "5"), vs))
         for name, net in (("IN", ins), ("SD", sd)):
+            # Tied to a rail it does not float: SD on VCC keeps the driver on.
+            if net is not None and net in RAILS: _ok("%s %s default" % (p.ref, name), "%s %s is tied to %s" % (p.ref, name, net)); continue
             _judge(bool(_between(net, GROUND, "R")), "%s %s default" % (p.ref, name), "%s %s stays low until driven" % (p.ref, name), "%s %s floats when nothing drives it: add a resistor to ground" % (p.ref, name))
     elif chip == "LM358":
         vp, gnd = _on(p.ref, chip, "V+"), _on(p.ref, chip, "GND")
@@ -166,6 +187,8 @@ for p in parts:
         for ch in ("1", "2"):
             plus, minus, out = [_on(p.ref, chip, k) for k in ("IN%s+" % ch, "IN%s-" % ch, "OUT%s" % ch)]
             who = "%s channel %s" % (p.ref, ch)
+            # An open output is an unused channel: the pin rule above judged how it is left.
+            if out is None: continue
             if minus == out and plus: _ok(who, "%s is a follower" % who); continue
             fb, down = _between(minus, out, "R") if minus and out else [], _between(minus, GROUND, "R") if minus else []
             ok_ = _judge(bool(fb), "%s feedback" % who, "%s has feedback from its output" % who, "%s has no feedback resistor from output to minus input" % who)
@@ -200,17 +223,18 @@ for p in parts:
             else: _judge(mhz <= limit, "%s clock" % p.ref, "%g MHz is within %.1f MHz at %g V" % (mhz, limit, v), "%g MHz is over the %.1f MHz this chip allows at %g V" % (mhz, limit, v))
             _judge(bool(_between(x1, GROUND, "C")) and bool(_between(x2, GROUND, "C")), "%s load capacitors" % p.ref, "%s crystal has both load capacitors" % p.ref, "%s crystal needs a load capacitor on each side" % p.ref)
         # Signals the chip must make or read on particular pins.
+        pwm, adc = (MCU_PWM_DIP, MCU_ADC_DIP) if _package(p.ref).startswith("DIP") else (MCU_PWM, MCU_ADC)
         for d in parts:
             if _chip(d) == "IR2104":
                 pin = next((a.split(".", 1)[1] for a in _pins(_on(d.ref, "IR2104", "IN")) if a.startswith(p.ref + ".")), None)
-                _judge(pin in MCU_PWM, "%s PWM" % d.ref, "%s IN comes from %s pin %s (%s)" % (d.ref, p.ref, pin, MCU_PWM.get(pin)), "%s IN comes from %s pin %s, which has no PWM output" % (d.ref, p.ref, pin))
+                _judge(pin in pwm, "%s PWM" % d.ref, "%s IN comes from %s pin %s (%s)" % (d.ref, p.ref, pin, pwm.get(pin)), "%s IN comes from %s pin %s, which has no PWM output" % (d.ref, p.ref, pin))
                 pin = next((a.split(".", 1)[1] for a in _pins(_on(d.ref, "IR2104", "SD")) if a.startswith(p.ref + ".")), None)
                 _judge(pin is not None, "%s shutdown" % d.ref, "%s SD comes from %s pin %s" % (d.ref, p.ref, pin), "%s SD is not driven by %s" % (d.ref, p.ref))
             if _chip(d) == "LM358":
                 for ch in ("1", "2"):
                     out = _on(d.ref, "LM358", "OUT%s" % ch)
                     pin = next((a.split(".", 1)[1] for a in _pins(out) if a.startswith(p.ref + ".")), None) if out else None
-                    if pin is not None: _judge(pin in MCU_ADC, "%s reading" % d.ref, "%s output %s reaches %s" % (d.ref, ch, MCU_ADC.get(pin)), "%s output %s reaches %s pin %s, which has no ADC" % (d.ref, ch, p.ref, pin))
+                    if pin is not None: _judge(pin in adc, "%s reading" % d.ref, "%s output %s reaches %s" % (d.ref, ch, adc.get(pin)), "%s output %s reaches %s pin %s, which has no ADC" % (d.ref, ch, p.ref, pin))
         for name in ("MOSI", "MISO", "SCK"):
             net = _on(p.ref, chip, name)
             if net and any(a.split(".", 1)[0].startswith("J") for a in _pins(net)): _ok("%s %s" % (p.ref, name), "%s pin %s reaches the connector" % (p.ref, name))
@@ -262,8 +286,8 @@ _covered = bool(ERC_PASSED or ERC_FAILED)
 for p in parts:
     chip = _chip(p)
     if chip and any(r["rule"].startswith(p.ref + " ") for r in ERC_FAILED):
-        order = sorted(CHIPS[chip].items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 999)
-        ERC_FAILED.insert(0, {"rule": "%s pinout" % p.ref, "detail": "%s (%s), its pins by the datasheet: %s" % (p.ref, chip, ", ".join("%s %s" % kv for kv in order))})
+        order = sorted(_pinmap(chip, p.ref).items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 999)
+        ERC_FAILED.insert(0, {"rule": "%s pinout" % p.ref, "detail": "%s (%s, %s), its pins by the datasheet: %s" % (p.ref, chip, _package(p.ref), ", ".join("%s %s" % kv for kv in order))})
 ELECTRICAL = {"rules_passed": len(ERC_PASSED), "failed": ERC_FAILED, "not_covered": ERC_UNCOVERED, "notes": ERC_NOTES, "rails": RAILS, "covered": _covered, "passed": _covered and not ERC_FAILED}
 # Text, not a table: a .csv here would count as a data result, and this is a report for the person.
 with open("/output/electrical_check.txt", "w") as _f:

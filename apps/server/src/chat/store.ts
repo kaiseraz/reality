@@ -247,10 +247,11 @@ export class ChatStore {
   async cutOffTurns(minutes: number): Promise<{ chatId: string; botId: string }[]> {
     const { rows } = await this.pool.query<{ chat_id: string; bot_id: string }>(
       `SELECT chat_id, bot_id FROM (
-         SELECT DISTINCT ON (chat_id) chat_id, role, bot_id, card FROM chat_messages
+         SELECT DISTINCT ON (chat_id) chat_id, role, bot_id, card, text FROM chat_messages
           WHERE created_at > now() - make_interval(mins => $1) ORDER BY chat_id, id DESC) last
         WHERE bot_id IS NOT NULL
-          AND (role = 'action' OR (role = 'card' AND card->>'kind' IN ('result', 'lab')))`,
+          AND (role = 'action' OR (role = 'card' AND card->>'kind' IN ('result', 'lab'))
+               OR (role = 'system' AND text LIKE 'Reality was restarted during your turn%'))`,
       [minutes],
     );
     return rows.map((r) => ({ chatId: r.chat_id, botId: r.bot_id }));

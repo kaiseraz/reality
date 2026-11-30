@@ -710,8 +710,10 @@ export class ChatEngine {
     for (const { chatId, botId } of await this.deps.store.cutOffTurns(30)) {
       const chat = await this.deps.store.get(chatId);
       if (!chat || !chat.botIds.includes(botId)) continue;
+      // The note carries the bot, so a restart before it answers finds the turn cut off again.
       await this.deps.store.add(chat.id, {
         role: 'system',
+        botId,
         text: 'Reality was restarted during your turn. Go on from where your work stands: the lab results and cards above say what is done; answer the person.',
       });
       this.runner(chat.id).stopped = false;

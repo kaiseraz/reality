@@ -61,7 +61,7 @@ def box_symbol(p):
         chip = _chip(p)
     except Exception:
         chip = None
-    names = CHIPS.get(chip, {}) if chip else {}
+    names = _pinmap(chip, p.ref) if chip else {}
     half = (len(nums) + 1) // 2
     left, right = nums[:half], list(reversed(nums[half:]))
     rows = max(len(left), len(right), 1)
