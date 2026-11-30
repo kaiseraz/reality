@@ -229,7 +229,9 @@ describe.skipIf(!hasImage)('pcb design in KiCad 9 (database, board image)', () =
       rails: { VCC: 5 },
     });
     expect(sim?.status).toBe('failed');
-    expect(sim?.detail).toMatch(/Not routed: a chip has its supply or ground pins on the wrong nets/);
+    expect(sim?.detail).toMatch(
+      /Not routed: a chip has its supply or ground pins on the wrong nets/,
+    );
     expect(sim?.detail).toMatch(/judged as ATMEGA1284 by its part number in MCU1284P/);
     expect(sim?.detail).toMatch(/pin 1 is PB5\/MOSI and PB0 is pin 40/);
   }, 300_000);
