@@ -214,6 +214,26 @@ describe.skipIf(!hasImage)('pcb design in KiCad 9 (database, board image)', () =
     expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
   }, 900_000);
 
+  it('judges a renamed chip by its part number and stops a board wired by another package, before routing', async () => {
+    // An ATmega1284 on its TQFP-44 footprint, named so no rule would know it, wired by DIP-40 numbers.
+    const { sim } = await design({
+      board: { width_mm: 30, height_mm: 30 },
+      parts: [
+        { ref: 'U1', footprint: 'Package_QFP:TQFP-44_10x10mm_P0.8mm', value: 'MCU1284P' },
+        { ref: 'C1', footprint: 'C0603', value: '100nF' },
+      ],
+      nets: [
+        { name: 'VCC', pins: ['U1.10', 'C1.1'] },
+        { name: 'GND', pins: ['U1.11', 'C1.2'] },
+      ],
+      rails: { VCC: 5 },
+    });
+    expect(sim?.status).toBe('failed');
+    expect(sim?.detail).toMatch(/Not routed: a chip has its supply or ground pins on the wrong nets/);
+    expect(sim?.detail).toMatch(/judged as ATMEGA1284 by its part number in MCU1284P/);
+    expect(sim?.detail).toMatch(/pin 1 is PB5\/MOSI and PB0 is pin 40/);
+  }, 300_000);
+
   it('builds a USB-C LiPo charger from library parts and judges the MCP73831 by its datasheet', async () => {
     const params = JSON.parse(
       await readFile(new URL('./fixtures/charger-usbc.json', import.meta.url), 'utf8'),

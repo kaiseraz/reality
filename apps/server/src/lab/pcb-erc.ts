@@ -71,9 +71,15 @@ MCU_ADC = {str(37 - k): "ADC%d" % k for k in range(8)}
 MCU_PWM_DIP = {"4": "OC0A", "5": "OC0B", "19": "OC1A", "18": "OC1B", "21": "OC2A", "20": "OC2B"}
 MCU_ADC_DIP = {str(40 - k): "ADC%d" % k for k in range(8)}
 FETS = {"BSC060N10": 100.0}
+# A chip is known by its part number wherever it stands in the value ("MCU1284P", "U_MP1584EN"):
+# renamed, it is still judged by its datasheet, not waved through as unknown.
+PART_NUMBERS = {"ATMEGA1284": "1284", "MP1584": "1584", "IR2104": "2104", "LM358": "358", "NE555": "555", "MCP73831": "73831", "AMS1117": "1117"}
 def _chip(p):
     v = (p.value or "").upper()
-    return next((k for k in CHIPS if v.startswith(k)), None)
+    known = next((k for k in CHIPS if v.startswith(k)), None)
+    if known or len(p.pads) < 3: return known
+    compact = re.sub(r"[^A-Z0-9]", "", v)
+    return next((k for k, n in PART_NUMBERS.items() if re.search(r"(?<!\d)%s(?!\d)" % n, compact)), None)
 def _package(ref):
     q = refs.get(ref)
     return q.fp.upper() if q is not None else ""
@@ -287,7 +293,12 @@ for p in parts:
     chip = _chip(p)
     if chip and any(r["rule"].startswith(p.ref + " ") for r in ERC_FAILED):
         order = sorted(_pinmap(chip, p.ref).items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 999)
-        ERC_FAILED.insert(0, {"rule": "%s pinout" % p.ref, "detail": "%s (%s, %s), its pins by the datasheet: %s" % (p.ref, chip, _package(p.ref), ", ".join("%s %s" % kv for kv in order))})
+        # The numbers of one package are not another's: said where they are mixed up most.
+        hint = ""
+        if chip == "ATMEGA1284" and not _package(p.ref).startswith("DIP"):
+            hint = " (TQFP-44 and QFN-44 numbers, for this footprint: pin 1 is PB5/MOSI and PB0 is pin 40; PB0 = pin 1 and VCC = pin 10 are the DIP-40 numbers, which do not fit it)"
+        named = "" if (p.value or "").upper().startswith(chip) else " judged as %s by its part number in %s," % (chip, p.value)
+        ERC_FAILED.insert(0, {"rule": "%s pinout" % p.ref, "detail": "%s (%s, %s),%s its pins by the datasheet%s: %s" % (p.ref, chip, _package(p.ref), named, hint, ", ".join("%s %s" % kv for kv in order))})
 ELECTRICAL = {"rules_passed": len(ERC_PASSED), "failed": ERC_FAILED, "not_covered": ERC_UNCOVERED, "notes": ERC_NOTES, "rails": RAILS, "covered": _covered, "passed": _covered and not ERC_FAILED}
 # Text, not a table: a .csv here would count as a data result, and this is a report for the person.
 with open("/output/electrical_check.txt", "w") as _f:
