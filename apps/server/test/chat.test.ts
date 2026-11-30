@@ -483,6 +483,31 @@ describe('chats with bots', () => {
     expect(last?.text).toMatch(/^Done\..*results verified independently\.$/);
   }, 180_000);
 
+  it('after a restart, a bot whose turn was cut off goes on and answers', async () => {
+    const bot = await newBot(app, 'Rhea');
+    const chat = (await app.inject({ url: `/api/bots/${bot.id}/chat` })).json<ChatState>();
+    const store = runtime.chats.store;
+    // The state a restart leaves: the person asked, the bot was at work, then nothing.
+    await store.add(chat.id, { role: 'user', text: 'Build the board.' });
+    await store.add(chat.id, { role: 'action', botId: bot.id, text: 'sets up a simulation' });
+    // A chat whose bot waits for the person on purpose is left alone.
+    const other = await newBot(app, 'Sol');
+    const waiting = (await app.inject({ url: `/api/bots/${other.id}/chat` })).json<ChatState>();
+    await store.add(waiting.id, { role: 'user', text: 'Plan it.' });
+    await store.add(waiting.id, { role: 'bot', botId: other.id, text: 'Here is the plan.' });
+
+    model.script('Rhea', [say('The board is built; here is what the check found.')]);
+    expect(await runtime.chats.engine.resumeTurns()).toBe(1);
+    await settle(runtime, chat.id);
+    const texts = (await app.inject({ url: `/api/chats/${chat.id}` }))
+      .json<ChatState>()
+      .messages.map((m) => m.text);
+    expect(texts.some((t) => t.startsWith('Reality was restarted during your turn'))).toBe(true);
+    expect(texts.at(-1)).toBe('The board is built; here is what the check found.');
+    // Woken once: the note ends the cut-off turn, so a second restart finds nothing to resume.
+    expect(await runtime.chats.engine.resumeTurns()).toBe(0);
+  });
+
   it('chats belong to their owner', async () => {
     const authApp = buildApp(
       { ...loadConfig({ DATABASE_URL: TEST_DATABASE_URL }), AUTH: 'on' },

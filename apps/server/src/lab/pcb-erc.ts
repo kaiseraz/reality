@@ -263,7 +263,7 @@ for p in parts:
     chip = _chip(p)
     if chip and any(r["rule"].startswith(p.ref + " ") for r in ERC_FAILED):
         order = sorted(CHIPS[chip].items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 999)
-        ERC_FAILED.insert(0, {"rule": "%s pinout" % p.ref, "detail": "%s is a %s; wire it by its datasheet pins: %s" % (p.ref, chip, ", ".join("%s %s" % kv for kv in order))})
+        ERC_FAILED.insert(0, {"rule": "%s pinout" % p.ref, "detail": "%s (%s), its pins by the datasheet: %s" % (p.ref, chip, ", ".join("%s %s" % kv for kv in order))})
 ELECTRICAL = {"rules_passed": len(ERC_PASSED), "failed": ERC_FAILED, "not_covered": ERC_UNCOVERED, "notes": ERC_NOTES, "rails": RAILS, "covered": _covered, "passed": _covered and not ERC_FAILED}
 # Text, not a table: a .csv here would count as a data result, and this is a report for the person.
 with open("/output/electrical_check.txt", "w") as _f:

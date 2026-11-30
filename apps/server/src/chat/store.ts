@@ -240,6 +240,23 @@ export class ChatStore {
   }
 
   /**
+   * Chats whose last entry, in the last `minutes`, is a bot's work step or a lab result rather
+   * than its reply: a turn that a restart cut off. A card that waits for the person (a plan or an
+   * install to approve) is not one: that turn ended on purpose.
+   */
+  async cutOffTurns(minutes: number): Promise<{ chatId: string; botId: string }[]> {
+    const { rows } = await this.pool.query<{ chat_id: string; bot_id: string }>(
+      `SELECT chat_id, bot_id FROM (
+         SELECT DISTINCT ON (chat_id) chat_id, role, bot_id, card FROM chat_messages
+          WHERE created_at > now() - make_interval(mins => $1) ORDER BY chat_id, id DESC) last
+        WHERE bot_id IS NOT NULL
+          AND (role = 'action' OR (role = 'card' AND card->>'kind' IN ('result', 'lab')))`,
+      [minutes],
+    );
+    return rows.map((r) => ({ chatId: r.chat_id, botId: r.bot_id }));
+  }
+
+  /**
    * How many sources this chat has numbered so far. A new search goes on from there, so that
    * [S7] means one study in the whole chat, not one per search.
    */

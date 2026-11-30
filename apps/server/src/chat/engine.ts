@@ -667,6 +667,7 @@ export class ChatEngine {
     this.timer ??= setInterval(() => this.kick(), intervalMs);
     void this.resumeMissions()
       .then(() => this.resumeContracts())
+      .then(() => this.resumeTurns())
       .catch((err: unknown) => this.deps.log?.error({ err }, 'resume after a restart'));
   }
 
@@ -696,6 +697,29 @@ export class ChatEngine {
       this.pump(chat);
     }
     return [...byChat.values()].reduce((n, b) => n + b.length, 0);
+  }
+
+  /**
+   * A bot whose own turn a restart cut off (mid-work, or reading a lab result it was woken for)
+   * goes on, in the last half hour's chats. Before this the person's request went quiet: missions
+   * and contracts were resumed, a plain chat turn was not. Runs after those two, whose notes end
+   * their chats' threads, so no chat is woken twice.
+   */
+  async resumeTurns(): Promise<number> {
+    let woken = 0;
+    for (const { chatId, botId } of await this.deps.store.cutOffTurns(30)) {
+      const chat = await this.deps.store.get(chatId);
+      if (!chat || !chat.botIds.includes(botId)) continue;
+      await this.deps.store.add(chat.id, {
+        role: 'system',
+        text: 'Reality was restarted during your turn. Go on from where your work stands: the lab results and cards above say what is done; answer the person.',
+      });
+      this.runner(chat.id).stopped = false;
+      this.queue(chat.id, botId, true);
+      this.pump(chat);
+      woken++;
+    }
+    return woken;
   }
 
   /**

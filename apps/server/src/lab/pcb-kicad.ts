@@ -525,6 +525,12 @@ say("Placed %d parts on %.0f x %.0f mm%s." % (len(parts), W, H, "" if (W, H) == 
 
 /** Routes with Freerouting, pours and fills the zones, checks, exports and renders. */
 export const KICAD_FINISH = String.raw`
+# A known chip with its supply or ground pins on other nets is wired by other pin numbers than its
+# datasheet's: no routing makes that board work, so it stops here, in seconds, with the pins to use.
+GROSS = [e for e in ERC_FAILED if re.search(r" (ground|supply pins|(VCC|AVCC|GND|VIN|VDD|VSS|V\+|COM) connected)$", e["rule"])]
+if GROSS:
+    raise SystemExit("Not routed: a chip is wired by other pin numbers than its datasheet. " + "; ".join(e["detail"] for e in ERC_FAILED[:10]))
+
 # ---- outline: the board's edge with rounded corners ---------------------------------------------
 def edge_cuts():
     rad = min(1.0, W / 10, H / 10)
