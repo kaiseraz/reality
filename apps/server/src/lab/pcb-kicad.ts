@@ -309,7 +309,16 @@ for p in parts:
         if i is None or nets[i]["name"] == GROUND or (nets[i]["name"] not in PLANE and not decap): continue
         targets = [(a, b.split(".", 1)[1]) for b in nets[i]["pins"] for a in [refs[b.split(".", 1)[0]]] if a in anchors and a is not p]
         chips = [t for t in targets if not t[0].edge and len(set(t[0].libpads)) >= 4]
-        if decap and chips: targets = chips
+        if decap and chips:
+            # Three drivers on one rail with three capacitors: each chip its own, not all at the nearest.
+            # The capacitors of a rail take its chips in turn, by reference.
+            order = sorted({t[0].ref for t in chips})
+            caps = sorted(q.ref for q in parts if len(set(q.libpads)) <= 3 and not q.edge and q is not p and any(
+                pin_net.get("%s.%s" % (q.ref, n_)) == i for n_, in q.pads) and any(
+                pin_net.get("%s.%s" % (q.ref, n_)) is not None and nets[pin_net["%s.%s" % (q.ref, n_)]]["name"] == GROUND for n_, in q.pads)
+                and (re.match(r"C\d", q.fp.upper()) or q.fpo.GetFPIDAsString().startswith("Capacitor_SMD:C_"))) + [p.ref]
+            mine = order[sorted(caps).index(p.ref) % len(order)]
+            targets = [t for t in chips if t[0].ref == mine]
         if targets: serves.append((p, num, targets, 3.0 if decap and chips else 1.5))
 def wirelength():
     total = 0.0
