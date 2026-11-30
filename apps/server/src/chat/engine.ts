@@ -714,7 +714,8 @@ export class ChatEngine {
       await this.deps.store.add(chat.id, {
         role: 'system',
         botId,
-        text: 'Reality was restarted during your turn. Go on from where your work stands: the lab results and cards above say what is done; answer the person.',
+        // Said as work to do: read as news, it was answered with a pass and the person heard nothing.
+        text: 'Reality was restarted during your turn, before you answered the person. This is not done: look at the newest lab result above and go on from it (fix what it found and run again, or show the verified result); then tell the person where it stands.',
       });
       this.runner(chat.id).stopped = false;
       this.queue(chat.id, botId, true);
