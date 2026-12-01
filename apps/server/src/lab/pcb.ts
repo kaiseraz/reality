@@ -1815,6 +1815,7 @@ export const PCB_ENGINE: LabEngine = {
         optimizer_passes: z.number().int().min(0).max(200).optional(),
         stitch_mm: z.number().min(2).max(20).optional(),
         step_model: z.boolean().optional(),
+        keep_size: z.boolean().optional(),
         bench: z.enum(['bldc_six_step']).optional(),
         seed: z.number().int().min(0).max(1e9).default(1),
         placement_iterations: z.number().int().min(1000).max(200_000).default(30_000),

@@ -139,8 +139,18 @@ def _rail_between(rule, net, low, high, who):
     v = RAILS.get(net)
     if v is None: _bad(rule, "%s: nothing says what voltage net %s carries" % (who, net)); return
     _judge(low <= v <= high, rule, "%s runs from %s at %g V (allowed %g to %g V)" % (who, net, v, low, high), "%s runs from %s at %g V, outside %g to %g V" % (who, net, v, low, high))
+def _pad_at(p, num):
+    # Where a pad is on the board: the footprint's own pad where there is one, else the part's centre.
+    f = getattr(p, "fpo", None)
+    if f is not None:
+        for pd in f.Pads():
+            if pd.GetNumber() == getattr(p, "padmap", {}).get(num, num):
+                q = pd.GetPosition(); return pcbnew.ToMM(q.x), pcbnew.ToMM(q.y)
+    return p.x, p.y
 def _decoupled(p, net):
-    near = [c for c in _between(net, GROUND, "C") if abs(c.x - p.x) + abs(c.y - p.y) <= 15]
+    # Measured from the chip's pins on that rail, not its middle: a DIP-40 is 52 mm long.
+    pins = [_pad_at(p, a.split(".", 1)[1]) for a in _pins(net) if a.split(".", 1)[0] == p.ref] or [(p.x, p.y)]
+    near = [c for c in _between(net, GROUND, "C") if min(abs(c.x - x) + abs(c.y - y) for x, y in pins) <= 15]
     _judge(bool(near), "%s decoupling" % p.ref, "%s has %s on %s within 15 mm" % (p.ref, near[0].ref if near else "", net), "%s has no capacitor from %s to ground within 15 mm" % (p.ref, net))
 
 for p in parts:

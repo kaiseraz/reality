@@ -184,10 +184,17 @@ describe.skipIf(!hasImage)('pcb design in KiCad 9 (database, board image)', () =
     expect(wrong.passed).toBe(false);
     expect(wrong.note).toMatch(/pads on another net than the design \(D1\.[12] is on/);
     // The right design, but the engine claimed a smaller board than it made.
-    const claim = { ...(last.sim.summary as Record<string, unknown>), board_width_mm: 30 };
+    // The 555 is made smaller than the preset board, to what its parts take: the size from the result.
+    const made = last.sim.summary as { board_width_mm: number; board_height_mm: number };
+    const claim = {
+      ...(last.sim.summary as Record<string, unknown>),
+      board_width_mm: made.board_width_mm - 10,
+    };
     const off = await run(params.nets, claim);
     expect(off.passed).toBe(false);
-    expect(off.note).toMatch(/the engine said 30 x 35 mm, the board is 50(\.\d)? x 35/);
+    expect(off.note).toContain(
+      `the engine said ${made.board_width_mm - 10} x ${made.board_height_mm} mm, the board is ${made.board_width_mm}`,
+    );
     // And as it is, it passes.
     expect((await run(params.nets, last.sim.summary)).passed).toBe(true);
   }, 900_000);

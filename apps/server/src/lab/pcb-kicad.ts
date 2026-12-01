@@ -357,8 +357,12 @@ def part_overlap(i, rs):
 SPREAD = float(P.get("spread", 6.0))
 def spread_cost():
     # Wire length alone pulls everything into one corner: the parts' centre stays near the middle.
+    # Weighted by area: five resistors in the middle do not make up for a DIP-40 at the edge.
     loose = [p for p in parts if not p.edge] or parts
-    cx = sum(p.x for p in loose) / len(loose); cy = sum(p.y for p in loose) / len(loose)
+    wt = [max(1.0, (p.box[0][2] - p.box[0][0]) * (p.box[0][3] - p.box[0][1])) for p in loose]
+    # Each part by the middle of its courtyard: a DIP footprint has its origin on pin 1.
+    mid = [rect(p) for p in loose]
+    cx = sum(w * (r[0] + r[2]) / 2 for w, r in zip(wt, mid)) / sum(wt); cy = sum(w * (r[1] + r[3]) / 2 for w, r in zip(wt, mid)) / sum(wt)
     return SPREAD * (abs(cx - W / 2) + abs(cy - H / 2))
 def tidy_cost():
     # Two-pad parts read alike: turned 0 or 90, not upside down.
@@ -458,6 +462,18 @@ def placement_problem():
             if overlaps(a, b): return "Parts %s and %s overlap" % (a.ref, b.ref)
     return None
 GREW = None
+# A board its parts fill less than 30% of looks empty and costs more: it is made smaller, to
+# about 38% filled, unless something fixes its size (a part placed at a spot, or keep_size).
+# Too small for the routing, it grows again below.
+SHRUNK = None
+_fill = _area / (W * H)
+if _fill < 0.3 and free and not P.get("keep_size") and not any(p.fixed for p in parts):
+    _k = math.sqrt(_fill / 0.38)
+    _need = max(max(p.box[0][2] - p.box[0][0], p.box[0][3] - p.box[0][1]) for p in parts) + 2 * (EDGE + 0.5)
+    _w, _h = float(max(math.ceil(W * _k), math.ceil(_need))), float(max(math.ceil(H * _k), math.ceil(_need)))
+    if _w * _h < W * H:
+        SHRUNK = "made smaller from %.0f x %.0f mm, to what its parts take: they filled %d%% of it; keep_size keeps a size" % (W, H, round(100 * _fill))
+        W, H = _w, _h
 for attempt in range(8):
     place()
     problem = placement_problem()
@@ -466,6 +482,19 @@ for attempt in range(8):
     if attempt == 7 or not free or max(W, H) >= 200: raise SystemExit(problem + "; make the board larger or place the parts.")
     GREW = "where the parts did not fit"
     W = min(200.0, math.ceil(W * 1.15)); H = min(200.0, math.ceil(H * 1.15))
+if SHRUNK and not GREW:
+    # Then cut to what the parts take, the way a layout is finished: their extent and a margin, and
+    # placed again there. A long DIP with a header beside it is wide and flat, not a smaller square.
+    _rs = [rect(p) for p in parts]
+    _w = float(math.ceil(min(W, max(r[2] for r in _rs) - min(r[0] for r in _rs) + 2 * (EDGE + 1.5))))
+    _h = float(math.ceil(min(H, max(r[3] for r in _rs) - min(r[1] for r in _rs) + 2 * (EDGE + 1.5))))
+    if _w * _h < 0.9 * W * H:
+        _before = (W, H, [(p.x, p.y, p.rot) for p in parts])
+        W, H = _w, _h
+        place()
+        if placement_problem():
+            W, H = _before[0], _before[1]
+            for p, (x, y, r) in zip(parts, _before[2]): p.x, p.y, p.rot = x, y, r
 def place_labels():
     # Every reference reads upright, next to its part, never over a pad, another part, another
     # label or the edge: the first free spot of above, below, right, left; smaller if it must; and
@@ -529,7 +558,7 @@ for p in parts:
         if not p.padmap and pd.GetNetname() and key not in pin_net and pd.GetNumber() in [n for n, in p.pads]:
             pin_net[key] = next(i for i, n in enumerate(nets) if n["name"] == pd.GetNetname())
 place_labels()
-say("Placed %d parts on %.0f x %.0f mm%s." % (len(parts), W, H, "" if (W, H) == ASKED else " (grown from %.0f x %.0f)" % ASKED))
+say("Placed %d parts on %.0f x %.0f mm%s." % (len(parts), W, H, " (%s)" % SHRUNK if SHRUNK and not GREW else "" if (W, H) == ASKED else " (grown from %.0f x %.0f)" % ASKED))
 `;
 
 /** Routes with Freerouting, pours and fills the zones, checks, exports and renders. */
@@ -877,14 +906,14 @@ summary({
     "clearance_mm": CLR, "track_mm": TW, "power_track_mm": PW, "via_dia_mm": VIA_D, "via_drill_mm": VIA_H,
     "pours": [{"net": z["net"], "layer": z["layer"]} for z in POURS], "power_paths": P.get("power_paths") or [],
     "electrical": ELECTRICAL, "renders": renders, "schematic": schematic, "design_ok": bool(ok), "routing_seconds": took,
-    "footprints": sorted({p.fpo.GetFPIDAsString() for p in parts}),
+    "footprints": sorted({p.fpo.GetFPIDAsString() for p in parts}), "resized": SHRUNK,
     # Where a net's track is narrower than its current wants (at fine pins, between parts): how narrow, over how long.
     "necks": {k: {"want_mm": round(v[0], 2), "min_mm": round(v[1], 2), "length_mm": round(v[2], 1)} for k, v in sorted(NECKS.items())},
     "placement": {p.ref: [round(p.x, 3), round(p.y, 3), p.rot] for p in parts},
 })
 print("%d parts, %d nets: %d of %d routed, %.1f mm of track, %d vias, %d design-rule errors (KiCad), %d unconnected, on a %.0f x %.0f mm board%s." % (
     len(parts), len(nets), len(nets) - len(unrouted_nets), len(nets), tlen, len(vias), len(real_errors), len(unconnected), W, H,
-    "" if (W, H) == ASKED else " (enlarged from %.0f x %.0f, %s)" % (ASKED[0], ASKED[1], GREW)))
+    "" if (W, H) == ASKED and not SHRUNK else " (%s)" % "; ".join(x for x in (SHRUNK, ("enlarged %s" % GREW) if GREW and SHRUNK else None, ("enlarged from %.0f x %.0f, %s" % (ASKED[0], ASKED[1], GREW)) if GREW and not SHRUNK else None) if x)))
 `;
 
 /**
@@ -930,7 +959,7 @@ for ni, n in enumerate(nets):
 for s in P["parts"]:
     f = fps.get(s["ref"])
     if f is None: continue
-    p = Part(); p.ref = s["ref"]; p.fp = kind_of(s); p.value = s.get("value", ""); p.spec = s
+    p = Part(); p.ref = s["ref"]; p.fp = kind_of(s); p.value = s.get("value", ""); p.spec = s; p.fpo = f; p.padmap = {}
     q = f.GetPosition(); p.x, p.y = pcbnew.ToMM(q.x), pcbnew.ToMM(q.y)
     ours = sorted({pin.split(".", 1)[1] for pin in pin_net if pin.split(".", 1)[0] == p.ref})
     libpads = sorted({pd.GetNumber() for pd in f.Pads() if pd.GetNumber()}, key=lambda x: (len(x), x))
@@ -971,7 +1000,7 @@ export const PCB_KICAD_ENGINE: LabEngine = {
   domain: 'electronics',
   title: 'Printed circuit board',
   description:
-    'Designs a two-layer printed circuit board in KiCad 9 the way a professional does: real KiCad library footprints with silkscreen, courtyards and 3D models; placement with connectors on their edges and small parts at the pins they serve; routing by Freerouting; copper pours filled by KiCad with stitching vias; judged by KiCad\x27s own design-rule check. Returns the KiCad board, Gerbers and drill files (gerbers.zip), a STEP model, a bill of materials and photo-real renders (top, bottom, 3D). Give board {width_mm, height_mm}, parts [{ref, footprint, value, at, rot, edge}] and nets [{name, pins:["U1.8","R1.1"], class:"power"|"signal", width_mm}]. A footprint is a short name: R/C/L/LED/D with 0402, 0603, 0805 or 1206 (e.g. R0603), SOIC8/14/16, TSSOP14/16/20, TQFP32/44/48/64, PQFN5X6, SOT223, SOD123, R2512, XTAL3225 (crystal between pads 1 and 3; pads 2 and 4 are its lid, to ground), CAPE8/10 (electrolytics), L_SMD6, SW_TACT, JST<n> (JST GH), PAD_TH<d> (one through-hole pad, d = drill in mm, 1 to 9: battery and ESC leads), XT30/XT60/XT90 (AMASS connectors), JSTPH<n> and JSTXH<n> (JST PH 2.00 mm and XH 2.50 mm, through-hole: batteries), SOT23, SOT23_5, DIP8..28, HEADER<n> or HEADER<rows>x<n> (2.54 mm), HOLE<diameter> (mounting hole), TESTPOINT; or any KiCad library footprint by its id, "Library:Name" (e.g. "Package_DFN_QFN:QFN-32-1EP_5x5mm_P0.5mm_EP3.45x3.45mm", "Connector_USB:USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal"); or CUSTOM with pads [{num, shape, x, y, w, h, drill}]. Pad numbers follow the datasheet (pad 1 of a diode or LED is its cathode, pad 1 of CAPE is plus); a library footprint has the library\x27s pad numbers. Parts without "at" are placed automatically, and better than by hand: give "at" only where the mechanics fix a place (mounting holes, a connector at a fixed spot); "edge" puts a part on a board edge (connectors). A net joins two pads at least; a pad meant to stay open is in no net. The board keeps its size when the parts fit and grows only where they do not, and says why. Rules: clearance_mm, track_mm, power_track_mm, via_dia_mm, via_drill_mm, edge_clearance_mm. pours [{net, layer, rect, priority}] makes copper planes (a GND net gets them on both sides by itself); currents {net: amps} sizes each power path (IPC-2221) and needs a pour above what a track carries; rails {net: volts} feeds the electrical rules from the datasheets of the known chips (IR2104, MP1584, AMS1117, LM358, NE555, MCP73831, ATMEGA1284, BSC060N10). title is printed on the back. The chips Reality knows, by their datasheet pins (wire them by exactly these numbers): ' +
+    'Designs a two-layer printed circuit board in KiCad 9 the way a professional does: real KiCad library footprints with silkscreen, courtyards and 3D models; placement with connectors on their edges and small parts at the pins they serve; routing by Freerouting; copper pours filled by KiCad with stitching vias; judged by KiCad\x27s own design-rule check. Returns the KiCad board, Gerbers and drill files (gerbers.zip), a STEP model, a bill of materials and photo-real renders (top, bottom, 3D). Give board {width_mm, height_mm}, parts [{ref, footprint, value, at, rot, edge}] and nets [{name, pins:["U1.8","R1.1"], class:"power"|"signal", width_mm}]. A footprint is a short name: R/C/L/LED/D with 0402, 0603, 0805 or 1206 (e.g. R0603), SOIC8/14/16, TSSOP14/16/20, TQFP32/44/48/64, PQFN5X6, SOT223, SOD123, R2512, XTAL3225 (crystal between pads 1 and 3; pads 2 and 4 are its lid, to ground), CAPE8/10 (electrolytics), L_SMD6, SW_TACT, JST<n> (JST GH), PAD_TH<d> (one through-hole pad, d = drill in mm, 1 to 9: battery and ESC leads), XT30/XT60/XT90 (AMASS connectors), JSTPH<n> and JSTXH<n> (JST PH 2.00 mm and XH 2.50 mm, through-hole: batteries), SOT23, SOT23_5, DIP8..28, HEADER<n> or HEADER<rows>x<n> (2.54 mm), HOLE<diameter> (mounting hole), TESTPOINT; or any KiCad library footprint by its id, "Library:Name" (e.g. "Package_DFN_QFN:QFN-32-1EP_5x5mm_P0.5mm_EP3.45x3.45mm", "Connector_USB:USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal"); or CUSTOM with pads [{num, shape, x, y, w, h, drill}]. Pad numbers follow the datasheet (pad 1 of a diode or LED is its cathode, pad 1 of CAPE is plus); a library footprint has the library\x27s pad numbers. Parts without "at" are placed automatically, and better than by hand: give "at" only where the mechanics fix a place (mounting holes, a connector at a fixed spot); "edge" puts a part on a board edge (connectors). A net joins two pads at least; a pad meant to stay open is in no net. The board keeps its size when the parts fit and grows only where they do not, and says why; one its parts fill less than 30% of is made smaller (to about 38%), unless a part has "at" or keep_size is true. Rules: clearance_mm, track_mm, power_track_mm, via_dia_mm, via_drill_mm, edge_clearance_mm. pours [{net, layer, rect, priority}] makes copper planes (a GND net gets them on both sides by itself); currents {net: amps} sizes each power path (IPC-2221) and needs a pour above what a track carries; rails {net: volts} feeds the electrical rules from the datasheets of the known chips (IR2104, MP1584, AMS1117, LM358, NE555, MCP73831, ATMEGA1284, BSC060N10). title is printed on the back. The chips Reality knows, by their datasheet pins (wire them by exactly these numbers): ' +
     KNOWN_PINOUTS +
     '; BSC060N10 (PQFN5X6): 1 to 3 S, 4 G, 5 D. The ATMEGA1284 numbers are its TQFP-44 and QFN-44 ones; in DIP-40 (footprint "Package_DIP:DIP-40_W15.24mm") it is 6 MOSI, 7 MISO, 8 SCK, 9 RESET, 10 VCC, 11 GND, 12 XTAL2, 13 XTAL1, 30 AVCC, 31 GND, 32 AREF, and it is judged by those. IR2104 COM is the low-side return (ground), VS the phase node. A chip whose value the rules do not know is reported as not judged, never as checked. Not covered: more than two layers, impedance control, parts on the bottom side, whether the circuit works on a bench. The ready three-phase motor controller is engine pcb_classic with {"preset":"bldc_driver"}.',
   params: z
