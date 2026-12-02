@@ -102,6 +102,14 @@ export function ComputerPanel({
         onTakeover={takeover}
         onHandBack={handBack}
         onLeaveControl={() => handBack('')}
+        doing={{
+          now: working,
+          // Newest first: what it just did, on the picture itself.
+          steps: view.history
+            .filter((h) => h.kind !== 'power')
+            .slice(0, 3)
+            .map((h) => ({ id: h.id, kind: KIND[h.kind] ?? h.kind, text: h.summary, at: h.at })),
+        }}
         minimal
       />
     );

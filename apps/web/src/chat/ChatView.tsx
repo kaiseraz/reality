@@ -69,9 +69,22 @@ export function ChatView({
   // What this page already knew about when it opened: history does not pop open by itself.
   const seenVisual = useRef<number | null>(null);
 
+  // A failed reload (the server restarting: HTTP 502) goes away by itself with the next good one;
+  // an error from something the person did stays until they act again.
+  const loadFailed = useRef<string | null>(null);
   const load = useCallback(() => {
     const request = botId ? api.botChat(botId) : chatId ? api.chat(chatId) : null;
-    request?.then(setState).catch((e: unknown) => setError(message(e)));
+    request
+      ?.then((s) => {
+        setState(s);
+        const was = loadFailed.current;
+        loadFailed.current = null;
+        if (was) setError((e) => (e === was ? null : e));
+      })
+      .catch((e: unknown) => {
+        loadFailed.current = message(e);
+        setError(loadFailed.current);
+      });
   }, [botId, chatId, setState]);
 
   useEffect(() => {

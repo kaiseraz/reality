@@ -81,7 +81,7 @@ describe('lab results on the bot desktop', () => {
     // This computer answers nothing here, so its build counts as different: the checked board opens.
     expect(shown?.opened).toEqual(['board.kicad_pcb', '3D viewer', 'board.kicad_pcb']);
     const at = (needle: string) => calls.findIndex((c) => c.includes(needle));
-    const plugin = at('write /home/gem/.local/share/kicad/8.0/scripting/plugins/reality_live.py');
+    const plugin = at('write /home/gem/.local/share/kicad/9.0/scripting/plugins/reality_live.py');
     const opened = at("pcbnew '/home/gem/workspace/lab-a1b2c3d4/board.kicad_pcb'");
     const build = at('REALITY_LIVE=');
     const restored = calls.findIndex(
@@ -106,20 +106,50 @@ describe('lab results on the bot desktop', () => {
     expect(shown?.opened).toEqual(['board.kicad_pcb', '3D viewer']);
   });
 
-  it('opens a board from KiCad 9 as its 3D model in FreeCAD, which the desktop can read', async () => {
+  it('opens a board from KiCad 9 in the desktop KiCad as checked, with what the person saw beside it', async () => {
     const { desktop, calls } = await setup(
-      ['board.kicad_pcb', 'board.step', 'design.json'],
+      [
+        'board.kicad_pcb',
+        'board.step',
+        'design.json',
+        'render_iso.png',
+        'schematic.svg',
+        'schematic.pdf',
+        'gerbers.zip',
+        'bom.csv',
+      ],
       ['bot-1'],
       '{"engine": "kicad9"}',
     );
-    const shown = await desktop.show('bot-1', 'a1b2c3d4-0000-0000-0000-000000000000');
-    expect(shown?.opened).toEqual(['board.step']);
+    const shown = await desktop.show('bot-1', 'a1b2c3d4-0000-0000-0000-000000000000', {
+      view3dAfterMs: 1,
+      raytraceMs: 1,
+      firstRunAfterMs: 1,
+      loadMs: 1,
+      loadSeconds: 1,
+    });
+    // Opened as it was checked: no live build of the older engine, no raytrace of its plugin.
+    expect(shown?.opened).toEqual(['board.kicad_pcb', '3D viewer']);
     expect(
-      calls.some((c) => c.includes("freecad '/home/gem/workspace/lab-a1b2c3d4/board.step'")),
+      calls.some((c) => c.includes("pcbnew '/home/gem/workspace/lab-a1b2c3d4/board.kicad_pcb'")),
     ).toBe(true);
-    expect(calls.some((c) => c.includes('pcbnew'))).toBe(false);
-    // The KiCad file goes along, for whoever opens it in KiCad 9.
-    expect(shown?.copied).toContain('board.kicad_pcb');
+    expect(calls.some((c) => c.includes('REALITY_LIVE=') || c.includes('"raytrace"'))).toBe(false);
+    // The renders, the schematic and the fabrication files come along; pictures as bytes, unpacked there.
+    expect(shown?.copied).toEqual(
+      expect.arrayContaining([
+        'board.step',
+        'render_iso.png',
+        'schematic.svg',
+        'schematic.pdf',
+        'gerbers.zip',
+        'bom.csv',
+      ]),
+    );
+    expect(
+      calls.some((c) =>
+        c.includes("gunzip -f '/home/gem/workspace/lab-a1b2c3d4/render_iso.png.gz'"),
+      ),
+    ).toBe(true);
   });
 
   it('opens an assembly in FreeCAD', async () => {

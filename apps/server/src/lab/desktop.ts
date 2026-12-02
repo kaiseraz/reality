@@ -11,14 +11,22 @@ import { describeMotorSim, MOTOR_SIM } from './pcb-sim.ts';
  * Reality's file store; a bot's computer is a separate machine the user watches live. This
  * carries a result across and opens it in the real program: a board in KiCad (first as it
  * stood after placement, with the ratsnest showing what is still to connect, then routed), an
- * assembly in FreeCAD (part by part into one open window, so it grows on screen). Only text
- * files travel (board, 3D models, Gerber, drill, STEP, BREP); big ones are compressed on the way.
+ * assembly in FreeCAD (part by part into one open window, so it grows on screen). The board, its 3D
+ * models, Gerber and drill, STEP and BREP travel, and with them what the person was shown: the
+ * renders, the schematic, the bill of materials and the rule reports, so the bot works on the same
+ * files. Big ones are compressed on the way.
  */
 
 const TEXT_FILE = /\.(kicad_pcb|wrl|gtl|gbl|gko|drl|step|stp|brep)$|^electrical_check\.txt$/i;
+/** What the person saw of a board: renders, schematic, fabrication zip, lists and reports. */
+const SHOWN_FILE =
+  /\.(png|svg|pdf|zip|kicad_sch|kicad_pro)$|^(bom|result)\.csv$|^(kicad_drc|design)\.json$/i;
+/** Of those, the ones that are bytes, not text. */
+const BINARY_FILE = /\.(png|pdf|zip)$/i;
 const MAX_BYTES = 80 * 1024 * 1024;
 const PLAIN_BELOW = 150_000;
-const CHUNK = 40_000;
+// Each piece is one shell argument: Linux takes up to 128 KB in one.
+const CHUNK = 100_000;
 const HOME = '/home/gem/workspace';
 
 type Desk = Pick<BotComputers, 'running' | 'writeFile' | 'exec' | 'log'>;
@@ -199,7 +207,9 @@ export class LabDesktop {
     if (!opts.boot && !computers.running().includes(botId)) return null;
     const all = await files.forStep(taskId, 'simulate');
     const usable = all.filter(
-      (f) => (TEXT_FILE.test(f.name) || f.name === 'build.json') && f.sizeBytes <= MAX_BYTES,
+      (f) =>
+        (TEXT_FILE.test(f.name) || SHOWN_FILE.test(f.name) || f.name === 'build.json') &&
+        f.sizeBytes <= MAX_BYTES,
     );
     const byName = new Map(usable.map((f) => [f.name, f] as const));
     // A re-check after a hand edit: the board is already open on the desktop, leave it alone.
@@ -207,21 +217,23 @@ export class LabDesktop {
     const staged = byName.has('build.json') && byName.has('parts.brep');
     // With the parts file, the big STEP file stays behind: it carries the same parts.
     const wanted = staged ? usable.filter((f) => f.name !== 'assembly.step') : usable;
-    // A board from KiCad 9 opens as its 3D model in FreeCAD: the desktop's KiCad 8 cannot read it,
-    // and the model carries every part with its body.
+    // A board from KiCad 9 opens in the desktop's KiCad 9 as it was checked, with its 3D view; the
+    // older engine's board is built live on the screen.
     const design = all.find((f) => f.name === 'design.json');
     const kicad9 = design
       ? (JSON.parse(await this.read(design)) as { engine?: string }).engine === 'kicad9'
       : false;
-    const main = kicad9
-      ? byName.get('board.step')
-      : (byName.get('board.kicad_pcb') ?? byName.get('assembly.step'));
+    const main = byName.get('board.kicad_pcb') ?? byName.get('assembly.step');
     if (!main) return null;
 
     const dir = `${HOME}/lab-${taskId.slice(0, 8)}`;
     const copied: string[] = [];
     for (const f of wanted) {
-      await this.push(botId, `${dir}/${f.name}`, await this.read(f));
+      await this.push(
+        botId,
+        `${dir}/${f.name}`,
+        BINARY_FILE.test(f.name) ? await readFile(files.filePath(f)) : await this.read(f),
+      );
       copied.push(f.name);
     }
     if (opts.keepIn) {
@@ -301,7 +313,8 @@ export class LabDesktop {
       delete designed.route_order;
       // Written by the spec check from the currents; the spec makes it again.
       delete designed.power_paths;
-      const code = design && engine ? buildLabCode(engine, designed) : { error: '' };
+      // A KiCad 9 board is shown as checked: the live build is the older engine's.
+      const code = design && engine && !kicad9 ? buildLabCode(engine, designed) : { error: '' };
       const checked = await this.read(main);
       if ('error' in code) {
         await openBoard(main.name);
@@ -320,24 +333,24 @@ export class LabDesktop {
         const live = `${dir}/build_board.py`;
         await computers.exec(
           botId,
-          `mkdir -p ~/.local/share/kicad/8.0/scripting/plugins ~/.config/kicad/8.0/colors $(dirname ${LIVE_EVENTS}); : > ${LIVE_EVENTS}; rm -f ${LIVE_EVENTS}.saved; sudo mkdir -p /output && sudo chown gem /output && rm -rf /output/*; cp ${quote(`${dir}/${main.name}`)} ${quote(`${dir}/checked.kicad_pcb`)}`,
+          `mkdir -p ~/.local/share/kicad/9.0/scripting/plugins ~/.config/kicad/9.0/colors $(dirname ${LIVE_EVENTS}); : > ${LIVE_EVENTS}; rm -f ${LIVE_EVENTS}.saved; sudo mkdir -p /output && sudo chown gem /output && rm -rf /output/*; cp ${quote(`${dir}/${main.name}`)} ${quote(`${dir}/checked.kicad_pcb`)}`,
           30,
           false,
         );
         await computers.writeFile(
           botId,
-          '/home/gem/.local/share/kicad/8.0/scripting/plugins/reality_live.py',
+          '/home/gem/.local/share/kicad/9.0/scripting/plugins/reality_live.py',
           LIVE_PLUGIN,
         );
         await computers.writeFile(
           botId,
-          '/home/gem/.config/kicad/8.0/colors/reality.json',
+          '/home/gem/.config/kicad/9.0/colors/reality.json',
           LIVE_THEME,
         );
         // KiCad's 3D viewer takes its colours from the theme named "user".
         await computers.writeFile(
           botId,
-          '/home/gem/.config/kicad/8.0/colors/user.json',
+          '/home/gem/.config/kicad/9.0/colors/user.json',
           LIVE_THEME,
         );
         await computers.writeFile(botId, `${dir}/use_theme.py`, USE_LIVE_THEME);
@@ -504,8 +517,11 @@ export class LabDesktop {
         45,
       );
       // The finished picture comes from KiCad's raytracer, which takes a moment without a graphics card.
-      await computers.exec(botId, `echo '{"kind": "raytrace"}' >> ${LIVE_EVENTS}`, 20, false);
-      await sleep(opts.raytraceMs ?? 45_000);
+      // Only the live build has the plugin that raytraces; a checked KiCad 9 board has its renders.
+      if (!kicad9) {
+        await computers.exec(botId, `echo '{"kind": "raytrace"}' >> ${LIVE_EVENTS}`, 20, false);
+        await sleep(opts.raytraceMs ?? 45_000);
+      }
       await opts.onStep?.('3d');
     } else if (staged) {
       const script = `${dir}/build_live.py`;
@@ -523,14 +539,15 @@ export class LabDesktop {
     };
   }
 
-  /** Small files go straight over; big ones are compressed and unpacked on the computer. */
-  private async push(botId: string, path: string, text: string): Promise<void> {
+  /** Small text goes straight over; pictures and big files are compressed and unpacked there. */
+  private async push(botId: string, path: string, data: string | Buffer): Promise<void> {
     const { computers } = this.deps;
-    if (text.length <= PLAIN_BELOW) {
-      await computers.writeFile(botId, path, text);
+    if (typeof data === 'string' && data.length <= PLAIN_BELOW) {
+      await computers.writeFile(botId, path, data);
       return;
     }
-    const b64 = gzipSync(Buffer.from(text, 'utf8')).toString('base64');
+    const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : data;
+    const b64 = gzipSync(bytes).toString('base64');
     const gz = `${path}.gz`;
     const dir = path.slice(0, path.lastIndexOf('/'));
     await computers.exec(botId, `mkdir -p ${quote(dir)} && rm -f ${quote(gz)}`, 30);
@@ -542,7 +559,7 @@ export class LabDesktop {
       );
     }
     await computers.exec(botId, `gunzip -f ${quote(gz)}`, 120);
-    await computers.log(botId, 'file', `Wrote ${path}`, { bytes: text.length, compressed: true });
+    await computers.log(botId, 'file', `Wrote ${path}`, { bytes: bytes.length, compressed: true });
   }
 
   private async read(f: StoredFile): Promise<string> {

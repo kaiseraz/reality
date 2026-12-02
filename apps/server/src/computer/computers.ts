@@ -638,9 +638,9 @@ export class BotComputers {
           'mkdir -p ~/.FreeCAD ~/.config/FreeCAD && cp /opt/reality/freecad-user.cfg ~/.FreeCAD/user.cfg 2>/dev/null; ' +
           'cp /opt/reality/freecad-user.cfg ~/.config/FreeCAD/user.cfg 2>/dev/null; ' +
           // KiCad asks how to configure itself, and for a footprint library table, on its first start.
-          'mkdir -p ~/.config/kicad/8.0 && cp -n /opt/reality/kicad/* ~/.config/kicad/8.0/ 2>/dev/null; ' +
+          'mkdir -p ~/.config/kicad/9.0 && cp -n /opt/reality/kicad/* ~/.config/kicad/9.0/ 2>/dev/null; ' +
           // A home from before the official libraries kept empty library tables: those get the full ones.
-          'for t in fp-lib-table sym-lib-table; do grep -q "(lib " ~/.config/kicad/8.0/$t 2>/dev/null || cp /opt/reality/kicad/$t ~/.config/kicad/8.0/$t 2>/dev/null; done; true',
+          'for t in fp-lib-table sym-lib-table; do grep -q "(lib " ~/.config/kicad/9.0/$t 2>/dev/null || cp /opt/reality/kicad/$t ~/.config/kicad/9.0/$t 2>/dev/null; done; true',
         timeout: 20,
       },
       25_000,
@@ -767,6 +767,16 @@ export class BotComputers {
       `WORKSPACE=${WORKSPACE}`,
       '-e',
       'TZ=Europe/Berlin',
+      // A desktop the person watches starts clean: no "Restore pages?" after the container stopped,
+      // no bar saying the browser has no Google keys (it needs none).
+      '-e',
+      'BROWSER_EXTRA_ARGS=--hide-crash-restore-bubble --disable-session-crashed-bubble',
+      '-e',
+      'GOOGLE_API_KEY=no',
+      '-e',
+      'GOOGLE_DEFAULT_CLIENT_ID=no',
+      '-e',
+      'GOOGLE_DEFAULT_CLIENT_SECRET=no',
       '--label',
       'reality.role=computer',
       '--label',

@@ -18,7 +18,13 @@ export function ComputerScreen({
   onLeaveControl,
   lean = false,
   minimal = false,
+  doing,
 }: {
+  /** What the bot is doing now and its last steps, shown on the picture while it works. */
+  doing?: {
+    now?: string | undefined;
+    steps: { id: number; kind: string; text: string; at: string }[];
+  };
   botId: string;
   name: string;
   /** The person holds the desktop (the bot is paused server-side). */
@@ -45,6 +51,12 @@ export function ComputerScreen({
   const [note, setNote] = React.useState('');
   // Watching in the large view, without taking control.
   const [expanded, setExpanded] = React.useState(false);
+  // The clock the caption ages its steps by: steps older than ten minutes leave the picture.
+  const [now, setNow] = React.useState(() => Date.now());
+  React.useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(t);
+  }, []);
   const big = control || expanded;
 
   const canvas = React.useCallback(() => {
@@ -105,6 +117,30 @@ export function ComputerScreen({
     if (slot && canvas().parentElement !== slot) slot.appendChild(canvas());
   }, [big, overlaySlot, panelSlot, canvas]);
 
+  // noVNC fits the picture to its box only when the window resizes: moved into the big view, or in
+  // a panel dragged wider, it kept the old size and the bottom of the desktop was cut off. Any change
+  // of the box's size now refits it.
+  React.useEffect(() => {
+    const box = canvas();
+    let frame = 0;
+    const refit = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const rfb = clientRef.current;
+        if (!rfb) return;
+        rfb.scaleViewport = false;
+        rfb.scaleViewport = true;
+      });
+    };
+    const watch = new ResizeObserver(refit);
+    watch.observe(box);
+    refit();
+    return () => {
+      cancelAnimationFrame(frame);
+      watch.disconnect();
+    };
+  }, [canvas, big, state]);
+
   // The large view connects too, if the stream is not up yet — and watching with
   // nothing clicked is the point of the panel, so connect on appearance.
   React.useEffect(() => {
@@ -148,6 +184,26 @@ export function ComputerScreen({
   const live = state === 'connected';
   const label = control ? 'you have control' : live ? 'watching' : state;
 
+  // On the picture: what the bot is doing, and the steps just before, so a person who looks in
+  // knows what the screen is showing without reading the log beside it.
+  const recent = doing?.steps.filter((s) => now - Date.parse(s.at) < 10 * 60_000) ?? [];
+  const caption =
+    live && !control && (doing?.now || recent.length > 0) ? (
+      <div className="vnc-caption" aria-live="polite">
+        {doing?.now && (
+          <div className="vnc-caption-now">
+            <span className="dot tone-info live" /> {doing.now}
+          </div>
+        )}
+        {recent.map((s) => (
+          <div key={s.id} className="vnc-caption-step" title={s.text}>
+            <span className="vnc-caption-kind">{s.kind}</span>
+            <code>{s.text}</code>
+          </div>
+        ))}
+      </div>
+    ) : null;
+
   // The large view, for watching big or taking over.
   const overlay = (
     <div className="vnc-overlay" role="dialog" aria-label={`${name}'s desktop, large`}>
@@ -174,6 +230,7 @@ export function ComputerScreen({
       </div>
       <div className="vnc-overlay-frame">
         <div ref={setOverlaySlot} className="vnc-slot" />
+        {caption}
         {!live && (
           <div className="vnc-quiet">
             <span className="mono">connecting…</span>
@@ -211,6 +268,7 @@ export function ComputerScreen({
     return (
       <div className="vnc-space vnc-min">
         <div ref={setPanelSlot} className="vnc-slot" />
+        {!big && caption}
         {!live && (
           <div className="vnc-quiet">
             <span className="mono small">

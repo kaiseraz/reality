@@ -221,7 +221,7 @@ export const LIVE_THEME = JSON.stringify({
 /** Makes KiCad use that theme, whatever its settings file already says. */
 export const USE_LIVE_THEME = String.raw`
 import json, os
-d = os.path.expanduser("~/.config/kicad/8.0")
+d = os.path.expanduser("~/.config/kicad/9.0")
 os.makedirs(d + "/colors", exist_ok=True)
 p = d + "/pcbnew.json"
 try: s = json.load(open(p))

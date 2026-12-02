@@ -11,15 +11,14 @@ USER root
 
 # FreeCAD for STEP assemblies, KiCad for boards and schematics, pip for CadQuery.
 # --no-install-recommends keeps the extra desktops and docs out of the layer.
-# Ubuntu 22.04 ships KiCad 6.0, which cannot open the KiCad 8 boards the lab writes (and its
-# first start asks to configure a settings path). KiCad 8 comes from the project's own PPA.
-# That PPA brings newer OpenCASCADE libraries than the 0.19 FreeCAD of Ubuntu can use, so
-# FreeCAD 0.21 comes from its maintainers' PPA; the two install together.
+# Ubuntu 22.04 ships KiCad 6.0, which cannot open the KiCad 9 boards the lab writes (and its
+# first start asks to configure a settings path). KiCad 9 comes from the project's own PPA, built
+# against Ubuntu's OpenCASCADE 7.5, which Ubuntu's FreeCAD 0.19 uses too: the two install together.
+# (FreeCAD 0.21 from its maintainers' PPA needs OpenCASCADE 7.6 and cannot.)
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
        software-properties-common ca-certificates gnupg \
-    && add-apt-repository -y ppa:kicad/kicad-8.0-releases \
-    && add-apt-repository -y ppa:freecad-maintainers/freecad-stable \
+    && add-apt-repository -y ppa:kicad/kicad-9.0-releases \
     && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
        freecad \
@@ -29,8 +28,8 @@ RUN apt-get update \
 
 # KiCad asks which settings to start with on its very first launch, which would sit in front
 # of every board a bot opens. A settings folder in the skeleton home skips that.
-RUN mkdir -p /etc/skel/.config/kicad/8.0 \
-    && printf '{"meta":{"filename":"kicad_common.json","version":3}}' > /etc/skel/.config/kicad/8.0/kicad_common.json
+RUN mkdir -p /etc/skel/.config/kicad/9.0 \
+    && printf '{"meta":{"filename":"kicad_common.json","version":3}}' > /etc/skel/.config/kicad/9.0/kicad_common.json
 
 # A way to press keys in a window: after a board opens, Alt+3 brings up KiCad's 3D viewer,
 # where the lab's part models show. Its own layer, so the big one above stays cached.
@@ -84,3 +83,8 @@ COPY browser-search.json /etc/chromium/policies/managed/reality-search.json
 # The sandbox's own entrypoint (/opt/gem/run.sh) creates the `gem` desktop user at
 # container start; do not switch USER here or the image cannot start (the user does
 # not exist in /etc/passwd yet). Tools stay readable for it under /usr.
+
+# The two that must work together: KiCad 9 (it opens the lab's boards) and FreeCAD on the same
+# OpenCASCADE. A build that lost either fails here, not on a bot's screen.
+RUN kicad-cli version | grep -q '^9\.' \
+    && python3 -c "import sys; sys.path.append('/usr/lib/freecad-python3/lib'); import FreeCAD, Part; print('FreeCAD', FreeCAD.Version()[:2])"
