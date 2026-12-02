@@ -461,6 +461,15 @@ def placement_problem():
             if a.fixed and b.fixed: continue
             if overlaps(a, b): return "Parts %s and %s overlap" % (a.ref, b.ref)
     return None
+# A part pinned by "at" past the board edge has pads no track can reach: said now, not after a
+# quarter of an hour of routing. A corner hole or a connector's lip may reach a millimetre past.
+for p in parts:
+    if not p.fixed or p.mouth is not None: continue
+    x0, y0, x1, y1 = rect(p)
+    if min(x0, y0) < -1.0 or x1 > W + 1.0 or y1 > H + 1.0:
+        raise SystemExit("Part %s is placed at (%g, %g) and reaches past the board edge (it spans x %.1f to %.1f, y %.1f to %.1f on a %g x %g mm board): "
+                         "move it, or leave out \"at\" and let it be placed. A footprint's origin is not always its middle (on DIP footprints it is pin 1)." % (
+                             p.ref, p.x, p.y, x0, x1, y0, y1, W, H))
 GREW = None
 # A board its parts fill less than 30% of looks empty and costs more: it is made smaller, to
 # about 38% filled, unless something fixes its size (a part placed at a spot, or keep_size).

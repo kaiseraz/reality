@@ -243,6 +243,24 @@ describe.skipIf(!hasImage)('pcb design in KiCad 9 (database, board image)', () =
     expect(sim?.detail).toMatch(/pin 1 is PB5\/MOSI and PB0 is pin 40/);
   }, 300_000);
 
+  it('stops a part pinned past the board edge before routing, and says where it reaches', async () => {
+    // A DIP-40 pinned by its origin, which is pin 1: the body runs 48 mm on, past a 50 mm board.
+    const { sim } = await design({
+      board: { width_mm: 70, height_mm: 50 },
+      parts: [
+        { ref: 'U1', footprint: 'Package_DIP:DIP-40_W15.24mm', value: 'ATMEGA1284P', at: [30, 25] },
+        { ref: 'C1', footprint: 'C0603', value: '100nF' },
+      ],
+      nets: [
+        { name: 'VCC', pins: ['U1.10', 'C1.1'] },
+        { name: 'GND', pins: ['U1.11', 'C1.2'] },
+      ],
+    });
+    expect(sim?.status).toBe('failed');
+    expect(sim?.detail).toMatch(/Part U1 is placed at \(30, 25\) and reaches past the board edge/);
+    expect(sim?.detail).toMatch(/on DIP footprints it is pin 1/);
+  }, 300_000);
+
   it('builds a USB-C LiPo charger from library parts and judges the MCP73831 by its datasheet', async () => {
     const params = JSON.parse(
       await readFile(new URL('./fixtures/charger-usbc.json', import.meta.url), 'utf8'),
