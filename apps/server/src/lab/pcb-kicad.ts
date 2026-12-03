@@ -268,9 +268,11 @@ if not POURS and GROUND:
     # A two-layer board grounds both sides, the way it is made.
     POURS = [{"net": GROUND, "layer": "B.Cu"}, {"net": GROUND, "layer": "F.Cu", "priority": 0}]
 elif GROUND:
-    # Pours the design gives for some nets: ground still fills the rest of each side, under them.
+    # Pours the design gives for some nets: ground still fills the rest of a side the design left
+    # without copper of its own. A side it planned copper on stays as planned: ground filled in
+    # between its pours broke into pieces no track joined (a BMS board kept twelve open).
     for side in ("B.Cu", "F.Cu"):
-        if not any(z["net"] == GROUND and z["layer"] == side for z in POURS):
+        if not any(z["layer"] == side for z in POURS):
             POURS.append({"net": GROUND, "layer": side, "priority": 0})
 def covers_board(z):
     r = z.get("rect")
@@ -476,7 +478,8 @@ GREW = None
 # Too small for the routing, it grows again below.
 SHRUNK = None
 _fill = _area / (W * H)
-if _fill < 0.3 and free and not P.get("keep_size") and not any(p.fixed for p in parts):
+# Pours placed by a rect fix the size as a pinned part does: their copper is drawn for this board.
+if _fill < 0.3 and free and not P.get("keep_size") and not any(p.fixed for p in parts) and not any(z.get("rect") for z in POURS):
     _k = math.sqrt(_fill / 0.38)
     _need = max(max(p.box[0][2] - p.box[0][0], p.box[0][3] - p.box[0][1]) for p in parts) + 2 * (EDGE + 0.5)
     _w, _h = float(max(math.ceil(W * _k), math.ceil(_need))), float(max(math.ceil(H * _k), math.ceil(_need)))
@@ -575,7 +578,7 @@ export const KICAD_FINISH = String.raw`
 # A known chip with its supply or ground pins on other nets (other pin numbers than its datasheet's,
 # or a pin taken for another function): no routing makes that board work, so it stops here, in
 # seconds, with the pins to use.
-GROSS = [e for e in ERC_FAILED if re.search(r" (ground|supply pins|(VCC|AVCC|GND|VIN|VDD|VSS|V\+|COM) connected)$", e["rule"])]
+GROSS = [e for e in ERC_FAILED if re.search(r" (ground|supply pins|unused pins|(VCC|AVCC|GND|VIN|VDD|VSS|V\+|COM) connected)$", e["rule"])]
 if GROSS:
     raise SystemExit("Not routed: a chip has its supply or ground pins on the wrong nets (%s). " % ", ".join(e["detail"] for e in GROSS[:3]) + "; ".join(e["detail"] for e in ERC_FAILED[:10]))
 
@@ -680,6 +683,18 @@ def route(seconds, passes):
     widen(b)
     pcbnew.SaveBoard(BOARD_FILE, b)
     return round(time.time() - t, 1), None
+def drop_dangling(report):
+    # Freerouting, short of time, can leave a stub of hundredths of a millimetre that ends on nothing:
+    # KiCad warns of a dangling track. The short tracks its own check names as dangling are part of no
+    # connection, and go (by KiCad's ids, since only KiCad knows what it counts as joined).
+    ids = {i.get("uuid") for v in report.get("violations", []) if v.get("type") == "track_dangling" for i in v.get("items", [])}
+    if not ids: return False
+    b = pcbnew.LoadBoard(BOARD_FILE); gone = 0
+    for t in list(b.GetTracks()):
+        if t.GetClass() == "PCB_TRACK" and t.m_Uuid.AsString() in ids and t.GetLength() < mm(0.5):
+            b.Delete(t); gone += 1
+    if gone: pcbnew.SaveBoard(BOARD_FILE, b)
+    return gone > 0
 def route_width(n):
     # A plane carries the current; its tracks only join pins to it, so they stay short and narrower.
     w = width_of(n)
@@ -818,12 +833,19 @@ ROUTE_END = time.time() + min(3 * budget, max(120.0, 1200.0 - 330.0 - (time.time
 def time_left(): return ROUTE_END - time.time()
 TRACKED = set()
 passes = int(P.get("router_passes", 100)); tries = 0; size = 0
+# A round that leaves no fewer open than the one before ends the retrying: the router has found what
+# it finds on this placement, and another round of minutes would only wait. A first round is short
+# (a clean board routes in seconds); only a round that made progress gets the full budget again.
+last_open = None
 while True:
-    took, problem = route(max(30.0, min(budget / (1 if size == 0 else 2), time_left())), passes)
+    took, problem = route(max(30.0, min(150.0 if tries == 0 else budget, budget / (1 if size == 0 else 2), time_left())), passes)
     if problem is not None: say("Routing round %d: %s" % (size + 1, problem))
     if problem is None:
         pour()
         report, errors, warnings, unconnected = drc()
+        for _ in range(3):
+            if not drop_dangling(report): break
+            report, errors, warnings, unconnected = drc()
         say("Routing (size %d, %d passes): %s s, %d unconnected, KiCad errors: %s" % (size + 1, passes, took, len(unconnected), sorted({e.get("type") for e in errors}) or "none"))
         for it in unconnected[:4]: say("  open:", " / ".join(i.get("description", "") for i in it.get("items", [])))
         # Routing mends what routing made; a courtyard overlap between parts the bot pinned is its own to
@@ -834,15 +856,23 @@ while True:
             say("  The routing time is spent; what is still open is reported as open.")
             break
         broken = {m for it in unconnected for i in it.get("items", []) for m in re.findall(r"Zone \[([^\]]+)\]", i.get("description", ""))} - TRACKED
-        if broken and tries < 4:
-            TRACKED |= broken; tries += 1
-            say("  %s also runs as tracks: its pour broke into pieces" % ", ".join(sorted(broken)))
+        # A plane net whose pins did not reach the plane (no room for a via at a fine-pitch chip)
+        # runs as tracks too: pin to pin beside the chip, where a via does not fit.
+        unreached = (set(open_nets(unconnected)) & PLANE) - TRACKED - broken
+        if (broken or unreached) and tries < 4:
+            TRACKED |= broken | unreached; tries += 1; last_open = len(unconnected)
+            if broken: say("  %s also runs as tracks: its pour broke into pieces" % ", ".join(sorted(broken)))
+            if unreached: say("  %s also runs as tracks: pins did not reach its plane" % ", ".join(sorted(unreached)))
             continue
-        if passes < 400 and tries < 4:
+        progress = last_open is None or len(unconnected) < last_open
+        last_open = len(unconnected)
+        if not progress:
+            say("  No fewer open than the round before: no more rounds on this placement")
+        elif passes < 400 and tries < 4:
             passes *= 2; tries += 1
             continue
     if size == 2 or not free or max(W, H) >= 200 or time_left() < 60: break
-    size += 1; tries = 0; passes = int(P.get("router_passes", 100))
+    size += 1; tries = 0; last_open = None; passes = int(P.get("router_passes", 100))
     if problem is not None: GREW = "where the router gave no result"
     elif open_nets(unconnected): GREW = "where %s did not route" % ", ".join(open_nets(unconnected))
     else: GREW = "where the routing left %s" % ", ".join(sorted({e.get("type", "") for e in routed_wrong}))
@@ -872,16 +902,30 @@ json.dump(report, open("/output/kicad_drc.json", "w"))
 def cli(*args, timeout=300):
     r = subprocess.run(["kicad-cli", *args], capture_output=True, text=True, timeout=timeout)
     return r.returncode == 0
+say("Routing, pours and check done")
 gdir = WORK + "/gerbers"; os.makedirs(gdir, exist_ok=True)
 cli("pcb", "export", "gerbers", "--output", gdir + "/", BOARD_FILE)
 cli("pcb", "export", "drill", "--output", gdir + "/", BOARD_FILE)
 with zipfile.ZipFile("/output/gerbers.zip", "w", zipfile.ZIP_DEFLATED) as z:
     for f in sorted(os.listdir(gdir)): z.write(os.path.join(gdir, f), f)
+say("Gerbers written")
+# The renders took three quarters of a clean board's run (two minutes of raytracing). The views from
+# above and below look the same without it (only the soft shadows go): KiCad's own shading, seconds
+# each. The product shot keeps the raytracer, a little smaller. All three at once.
 renders = []
-for name, args in (("render_top.png", ["--side", "top"]), ("render_bottom.png", ["--side", "bottom"]),
-                   ("render_iso.png", ["--rotate", "-50,0,35", "--zoom", "0.75"])):
-    if cli("pcb", "render", *args, "--quality", "high", "--width", "1600", "--height", "1200", "--background", "transparent", "--output", "/output/" + name, BOARD_FILE, timeout=240):
-        renders.append(name)
+jobs = []
+for name, args in (("render_top.png", ["--side", "top", "--quality", "basic", "--width", "1600", "--height", "1200"]),
+                   ("render_bottom.png", ["--side", "bottom", "--quality", "basic", "--width", "1600", "--height", "1200"]),
+                   ("render_iso.png", ["--rotate", "-50,0,35", "--zoom", "0.75", "--quality", "high", "--width", "1280", "--height", "960"])):
+    jobs.append((name, subprocess.Popen(["kicad-cli", "pcb", "render", *args, "--background", "transparent", "--output", "/output/" + name, BOARD_FILE],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)))
+for name, job in jobs:
+    try:
+        if job.wait(timeout=240) == 0 and os.path.exists("/output/" + name): renders.append(name)
+    except subprocess.TimeoutExpired:
+        job.kill()
+renders = [n for n in ("render_top.png", "render_bottom.png", "render_iso.png") if n in renders]
+say("Renders done")
 schematic = None
 try:
     sch = make_schematic(WORK + "/board.kicad_sch", title or "Board")
@@ -894,9 +938,11 @@ try:
     cli("sch", "export", "pdf", "--output", "/output/schematic.pdf", sch, timeout=120)
 except Exception as e:
     say("The schematic could not be drawn: %s" % e)
+say("Schematic drawn")
 if P.get("step_model", True):
     cli("pcb", "export", "step", "--subst-models", "--output", "/output/board.step", BOARD_FILE, timeout=300)
 
+say("STEP model written")
 rows = []
 for p in parts:
     rows.append(["part", p.ref, p.spec["footprint"], p.fpo.GetFPIDAsString(), p.value, round(p.x, 3), round(p.y, 3), p.rot])
@@ -1009,7 +1055,7 @@ export const PCB_KICAD_ENGINE: LabEngine = {
   domain: 'electronics',
   title: 'Printed circuit board',
   description:
-    'Designs a two-layer printed circuit board in KiCad 9 the way a professional does: real KiCad library footprints with silkscreen, courtyards and 3D models; placement with connectors on their edges and small parts at the pins they serve; routing by Freerouting; copper pours filled by KiCad with stitching vias; judged by KiCad\x27s own design-rule check. Returns the KiCad board, Gerbers and drill files (gerbers.zip), a STEP model, a bill of materials and photo-real renders (top, bottom, 3D). Give board {width_mm, height_mm}, parts [{ref, footprint, value, at, rot, edge}] and nets [{name, pins:["U1.8","R1.1"], class:"power"|"signal", width_mm}]. A footprint is a short name: R/C/L/LED/D with 0402, 0603, 0805 or 1206 (e.g. R0603), SOIC8/14/16, TSSOP14/16/20, TQFP32/44/48/64, PQFN5X6, SOT223, SOD123, R2512, XTAL3225 (crystal between pads 1 and 3; pads 2 and 4 are its lid, to ground), CAPE8/10 (electrolytics), L_SMD6, SW_TACT, JST<n> (JST GH), PAD_TH<d> (one through-hole pad, d = drill in mm, 1 to 9: battery and ESC leads), XT30/XT60/XT90 (AMASS connectors), JSTPH<n> and JSTXH<n> (JST PH 2.00 mm and XH 2.50 mm, through-hole: batteries), SOT23, SOT23_5, DIP8..28, HEADER<n> or HEADER<rows>x<n> (2.54 mm), HOLE<diameter> (mounting hole), TESTPOINT; or any KiCad library footprint by its id, "Library:Name" (e.g. "Package_DFN_QFN:QFN-32-1EP_5x5mm_P0.5mm_EP3.45x3.45mm", "Connector_USB:USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal"); or CUSTOM with pads [{num, shape, x, y, w, h, drill}]. Pad numbers follow the datasheet (pad 1 of a diode or LED is its cathode, pad 1 of CAPE is plus); a library footprint has the library\x27s pad numbers. Parts without "at" are placed automatically, and better than by hand: give "at" only where the mechanics fix a place (mounting holes, a connector at a fixed spot); "edge" puts a part on a board edge (connectors). A net joins two pads at least; a pad meant to stay open is in no net. The board keeps its size when the parts fit and grows only where they do not, and says why; one its parts fill less than 30% of is made smaller (to about 38%), unless a part has "at" or keep_size is true. Rules: clearance_mm, track_mm, power_track_mm, via_dia_mm, via_drill_mm, edge_clearance_mm. pours [{net, layer, rect, priority}] makes copper planes (a GND net gets them on both sides by itself); currents {net: amps} sizes each power path (IPC-2221) and needs a pour above what a track carries; rails {net: volts} feeds the electrical rules from the datasheets of the known chips (IR2104, MP1584, AMS1117, LM358, NE555, MCP73831, ATMEGA1284, BSC060N10). title is printed on the back. The chips Reality knows, by their datasheet pins (wire them by exactly these numbers): ' +
+    'Designs a two-layer printed circuit board in KiCad 9 the way a professional does: real KiCad library footprints with silkscreen, courtyards and 3D models; placement with connectors on their edges and small parts at the pins they serve; routing by Freerouting; copper pours filled by KiCad with stitching vias; judged by KiCad\x27s own design-rule check. Returns the KiCad board, Gerbers and drill files (gerbers.zip), a STEP model, a bill of materials and photo-real renders (top, bottom, 3D). Give board {width_mm, height_mm}, parts [{ref, footprint, value, at, rot, edge}] and nets [{name, pins:["U1.8","R1.1"], class:"power"|"signal", width_mm}]. A footprint is a short name: R/C/L/LED/D with 0402, 0603, 0805 or 1206 (e.g. R0603), SOIC8/14/16, TSSOP14/16/20, TQFP32/44/48/64, PQFN5X6, SOT223, SOD123, R2512, XTAL3225 (crystal between pads 1 and 3; pads 2 and 4 are its lid, to ground), CAPE8/10 (electrolytics), L_SMD6, SW_TACT, JST<n> (JST GH), PAD_TH<d> (one through-hole pad, d = drill in mm, 1 to 9: battery and ESC leads), XT30/XT60/XT90 (AMASS connectors), JSTPH<n> and JSTXH<n> (JST PH 2.00 mm and XH 2.50 mm, through-hole: batteries), SOT23, SOT23_5, DIP8..28, HEADER<n> or HEADER<rows>x<n> (2.54 mm), HOLE<diameter> (mounting hole), TESTPOINT; or any KiCad library footprint by its id, "Library:Name" (e.g. "Package_DFN_QFN:QFN-32-1EP_5x5mm_P0.5mm_EP3.45x3.45mm", "Connector_USB:USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal"); or CUSTOM with pads [{num, shape, x, y, w, h, drill}]. Pad numbers follow the datasheet (pad 1 of a diode or LED is its cathode, pad 1 of CAPE is plus); a library footprint has the library\x27s pad numbers. Parts without "at" are placed automatically, and better than by hand: give "at" only where the mechanics fix a place (mounting holes, a connector at a fixed spot); "edge" puts a part on a board edge (connectors). A net joins two pads at least; a pad meant to stay open is in no net. The board keeps its size when the parts fit and grows only where they do not, and says why; one its parts fill less than 30% of is made smaller (to about 38%), unless a part has "at", a pour has a rect, or keep_size is true. Rules: clearance_mm, track_mm, power_track_mm, via_dia_mm, via_drill_mm, edge_clearance_mm. pours [{net, layer, rect, priority}] makes copper planes (a GND net gets them on both sides by itself); currents {net: amps} sizes each power path (IPC-2221) and needs a pour above what a track carries; rails {net: volts} feeds the electrical rules from the datasheets of the known chips (IR2104, MP1584, AMS1117, LM358, NE555, MCP73831, ATMEGA1284, BSC060N10). title is printed on the back. The chips Reality knows, by their datasheet pins (wire them by exactly these numbers): ' +
     KNOWN_PINOUTS +
     '; BSC060N10 (PQFN5X6): 1 to 3 S, 4 G, 5 D. The ATMEGA1284 numbers are its TQFP-44 and QFN-44 ones; in DIP-40 (footprint "Package_DIP:DIP-40_W15.24mm") it is 6 MOSI, 7 MISO, 8 SCK, 9 RESET, 10 VCC, 11 GND, 12 XTAL2, 13 XTAL1, 30 AVCC, 31 GND, 32 AREF, and it is judged by those. IR2104 COM is the low-side return (ground), VS the phase node. A chip whose value the rules do not know is reported as not judged, never as checked. Not covered: more than two layers, impedance control, parts on the bottom side, whether the circuit works on a bench. The ready three-phase motor controller is engine pcb_classic with {"preset":"bldc_driver"}.',
   params: z

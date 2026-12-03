@@ -109,6 +109,9 @@ for p in parts:
     chip = _chip(p)
     if chip:
         for pin, name in _pinmap(chip, p.ref).items():
+            # Without a crystal the ATmega runs on its internal oscillator: both XTAL pins open is a choice.
+            if chip == "ATMEGA1284" and name in ("XTAL1", "XTAL2") and _on(p.ref, chip, "XTAL1") is None and _on(p.ref, chip, "XTAL2") is None:
+                continue
             # An op-amp channel left unused has its inputs tied and its output open, as datasheets advise.
             if chip == "LM358" and name.startswith("OUT") and _net_of(p.ref, pin) is None:
                 ins = [_on(p.ref, chip, "IN%s%s" % (name[3:], s_)) for s_ in "+-"]
@@ -207,6 +210,10 @@ for p in parts:
             if out is None: continue
             if minus == out and plus: _ok(who, "%s is a follower" % who); continue
             fb, down = _between(minus, out, "R") if minus and out else [], _between(minus, GROUND, "R") if minus else []
+            # No feedback with both inputs driven: a comparator (an overcurrent trip, say), not an amplifier.
+            if not fb and plus and minus:
+                ERC_NOTES.append("%s is used open-loop, as a comparator (the LM358 is slow at that: microseconds, not nanoseconds)" % who)
+                continue
             ok_ = _judge(bool(fb), "%s feedback" % who, "%s has feedback from its output" % who, "%s has no feedback resistor from output to minus input" % who)
             if ok_ and down and plus != GROUND:
                 gain = 1 + _value(fb[0].value) / _value(down[0].value)
@@ -228,9 +235,11 @@ for p in parts:
         reset = _on(p.ref, chip, "RESET")
         _judge(bool(_between(reset, supply[0], "R")), "%s reset" % p.ref, "%s RESET is pulled up" % p.ref, "%s RESET needs a pull-up" % p.ref)
         x1, x2 = _on(p.ref, chip, "XTAL1"), _on(p.ref, chip, "XTAL2")
+        if x1 is None and x2 is None:
+            ERC_NOTES.append("%s runs on its internal oscillator (8 MHz, a few percent): no crystal" % p.ref)
         xtal = next((c for c, _ in _parts_on(x1) if _is(c, "XTAL")), None) if x1 else None
         across = [_net_of(xtal.ref, "1"), _net_of(xtal.ref, "3")] if xtal is not None and _is(xtal, "XTAL3225") else [_net_of(xtal.ref, k) for k, *_ in xtal.pads] if xtal is not None else []
-        if _judge(xtal is not None and x1 in across and x2 in across, "%s crystal" % p.ref, "%s has a crystal across XTAL1 and XTAL2" % p.ref, "%s needs a crystal across XTAL1 and XTAL2" % p.ref):
+        if (x1 is not None or x2 is not None) and _judge(xtal is not None and x1 in across and x2 in across, "%s crystal" % p.ref, "%s has a crystal across XTAL1 and XTAL2" % p.ref, "%s needs a crystal across XTAL1 and XTAL2" % p.ref):
             mhz = (_value(xtal.value) or 0) / 1e6; v = RAILS.get(supply[0], 0)
             limit = 4 + (v - 1.8) / 0.9 * 6 if v <= 2.7 else min(20, 10 + (v - 2.7) / 1.8 * 10)
             # Without the supply's voltage the speed limit is not known (the supply rule says so already).
@@ -251,6 +260,13 @@ for p in parts:
                     out = _on(d.ref, "LM358", "OUT%s" % ch)
                     pin = next((a.split(".", 1)[1] for a in _pins(out) if a.startswith(p.ref + ".")), None) if out else None
                     if pin is not None: _judge(pin in adc, "%s reading" % d.ref, "%s output %s reaches %s" % (d.ref, ch, adc.get(pin)), "%s output %s reaches %s pin %s, which has no ADC" % (d.ref, ch, p.ref, pin))
+        # Its datasheet ("Unconnected Pins"): an unused port pin is left open with its pull-up on, never
+        # tied straight to VCC or GND, where a pin set as output by mistake shorts the supply.
+        power = {GROUND, *[_net_of(p.ref, k) for k in _function(chip, p.ref, "VCC")]} - {None}
+        named = set(_pinmap(chip, p.ref))
+        tied = sorted((a.split(".", 1)[1] for n in power for a in _pins(n) if a.startswith(p.ref + ".") and a.split(".", 1)[1] not in named), key=lambda x: int(x) if x.isdigit() else 999)
+        _judge(not tied, "%s unused pins" % p.ref, "%s has no port pin tied straight to a supply" % p.ref,
+               "%s port pins %s are tied straight to a supply: its datasheet says leave unused pins open with the internal pull-up on (or tie them through a resistor), since a pin set as output by mistake shorts the supply" % (p.ref, ", ".join(tied)))
         for name in ("MOSI", "MISO", "SCK"):
             net = _on(p.ref, chip, name)
             if net and any(a.split(".", 1)[0].startswith("J") for a in _pins(net)): _ok("%s %s" % (p.ref, name), "%s pin %s reaches the connector" % (p.ref, name))

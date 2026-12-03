@@ -688,7 +688,7 @@ export class ChatEngine {
     for (const [chatId, botIds] of byChat) {
       const chat = await this.deps.store.get(chatId);
       if (!chat) continue;
-      await this.deps.store.add(chat.id, {
+      await this.restartNote(chat.id, {
         role: 'system',
         text: 'Reality was restarted while you worked. Go on from where your work stands: your notebook, the board and the project folder say what is done.',
       });
@@ -711,7 +711,7 @@ export class ChatEngine {
       const chat = await this.deps.store.get(chatId);
       if (!chat || !chat.botIds.includes(botId)) continue;
       // The note carries the bot, so a restart before it answers finds the turn cut off again.
-      await this.deps.store.add(chat.id, {
+      await this.restartNote(chat.id, {
         role: 'system',
         botId,
         // Said as work to do: read as news, it was answered with a pass and the person heard nothing.
@@ -726,6 +726,20 @@ export class ChatEngine {
   }
 
   /**
+   * The note a restart leaves, once: a server restarted five times in two minutes (an update, a
+   * developer saving files) wrote five of them into the thread. A note already standing last is
+   * enough; the bots are woken all the same.
+   */
+  private async restartNote(
+    chatId: string,
+    m: { role: 'system'; botId?: string; text: string },
+  ): Promise<void> {
+    const last = (await this.deps.store.messages(chatId, 1))[0];
+    if (last?.role === 'system' && last.text.startsWith('Reality was restarted')) return;
+    await this.deps.store.add(chatId, m);
+  }
+
+  /**
    * Missions that were running when Reality stopped (a restart, a crash, an update) go on: what
    * the team was doing lives in memory, so its lead is woken and takes it from the notebooks.
    */
@@ -734,7 +748,7 @@ export class ChatEngine {
     for (const chatId of chats) {
       const chat = await this.deps.store.get(chatId);
       if (!chat) continue;
-      await this.deps.store.add(chat.id, {
+      await this.restartNote(chat.id, {
         role: 'system',
         text: 'Reality was restarted while this mission ran. Go on from where the work stands: the board, your notebooks and the project folder say what is done.',
       });

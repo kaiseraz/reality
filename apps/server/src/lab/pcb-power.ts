@@ -185,8 +185,20 @@ export const KNOWN_FOOTPRINTS =
 export function specProblems(spec: {
   parts: { ref: string; footprint: string; pads?: { num: string | number }[] | undefined }[];
   nets: { name: string; pins: string[] }[];
+  pours?: { net: string; layer: string; rect?: number[] | undefined }[] | undefined;
 }): string[] {
   const problems: string[] = [];
+  // Copper over the whole side for more than one net cannot be: each would be everywhere. A BMS spec
+  // gave four nets full top pours, and no track reached the chip's ground pins between them.
+  for (const layer of new Set((spec.pours ?? []).map((z) => z.layer))) {
+    const whole = (spec.pours ?? []).filter((z) => z.layer === layer && !z.rect);
+    const nets = [...new Set(whole.map((z) => z.net))];
+    if (nets.length > 1) {
+      problems.push(
+        `${layer} has a pour over the whole board for ${nets.join(', ')}: copper of one net covers a side, the others need a rect [x0, y0, x1, y1] where their copper goes (where their current flows).`,
+      );
+    }
+  }
   const pads = new Map<string, string[] | null>();
   for (const p of spec.parts) {
     if (pads.has(p.ref)) problems.push(`Part reference ${p.ref} is used twice.`);

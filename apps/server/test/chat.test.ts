@@ -508,6 +508,22 @@ describe('chats with bots', () => {
     expect(await runtime.chats.engine.resumeTurns()).toBe(0);
   });
 
+  it('leaves one restart note in a row, however often Reality restarts', async () => {
+    const bot = await newBot(app, 'Tove');
+    const chat = (await app.inject({ url: `/api/bots/${bot.id}/chat` })).json<ChatState>();
+    await runtime.chats.store.add(chat.id, { role: 'user', text: 'Route it.' });
+    await runtime.chats.store.add(chat.id, { role: 'action', botId: bot.id, text: 'runs code' });
+    // Three restarts before the bot says anything (its turns pass).
+    for (let i = 0; i < 3; i++) {
+      await runtime.chats.engine.resumeTurns();
+      await settle(runtime, chat.id);
+    }
+    const notes = (await app.inject({ url: `/api/chats/${chat.id}` }))
+      .json<ChatState>()
+      .messages.filter((m) => m.text.startsWith('Reality was restarted'));
+    expect(notes).toHaveLength(1);
+  });
+
   it('chats belong to their owner', async () => {
     const authApp = buildApp(
       { ...loadConfig({ DATABASE_URL: TEST_DATABASE_URL }), AUTH: 'on' },

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getLabEngine } from '../src/lab/engines.ts';
-import { footprintPads, ipcWidthMm } from '../src/lab/pcb-power.ts';
+import { footprintPads, ipcWidthMm, specProblems } from '../src/lab/pcb-power.ts';
 
 const engine = () => {
   const e = getLabEngine('pcb_classic');
@@ -150,5 +150,34 @@ describe('a small current', () => {
     const nets = once.nets as { name: string; width_mm?: number }[];
     expect(nets.find((n) => n.name === 'VBAT')?.width_mm).toBeGreaterThanOrEqual(0.1);
     expect(e.params.safeParse(JSON.parse(JSON.stringify(once))).success).toBe(true);
+  });
+});
+
+describe('pours', () => {
+  it('refuses more than one net poured over the whole of one side, and says to give rects', () => {
+    const spec = {
+      parts: [{ ref: 'R1', footprint: 'R0603' }],
+      nets: [{ name: 'A', pins: ['R1.1', 'R1.2'] }],
+    };
+    const both = specProblems({
+      ...spec,
+      pours: [
+        { net: 'BATP', layer: 'F.Cu' },
+        { net: 'BATN', layer: 'F.Cu' },
+        { net: 'GND', layer: 'B.Cu' },
+      ],
+    });
+    expect(both.join(' ')).toMatch(/F\.Cu has a pour over the whole board for BATP, BATN/);
+    // One whole side each, or the others where their current flows: fine.
+    expect(
+      specProblems({
+        ...spec,
+        pours: [
+          { net: 'GND', layer: 'B.Cu' },
+          { net: 'BATP', layer: 'F.Cu', rect: [0, 0, 20, 10] },
+          { net: 'GND', layer: 'F.Cu' },
+        ],
+      }),
+    ).toEqual([]);
   });
 });
