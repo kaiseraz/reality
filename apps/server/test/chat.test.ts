@@ -524,6 +524,31 @@ describe('chats with bots', () => {
     expect(notes).toHaveLength(1);
   });
 
+  it('a bot that answers a German person in English says it again in German', async () => {
+    const bot = await newBot(app, 'Lene');
+    const chat = (await app.inject({ url: `/api/bots/${bot.id}/chat` })).json<ChatState>();
+    model.script('Lene', [
+      say(
+        'The board build is still running in the lab, and the checked result comes to this chat when it is done.',
+      ),
+      say('Die Platine läuft noch, ich warte auf das geprüfte Ergebnis.'),
+    ]);
+    await app.inject({
+      method: 'POST',
+      url: `/api/chats/${chat.id}/messages`,
+      payload: { text: 'Wie ist der Stand bei der Platine? Bitte kurz.' },
+    });
+    await settle(runtime, chat.id);
+    const asked = JSON.stringify(model.calls.filter((c) => c.bot === 'Lene').at(-1)?.messages);
+    expect(asked).toContain('The person writes German');
+    expect(asked).toContain('Write the same message again in German');
+    const said = (await app.inject({ url: `/api/chats/${chat.id}` }))
+      .json<ChatState>()
+      .messages.filter((m) => m.role === 'bot')
+      .map((m) => m.text);
+    expect(said).toEqual(['Die Platine läuft noch, ich warte auf das geprüfte Ergebnis.']);
+  });
+
   it('chats belong to their owner', async () => {
     const authApp = buildApp(
       { ...loadConfig({ DATABASE_URL: TEST_DATABASE_URL }), AUTH: 'on' },

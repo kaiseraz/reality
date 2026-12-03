@@ -69,6 +69,7 @@ import { validSecretName } from '../capabilities/secrets.ts';
 import { describeCheck, SELF_REVIEW_MIN, type Contract, type TeamService } from '../team/team.ts';
 import { LEAD_TOOLS, SKILL_TOOLS, SUBMIT_TOOL, TEAM_PRESENCE, teamTool } from '../team/tools.ts';
 import { TeamMember } from '@reality/schemas';
+import { personLanguage, readsEnglish } from './language.ts';
 
 /**
  * The chat engine (adapted from Astra's bot runner). A bot that is called takes a turn: it
@@ -142,6 +143,8 @@ const STARTS_A_TASK = new Set([
 const MAKES = new Set(['computer_write', 'computer_open', 'share_file']);
 const PROVE_IT =
   'You made something on your computer and are about to report it, but code has not checked it. First call check_work with a command that tests the result from the raw file (count, parse, recompute, run it), not only that a file exists. Then report what passed and what the check showed.';
+const IN_GERMAN =
+  'The person writes German, but you wrote that in English. Write the same message again in German, nothing else changed (code, file names and part numbers stay as they are). No tools.';
 const CLOSE_TURN =
   'Stop here and write to the person now, without tools. They have seen none of your words from this turn: nothing you wrote is above, so write the whole answer, never "see above". What you found, or what you did and how far it got, and what is missing if it is not finished. Plain words, no plans for later unless you say it is unfinished.';
 /** When even that brings no words. A person must never be left with silence. */
@@ -1498,6 +1501,19 @@ export class ChatEngine {
   ): Promise<{ passed: boolean; error?: boolean; fatal?: boolean }> {
     const messages = await this.deps.store.messages(chat.id, TRANSCRIPT);
     const team = await this.team(chat);
+    // The language the person writes in, from their own words (not the notes Reality writes in
+    // their name, such as "Allowed your computer to reach ...").
+    const language = personLanguage(
+      messages
+        .filter((m) => m.role === 'user')
+        .map((m) => m.text)
+        .filter(
+          (t) =>
+            !/^(Allowed |Did not allow |Approved |Did not approve |Answer to |Hired |Reality was restarted)/.test(
+              t,
+            ),
+        ),
+    );
     const chatSample =
       [...messages]
         .reverse()
@@ -1598,6 +1614,12 @@ export class ChatEngine {
       mustReply
         ? `You were addressed or something new arrived, ${bot.name}. Answer the person or teammate who spoke last, briefly.`
         : `It is your turn, ${bot.name}.`,
+      // Said every turn: everything else here is English, and bots drifted into it.
+      ...(language === 'de'
+        ? [
+            'The person writes German. Write every message in German: to them and to your teammates (code, file names, part numbers and tool calls stay as they are).',
+          ]
+        : []),
       `Work through what was asked with tools, one call after the other, until it is done or you have to wait for a result; only then write a short message. The action lines above show what you already did: never repeat a step that is done, go on from where the work stands. If your last message already delivered what was asked and nothing new needs you, do not start the job again: reply only ${PASS}. If there is nothing for you to do, reply only ${PASS}.`,
     ].join('\n');
 
@@ -1633,6 +1655,7 @@ export class ChatEngine {
       let made = false;
       let proved = false;
       let askedForProof = false;
+      let rewroteInLanguage = false;
       for (let step = 0; step < MAX_STEPS + desktopSteps; step++) {
         // The person may hold this desktop (take-over): the turn waits here.
         await this.checkpoint(chat.id, bot);
@@ -1679,6 +1702,17 @@ export class ChatEngine {
             if (unproved && !askedForProof && !text.startsWith(PASS) && this.deps.computers) {
               askedForProof = true;
               convo.push({ role: 'user', content: PROVE_IT });
+              continue;
+            }
+            // A message in English to a person who writes German is said again, in German, once.
+            if (
+              language === 'de' &&
+              !rewroteInLanguage &&
+              !text.startsWith(PASS) &&
+              readsEnglish(text)
+            ) {
+              rewroteInLanguage = true;
+              convo.push({ role: 'user', content: IN_GERMAN });
               continue;
             }
             closing = text.startsWith(PASS) ? '' : text;
