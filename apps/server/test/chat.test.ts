@@ -549,6 +549,96 @@ describe('chats with bots', () => {
     expect(said).toEqual(['Die Platine läuft noch, ich warte auf das geprüfte Ergebnis.']);
   });
 
+  it('the closing line after work goes through the same guards: German, and no false "verified"', async () => {
+    const bot = await newBot(app, 'Jule');
+    const chat = (await app.inject({ url: `/api/bots/${bot.id}/chat` })).json<ChatState>();
+    // Work without words, then the closing line in English: it is asked again, in German.
+    model.script('Jule', [
+      tool('search_literature', { query: 'Strassenbaeume' }),
+      say(''),
+      say('I found one study on street trees and the result is in the chat now.'),
+      say('Ich habe eine Studie zu Straßenbäumen gefunden.'),
+    ]);
+    await app.inject({
+      method: 'POST',
+      url: `/api/chats/${chat.id}/messages`,
+      payload: { text: 'Was weiß man über Straßenbäume und Hitze? Bitte kurz.' },
+    });
+    await settle(runtime, chat.id);
+    const said = (await app.inject({ url: `/api/chats/${chat.id}` }))
+      .json<ChatState>()
+      .messages.filter((m) => m.role === 'bot')
+      .map((m) => m.text);
+    expect(said.at(-1)).toBe('Ich habe eine Studie zu Straßenbäumen gefunden.');
+  });
+
+  it('a bot does not call a board green whose task has no result yet, whatever it says further down', async () => {
+    const bot = await newBot(app, 'Hedda');
+    const chat = (await app.inject({ url: `/api/bots/${bot.id}/chat` })).json<ChatState>();
+    // A task that runs, started from this chat by the bot.
+    const task = await runtime.tasks.create('Board', { start: false });
+    await runtime.chats.store.addRun(chat.id, task.id, bot.id);
+    const id = task.id.slice(0, 8);
+    model.script('Hedda', [
+      say(
+        `Ja, das Board (${id}) ist grün: 0 DRC-Fehler, alles bestanden. Noch offen ist nur die BOM.`,
+      ),
+      say(`Nein, das Board (${id}) läuft noch, es gibt noch kein geprüftes Ergebnis.`),
+    ]);
+    await app.inject({
+      method: 'POST',
+      url: `/api/chats/${chat.id}/messages`,
+      payload: { text: 'Ist das Board fertig und geprüft?' },
+    });
+    await settle(runtime, chat.id);
+    const asked = JSON.stringify(model.calls.filter((c) => c.bot === 'Hedda').at(-1)?.messages);
+    expect(asked).toContain(`Task ${id} has no result yet`);
+    const said = (await app.inject({ url: `/api/chats/${chat.id}` }))
+      .json<ChatState>()
+      .messages.filter((m) => m.role === 'bot')
+      .map((m) => m.text);
+    expect(said.at(-1)).toBe(
+      `Nein, das Board (${id}) läuft noch, es gibt noch kein geprüftes Ergebnis.`,
+    );
+  });
+
+  it('a bot does not call work verified when the newest lab result failed its check', async () => {
+    const bot = await newBot(app, 'Mareike');
+    const chat = (await app.inject({ url: `/api/bots/${bot.id}/chat` })).json<ChatState>();
+    await runtime.chats.store.add(chat.id, {
+      role: 'card',
+      botId: bot.id,
+      card: {
+        kind: 'result',
+        taskId: 't-1',
+        request: 'BMS board',
+        status: 'completed',
+        lines: ['Problems: 6 connections open.'],
+        verified: { passed: 0, total: 1, review: 0 },
+      } as never,
+    });
+    model.script('Mareike', [
+      say('Die Platine ist fertig und verifiziert: 0 DRC-Fehler, alles geroutet.'),
+      say('Die Prüfung ist durchgefallen: 6 Verbindungen sind noch offen. Ich route sie neu.'),
+    ]);
+    await app.inject({
+      method: 'POST',
+      url: `/api/chats/${chat.id}/messages`,
+      payload: { text: 'Ist die Platine fertig?' },
+    });
+    await settle(runtime, chat.id);
+    const asked = JSON.stringify(model.calls.filter((c) => c.bot === 'Mareike').at(-1)?.messages);
+    expect(asked).toContain('did NOT pass its independent check');
+    expect(asked).toContain('6 connections open');
+    const said = (await app.inject({ url: `/api/chats/${chat.id}` }))
+      .json<ChatState>()
+      .messages.filter((m) => m.role === 'bot')
+      .map((m) => m.text);
+    expect(said).toEqual([
+      'Die Prüfung ist durchgefallen: 6 Verbindungen sind noch offen. Ich route sie neu.',
+    ]);
+  });
+
   it('chats belong to their owner', async () => {
     const authApp = buildApp(
       { ...loadConfig({ DATABASE_URL: TEST_DATABASE_URL }), AUTH: 'on' },

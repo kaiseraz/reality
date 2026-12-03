@@ -143,6 +143,14 @@ const STARTS_A_TASK = new Set([
 const MAKES = new Set(['computer_write', 'computer_open', 'share_file']);
 const PROVE_IT =
   'You made something on your computer and are about to report it, but code has not checked it. First call check_work with a command that tests the result from the raw file (count, parse, recompute, run it), not only that a file exists. Then report what passed and what the check showed.';
+/** Words that call work done or checked. */
+const CLAIMS_SUCCESS =
+  /\b(verified|verifiziert|grün|green|done and|is done|all checks pass|passes all|fertig und|ist fertig|bestanden|geprüft und|production[- ]ready|ready to (order|build|manufacture)|bestellfertig|fertigungsreif)\b/i;
+/** Words that say plainly something failed or is open. */
+const OWNS_FAILURE =
+  /\b(failed|fails|not (yet )?(verified|passed|done)|nicht (bestanden|verifiziert|fertig)|durchgefallen|fehlgeschlagen|noch nicht|noch offen|still open)\b/i;
+const NOT_VERIFIED =
+  'You called the work done or verified, but the newest lab result did NOT pass its independent check. Say that plainly: what failed and what you do next. Never call it verified or done while the check fails.';
 const IN_GERMAN =
   'The person writes German, but you wrote that in English. Write the same message again in German, nothing else changed (code, file names and part numbers stay as they are). No tools.';
 const CLOSE_TURN =
@@ -726,6 +734,36 @@ export class ChatEngine {
       woken++;
     }
     return woken;
+  }
+
+  /**
+   * What stands against a message that opens by calling the work done or checked: a task it names
+   * that has no result yet, or a newest lab result that failed its check. Only the opening sentence
+   * counts as the claim: "Ja, das Board ist grün ... noch offen ist die BOM" opens with a claim.
+   */
+  private async claimProblem(chatId: string, text: string): Promise<string | null> {
+    const opening = text.split(/(?<=[.!?])\s|\n/)[0] ?? text;
+    if (!CLAIMS_SUCCESS.test(opening) || OWNS_FAILURE.test(opening)) return null;
+    const named = [...text.matchAll(/\b([0-9a-f]{8})\b/g)].map((m) => m[1] ?? '');
+    const open = (await this.deps.store.openRuns()).filter(
+      (r) => r.chatId === chatId && named.some((id) => r.taskId.startsWith(id)),
+    );
+    if (open.length > 0) {
+      return `Task ${open[0]?.taskId.slice(0, 8)} has no result yet: it is still running, so nothing about it is checked.`;
+    }
+    return this.failedResult(chatId);
+  }
+
+  /** The newest lab result in this chat, if its independent check failed: what it says failed. */
+  private async failedResult(chatId: string): Promise<string | null> {
+    const last = (await this.deps.store.messages(chatId, 80))
+      .filter((m) => m.card?.kind === 'result')
+      .at(-1)?.card as
+      | { verified?: { passed: number; total: number }; lines?: string[]; taskId?: string }
+      | undefined;
+    if (!last?.verified || last.verified.total === 0 || last.verified.passed >= last.verified.total)
+      return null;
+    return `Task ${last.taskId ?? ''}: ${last.verified.passed} of ${last.verified.total} checks passed. ${(last.lines ?? []).slice(0, 3).join(' ').slice(0, 600)}`;
   }
 
   /**
@@ -1656,6 +1694,7 @@ export class ChatEngine {
       let proved = false;
       let askedForProof = false;
       let rewroteInLanguage = false;
+      let correctedClaim = false;
       for (let step = 0; step < MAX_STEPS + desktopSteps; step++) {
         // The person may hold this desktop (take-over): the turn waits here.
         await this.checkpoint(chat.id, bot);
@@ -1703,6 +1742,16 @@ export class ChatEngine {
               askedForProof = true;
               convo.push({ role: 'user', content: PROVE_IT });
               continue;
+            }
+            // "Done and verified" when the newest lab result failed its independent check: the claim
+            // goes back to the bot once, with what failed, before the person reads it.
+            if (!correctedClaim && !text.startsWith(PASS)) {
+              const failed = await this.claimProblem(chat.id, text);
+              if (failed) {
+                correctedClaim = true;
+                convo.push({ role: 'user', content: `${NOT_VERIFIED} ${failed}` });
+                continue;
+              }
             }
             // A message in English to a person who writes German is said again, in German, once.
             if (
@@ -1832,6 +1881,32 @@ export class ChatEngine {
           .join('')
           .trim();
         finalText = words && !words.startsWith(PASS) ? words : NO_WORDS;
+        if (words) convo.push({ role: 'assistant', content: res.content });
+      }
+      // The same two guards as at a turn's own end, for words that came another way (the closing
+      // line after work, the last steps): no "verified" against a failed check, no English to a
+      // person who writes German. One more answer, no tools.
+      if (finalText && finalText !== NO_WORDS && !finalText.startsWith(PASS)) {
+        const failed = !correctedClaim ? await this.claimProblem(chat.id, finalText) : null;
+        const fix = failed
+          ? `${NOT_VERIFIED} ${failed}`
+          : language === 'de' && !rewroteInLanguage && readsEnglish(finalText)
+            ? IN_GERMAN
+            : null;
+        if (fix) {
+          if (convo.at(-1)?.role !== 'assistant') {
+            convo.push({ role: 'assistant', content: [{ type: 'text', text: finalText }] });
+          }
+          convo.push({ role: 'user', content: `${fix} Answer with the message alone.` });
+          const res = await model.turn({ system, volatile, messages: convo, tools: [] });
+          await this.deps.usage?.record(res.model, res.usage);
+          const again = res.content
+            .filter((b): b is Extract<Block, { type: 'text' }> => b.type === 'text')
+            .map((b) => b.text)
+            .join('')
+            .trim();
+          if (again && !again.startsWith(PASS)) finalText = again;
+        }
       }
       // A model that may not think aloud says its thoughts first ("I have enough material.
       // Here's the answer:"): the person gets the answer, not the thoughts.
