@@ -60,6 +60,7 @@ CHIPS = {
     "LM358": {"1": "OUT1", "2": "IN1-", "3": "IN1+", "4": "GND", "5": "IN2+", "6": "IN2-", "7": "OUT2", "8": "V+"},
     "NE555": {"1": "GND", "2": "TRIG", "3": "OUT", "4": "RESET", "5": "CV", "6": "THR", "7": "DIS", "8": "VCC"},
     "MCP73831": {"1": "STAT", "2": "VSS", "3": "VBAT", "4": "VDD", "5": "PROG"},
+    "BQ76920": {"1": "DSG", "2": "CHG", "3": "VSS", "4": "SDA", "5": "SCL", "6": "TS1", "7": "CAP1", "8": "REGOUT", "9": "REGSRC", "10": "BAT", "11": "NC", "12": "VC5", "13": "VC4", "14": "VC3", "15": "VC2", "16": "VC1", "17": "VC0", "18": "SRP", "19": "SRN", "20": "ALERT"},
     "ATMEGA1284": {"1": "MOSI", "2": "MISO", "3": "SCK", "4": "RESET", "5": "VCC", "6": "GND", "7": "XTAL2", "8": "XTAL1", "17": "VCC", "18": "GND", "27": "AVCC", "28": "GND", "29": "AREF", "38": "VCC", "39": "GND"},
 }
 # The pins above are the TQFP and QFN numbers; a chip in another package has its own, by its datasheet.
@@ -73,7 +74,7 @@ MCU_ADC_DIP = {str(40 - k): "ADC%d" % k for k in range(8)}
 FETS = {"BSC060N10": 100.0}
 # A chip is known by its part number wherever it stands in the value ("MCU1284P", "U_MP1584EN"):
 # renamed, it is still judged by its datasheet, not waved through as unknown.
-PART_NUMBERS = {"ATMEGA1284": "1284", "MP1584": "1584", "IR2104": "2104", "LM358": "358", "NE555": "555", "MCP73831": "73831", "AMS1117": "1117"}
+PART_NUMBERS = {"BQ76920": "76920", "ATMEGA1284": "1284", "MP1584": "1584", "IR2104": "2104", "LM358": "358", "NE555": "555", "MCP73831": "73831", "AMS1117": "1117"}
 def _chip(p):
     v = (p.value or "").upper()
     known = next((k for k in CHIPS if v.startswith(k)), None)
@@ -109,6 +110,7 @@ for p in parts:
     chip = _chip(p)
     if chip:
         for pin, name in _pinmap(chip, p.ref).items():
+            if name == "NC": continue
             # Without a crystal the ATmega runs on its internal oscillator: both XTAL pins open is a choice.
             if chip == "ATMEGA1284" and name in ("XTAL1", "XTAL2") and _on(p.ref, chip, "XTAL1") is None and _on(p.ref, chip, "XTAL2") is None:
                 continue
@@ -289,6 +291,50 @@ for p in parts:
                 ma = 1000.0 / ohms * 1000.0
                 if _judge(15 <= ma <= 500, "%s charge current range" % p.ref, "%s charges at %.0f mA (R_PROG %s)" % (p.ref, ma, rp[0].value), "%s would charge at %.0f mA with R_PROG %s; the MCP73831 does 15 to 500 mA" % (p.ref, ma, rp[0].value)):
                     ERC_NOTES.append("%s charges at %.0f mA" % (p.ref, ma))
+
+    elif chip == "BQ76920":
+        # TI BQ76920, a 3- to 5-cell monitor (datasheet SLUSBK2I): every cell input through an RC filter;
+        # for 4 cells VC4 shorted to VC3, for 3 cells VC4-VC3-VC2 (table 9-2); capacitors on CAP1 and
+        # REGOUT; a thermistor or pull-down on TS1; BAT filtered, 6 to 25 V; low-side N-FETs on DSG and
+        # CHG; OCD at most 100 mV and SCD at most 200 mV across the sense resistor.
+        g = lambda k: _on(p.ref, chip, k)
+        _judge(g("VSS") == GROUND, "%s ground" % p.ref, "%s VSS is on ground" % p.ref, "%s VSS is on %s" % (p.ref, g("VSS")))
+        vc = [g("VC%d" % i) for i in range(6)]
+        if all(v is not None for v in vc):
+            shorts = [i for i in range(5) if vc[i + 1] == vc[i]]
+            cells = 5 - len(shorts)
+            allowed = {5: [], 4: [3], 3: [2, 3]}
+            if _judge(allowed.get(cells) == shorts, "%s cell inputs" % p.ref, "%s monitors %d cells, its cell inputs wired as TI's table 9-2 says" % (p.ref, cells),
+                      "%s cell inputs: TI's table 9-2 shorts VC4 to VC3 for 4 cells, and VC4, VC3, VC2 together for 3 cells (VC0 is cell 1 minus, VC5 the top cell plus); here %s" % (
+                          p.ref, ", ".join("VC%d=VC%d" % (i + 1, i) for i in shorts) or "no input is shorted")):
+                ERC_NOTES.append("%s monitors %d cells in series" % (p.ref, cells))
+            unfiltered = [n for n in sorted(set(vc)) if not (any(_is(q, "R") for q, _ in _parts_on(n)) and any(_is(q, "C") for q, _ in _parts_on(n)))]
+            _judge(not unfiltered, "%s cell filters" % p.ref, "%s has an RC filter on every cell input" % p.ref,
+                   "%s cell inputs %s have no RC filter: TI asks a series resistor (40 to 1000 ohm) and a capacitor (0.1 to 10 uF) on each" % (p.ref, ", ".join(unfiltered)))
+        bat = g("BAT")
+        _rail_between("%s supply" % p.ref, bat, 6.0, 25.0, p.ref)
+        _judge(bool(_between(bat, GROUND, "C")), "%s BAT filter" % p.ref, "%s BAT has its filter capacitor" % p.ref, "%s BAT needs its filter: a capacitor to VSS (1 to 40 uF) behind a resistor (40 to 1000 ohm) from the top cell" % p.ref)
+        for name, what in (("CAP1", "1 uF"), ("REGOUT", "1 to 4.7 uF")):
+            _judge(bool(_between(g(name), GROUND, "C")), "%s %s capacitor" % (p.ref, name), "%s %s has its capacitor" % (p.ref, name), "%s %s needs a capacitor to VSS (%s): the datasheet says one must be installed" % (p.ref, name, what))
+        _judge(bool(_between(g("TS1"), GROUND, "R", "NTC", "TH")), "%s thermistor" % p.ref, "%s TS1 has its thermistor or pull-down to VSS" % p.ref, "%s TS1 needs a 10 k thermistor (103AT) or a pull-down to VSS: the chip boots on its rising edge" % p.ref)
+        srp, srn = g("SRP"), g("SRN")
+        _judge(bool(srp and srn and _between(srp, srn, "C")), "%s sense filter" % p.ref, "%s has a capacitor across SRP and SRN" % p.ref, "%s needs a filter on the current sense: a capacitor across SRP and SRN, fed through 100 to 1000 ohm from each end of the sense resistor" % p.ref)
+        if srp and srn:
+            ends_p, ends_n = _through_r(srp), _through_r(srn)
+            shunt = next((q for q in parts if _is(q, "R") and len(q.pads) == 2 and (_value(q.value) or 1) < 1.0 and (
+                (_two(q)[0] in ends_p and _two(q)[1] in ends_n) or (_two(q)[1] in ends_p and _two(q)[0] in ends_n))), None)
+            if _judge(shunt is not None, "%s sense resistor" % p.ref, "%s senses current across %s" % (p.ref, shunt.ref if shunt else ""), "%s SRP and SRN reach no sense resistor (under 1 ohm) between them" % p.ref):
+                ohms = _value(shunt.value)
+                load = max([float(a) for a in (P.get("currents") or {}).values()] or [0.0])
+                if ohms and load:
+                    ocd, scd = 0.100 / ohms, 0.200 / ohms
+                    _judge(ocd >= load, "%s overcurrent range" % p.ref, "%s can trip overcurrent up to %.0f A (100 mV across %s), above the %g A load" % (p.ref, ocd, shunt.value, load),
+                           "%s: across %s the highest overcurrent threshold (100 mV) is %.1f A, below the %g A load; a smaller sense resistor" % (p.ref, shunt.value, ocd, load))
+                    ERC_NOTES.append("%s short-circuit trip up to %.0f A (200 mV across %s), after 70 to 400 us" % (p.ref, scd, shunt.value))
+        for name in ("DSG", "CHG"):
+            net = g(name)
+            fet = next((f for f in parts if (f.value or "").upper() in FETS and _net_of(f.ref, "4") in _through_r(net)), None) if net else None
+            _judge(fet is not None, "%s %s" % (p.ref, name), "%s %s drives %s" % (p.ref, name, fet.ref if fet else ""), "%s %s reaches no MOSFET gate: it drives the low-side N-channel FET" % (p.ref, name))
 
 for p in parts:
     if _is(p, "LED") and len(p.pads) == 2:

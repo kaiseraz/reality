@@ -1,0 +1,373 @@
+{
+ "title": "BMS 4S BQ76920 - Test",
+ "board": {
+  "width_mm": 60,
+  "height_mm": 45
+ },
+ "parts": [
+  {
+   "ref": "J1",
+   "footprint": "XT60",
+   "value": "Akku 4S",
+   "edge": "left"
+  },
+  {
+   "ref": "J2",
+   "footprint": "XT60",
+   "value": "Last",
+   "edge": "right"
+  },
+  {
+   "ref": "J3",
+   "footprint": "JSTXH5",
+   "value": "Balancer",
+   "edge": "top"
+  },
+  {
+   "ref": "J4",
+   "footprint": "HEADER4",
+   "value": "I2C",
+   "edge": "bottom"
+  },
+  {
+   "ref": "U1",
+   "footprint": "TSSOP20",
+   "value": "BQ76920"
+  },
+  {
+   "ref": "R1",
+   "footprint": "R0603",
+   "value": "1k"
+  },
+  {
+   "ref": "R2",
+   "footprint": "R0603",
+   "value": "1k"
+  },
+  {
+   "ref": "R3",
+   "footprint": "R0603",
+   "value": "1k"
+  },
+  {
+   "ref": "R4",
+   "footprint": "R0603",
+   "value": "1k"
+  },
+  {
+   "ref": "R5",
+   "footprint": "R0603",
+   "value": "1k"
+  },
+  {
+   "ref": "C1",
+   "footprint": "C0603",
+   "value": "100nF"
+  },
+  {
+   "ref": "C2",
+   "footprint": "C0603",
+   "value": "100nF"
+  },
+  {
+   "ref": "C3",
+   "footprint": "C0603",
+   "value": "100nF"
+  },
+  {
+   "ref": "C4",
+   "footprint": "C0603",
+   "value": "100nF"
+  },
+  {
+   "ref": "R6",
+   "footprint": "R0603",
+   "value": "100"
+  },
+  {
+   "ref": "C6",
+   "footprint": "C0805",
+   "value": "10uF"
+  },
+  {
+   "ref": "C7",
+   "footprint": "C0603",
+   "value": "1uF"
+  },
+  {
+   "ref": "C8",
+   "footprint": "C0805",
+   "value": "4.7uF"
+  },
+  {
+   "ref": "R7",
+   "footprint": "R0603",
+   "value": "10k NTC"
+  },
+  {
+   "ref": "RS1",
+   "footprint": "R2512",
+   "value": "2m"
+  },
+  {
+   "ref": "R8",
+   "footprint": "R0603",
+   "value": "100"
+  },
+  {
+   "ref": "R9",
+   "footprint": "R0603",
+   "value": "100"
+  },
+  {
+   "ref": "C9",
+   "footprint": "C0603",
+   "value": "100nF"
+  },
+  {
+   "ref": "Q1",
+   "footprint": "PQFN5X6",
+   "value": "BSC060N10"
+  },
+  {
+   "ref": "Q2",
+   "footprint": "PQFN5X6",
+   "value": "BSC060N10"
+  },
+  {
+   "ref": "R10",
+   "footprint": "R0603",
+   "value": "1k"
+  },
+  {
+   "ref": "R11",
+   "footprint": "R0603",
+   "value": "1k"
+  }
+ ],
+ "nets": [
+  {
+   "name": "BATP",
+   "class": "power",
+   "pins": [
+    "J1.1",
+    "J2.1",
+    "J3.5",
+    "R5.1",
+    "R6.1"
+   ]
+  },
+  {
+   "name": "GND",
+   "class": "power",
+   "pins": [
+    "J1.2",
+    "J3.1",
+    "R1.1",
+    "C6.2",
+    "C7.2",
+    "C8.2",
+    "R7.2",
+    "U1.3",
+    "RS1.1",
+    "R8.1",
+    "J4.4"
+   ]
+  },
+  {
+   "name": "B1",
+   "pins": [
+    "J3.2",
+    "R2.1"
+   ]
+  },
+  {
+   "name": "B2",
+   "pins": [
+    "J3.3",
+    "R3.1"
+   ]
+  },
+  {
+   "name": "B3",
+   "pins": [
+    "J3.4",
+    "R4.1"
+   ]
+  },
+  {
+   "name": "VCF0",
+   "pins": [
+    "R1.2",
+    "U1.17",
+    "C1.2"
+   ]
+  },
+  {
+   "name": "VCF1",
+   "pins": [
+    "R2.2",
+    "U1.16",
+    "C1.1",
+    "C2.2"
+   ]
+  },
+  {
+   "name": "VCF2",
+   "pins": [
+    "R3.2",
+    "U1.15",
+    "C2.1",
+    "C3.2"
+   ]
+  },
+  {
+   "name": "VCF3",
+   "pins": [
+    "R4.2",
+    "U1.14",
+    "U1.13",
+    "C3.1",
+    "C4.2"
+   ]
+  },
+  {
+   "name": "VCF4",
+   "pins": [
+    "R5.2",
+    "U1.12",
+    "C4.1"
+   ]
+  },
+  {
+   "name": "VBATF",
+   "pins": [
+    "R6.2",
+    "U1.10",
+    "U1.9",
+    "C6.1"
+   ]
+  },
+  {
+   "name": "CAP1",
+   "pins": [
+    "U1.7",
+    "C7.1"
+   ]
+  },
+  {
+   "name": "REGOUT",
+   "pins": [
+    "U1.8",
+    "C8.1"
+   ]
+  },
+  {
+   "name": "TS1",
+   "pins": [
+    "U1.6",
+    "R7.1"
+   ]
+  },
+  {
+   "name": "SNS_LOW",
+   "class": "power",
+   "pins": [
+    "RS1.2",
+    "R9.1",
+    "Q1.1",
+    "Q1.2",
+    "Q1.3"
+   ]
+  },
+  {
+   "name": "SRPF",
+   "pins": [
+    "R8.2",
+    "U1.18",
+    "C9.1"
+   ]
+  },
+  {
+   "name": "SRNF",
+   "pins": [
+    "R9.2",
+    "U1.19",
+    "C9.2"
+   ]
+  },
+  {
+   "name": "MID",
+   "class": "power",
+   "pins": [
+    "Q1.5",
+    "Q2.5"
+   ]
+  },
+  {
+   "name": "PACKN",
+   "class": "power",
+   "pins": [
+    "Q2.1",
+    "Q2.2",
+    "Q2.3",
+    "J2.2"
+   ]
+  },
+  {
+   "name": "DSG",
+   "pins": [
+    "U1.1",
+    "R10.1"
+   ]
+  },
+  {
+   "name": "GATE_D",
+   "pins": [
+    "R10.2",
+    "Q1.4"
+   ]
+  },
+  {
+   "name": "CHG",
+   "pins": [
+    "U1.2",
+    "R11.1"
+   ]
+  },
+  {
+   "name": "GATE_C",
+   "pins": [
+    "R11.2",
+    "Q2.4"
+   ]
+  },
+  {
+   "name": "SDA",
+   "pins": [
+    "U1.4",
+    "J4.1"
+   ]
+  },
+  {
+   "name": "SCL",
+   "pins": [
+    "U1.5",
+    "J4.2"
+   ]
+  },
+  {
+   "name": "ALERT",
+   "pins": [
+    "U1.20",
+    "J4.3"
+   ]
+  }
+ ],
+ "rails": {
+  "BATP": 16.8,
+  "VBATF": 16.8
+ },
+ "routing_seconds": 60,
+ "step_model": false
+}

@@ -261,6 +261,23 @@ describe.skipIf(!hasImage)('pcb design in KiCad 9 (database, board image)', () =
     expect(sim?.detail).toMatch(/on DIP footprints it is pin 1/);
   }, 300_000);
 
+  it('builds a 4S battery monitor on the BQ76920 and judges it by TI’s datasheet', async () => {
+    const params = JSON.parse(
+      await readFile(new URL('./fixtures/bms-bq76920.json', import.meta.url), 'utf8'),
+    ) as Record<string, unknown>;
+    const { sim, checks } = await design(params);
+    expect(sim?.status, sim?.detail).toBe('done');
+    const s = sim?.summary as Record<string, unknown>;
+    expect(s.unconnected_items).toBe(0);
+    expect(s.drc_violations).toBe(0);
+    const electrical = s.electrical as { passed: boolean; notes: string[]; not_covered: string[] };
+    expect(electrical.passed).toBe(true);
+    expect(electrical.not_covered).toEqual([]);
+    // Four cells: VC4 shorted to VC3, as TI's table 9-2 says.
+    expect(electrical.notes).toContain('U1 monitors 4 cells in series');
+    expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
+  }, 900_000);
+
   it('builds a USB-C LiPo charger from library parts and judges the MCP73831 by its datasheet', async () => {
     const params = JSON.parse(
       await readFile(new URL('./fixtures/charger-usbc.json', import.meta.url), 'utf8'),
