@@ -639,6 +639,34 @@ describe('chats with bots', () => {
     ]);
   });
 
+  it('a reply wakes the teammate who asked, without an @', async () => {
+    const ada = await newBot(app, 'Ada');
+    const bo = await newBot(app, 'Bo');
+    const chat = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/chats',
+        payload: { title: 'Datasheet', botIds: [ada.id, bo.id] },
+      })
+    ).json<ChatState>();
+    model.script('Ada', [say('@Bo wo liegt das Datenblatt für den Review?')]);
+    model.script('Bo', [say('Es liegt im Projektordner unter tps54331.txt, als Text.')]);
+    model.script('Ada', [say('Danke, damit prüfe ich das Regelpaket jetzt Pin für Pin.')]);
+    await app.inject({
+      method: 'POST',
+      url: `/api/chats/${chat.id}/messages`,
+      payload: { text: '@Ada prüf bitte das Regelpaket von Bo.' },
+    });
+    await settle(runtime, chat.id);
+    const said = (await app.inject({ url: `/api/chats/${chat.id}` }))
+      .json<ChatState>()
+      .messages.filter((m) => m.role === 'bot')
+      .map((m) => m.text);
+    expect(said).toContain('Es liegt im Projektordner unter tps54331.txt, als Text.');
+    // Bo answered Ada without naming her: Ada was woken all the same.
+    expect(said.at(-1)).toBe('Danke, damit prüfe ich das Regelpaket jetzt Pin für Pin.');
+  });
+
   it('chats belong to their owner', async () => {
     const authApp = buildApp(
       { ...loadConfig({ DATABASE_URL: TEST_DATABASE_URL }), AUTH: 'on' },

@@ -1920,9 +1920,15 @@ export class ChatEngine {
       // first word after the person spoke is an answer, and so is a reply to its @Name.
       const sincePerson = messages.slice(messages.findLastIndex((m) => m.role === 'user') + 1);
       const spoken = sincePerson.findLast((m) => m.role === 'bot');
+      // Also an answer: going on with a teammate who just answered what this bot asked them.
+      const asked = sincePerson.findLast((m) => m.role === 'bot' && m.botId === bot.id);
       const answers =
         !sincePerson.some((m) => m.role === 'bot' && m.botId === bot.id) ||
-        (spoken !== undefined && mentions(spoken.text, team).some((x) => x.id === bot.id));
+        (spoken !== undefined && mentions(spoken.text, team).some((x) => x.id === bot.id)) ||
+        (spoken !== undefined &&
+          asked !== undefined &&
+          spoken.id > asked.id &&
+          mentions(asked.text, team).some((x) => x.id === spoken.botId));
       const toNobody =
         chat.kind === 'group' && bot.role !== 'lead' && addressed.length === 0 && !answers;
       if (finalText && toNobody) {
@@ -1955,6 +1961,18 @@ export class ChatEngine {
         }
         for (const b of addressed) {
           this.queue(chat.id, b.id, true);
+        }
+        // A reply goes back to whoever asked, @Name or not: the lead asked for a datasheet, the
+        // engineer answered "it is in the folder" without one, and nobody woke for eleven minutes.
+        const asker =
+          spoken &&
+          spoken.botId &&
+          spoken.botId !== bot.id &&
+          mentions(spoken.text, team).some((x) => x.id === bot.id)
+            ? spoken.botId
+            : null;
+        if (asker && !addressed.some((x) => x.id === asker) && team.some((b) => b.id === asker)) {
+          this.queue(chat.id, asker, true);
         }
       }
       // The room's second voice: only when the answer handed nothing to a teammate (an
