@@ -328,9 +328,13 @@ for p in parts:
                 load = max([float(a) for a in (P.get("currents") or {}).values()] or [0.0])
                 if ohms and load:
                     ocd, scd = 0.100 / ohms, 0.200 / ohms
-                    _judge(ocd >= load, "%s overcurrent range" % p.ref, "%s can trip overcurrent up to %.0f A (100 mV across %s), above the %g A load" % (p.ref, ocd, shunt.value, load),
-                           "%s: across %s the highest overcurrent threshold (100 mV) is %.1f A, below the %g A load; a smaller sense resistor" % (p.ref, shunt.value, ocd, load))
-                    ERC_NOTES.append("%s short-circuit trip up to %.0f A (200 mV across %s), after 70 to 400 us" % (p.ref, scd, shunt.value))
+                    # The currents size the copper, so they are the peak: the short-circuit trip (200 mV,
+                    # after 70 to 400 us) must reach above it. The overcurrent trip (100 mV) waits up to 1.28 s,
+                    # so a peak above it is fine if shorter than that, a continuous current is not: a note.
+                    _judge(scd > load, "%s short-circuit range" % p.ref, "%s can trip a short circuit up to %.0f A (200 mV across %s), above the %g A peak" % (p.ref, scd, shunt.value, load),
+                           "%s: across %s the highest short-circuit threshold (200 mV) is %.1f A, not above the %g A peak, so the chip cannot tell a short from the load; a smaller sense resistor" % (p.ref, shunt.value, scd, load))
+                    ERC_NOTES.append("%s overcurrent trip up to %.1f A (100 mV across %s, after 8 ms to 1.28 s)%s" % (
+                        p.ref, ocd, shunt.value, "" if ocd >= load else ": a %g A peak must be shorter than the overcurrent delay, or it trips" % load))
         for name in ("DSG", "CHG"):
             net = g(name)
             fet = next((f for f in parts if (f.value or "").upper() in FETS and _net_of(f.ref, "4") in _through_r(net)), None) if net else None
