@@ -1347,15 +1347,14 @@ export class ChatEngine {
     }
     r.queue = [...skipped, ...r.queue];
     // Bots with open board tasks keep going on their own, a few times each, unless they
-    // asked the user something: then they wait for the answer.
+    // asked the user something: then they wait for the answer. A site they asked to reach is not
+    // such a question: they go on with what does not need it.
     const tasks = await this.deps.store.tasks(chat.id);
     const asking = new Set(
       (await this.deps.store.messages(chat.id))
         .filter(
           (m) =>
-            ((m.card?.kind === 'question' ||
-              m.card?.kind === 'access' ||
-              m.card?.kind === 'team') &&
+            ((m.card?.kind === 'question' || m.card?.kind === 'team') &&
               m.card.status === 'open') ||
             (m.card?.kind === 'contract' && m.card.status === 'review'),
         )

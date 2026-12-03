@@ -1658,15 +1658,23 @@ ${page.text.slice(0, 20_000)}${
         });
         return { text: `${domain} is now allowed for your computer. Keep working.` };
       }
-      await card({
-        kind: 'access',
-        domain,
-        reason: str(input.reason, 300) || 'needed for its work',
-        status: 'open',
-      });
+      // Asked once: a second card for the same domain (seen: two within fifteen seconds) is noise.
+      const asked = (await deps.store.messages(chat.id)).some(
+        (m) => m.card?.kind === 'access' && m.card.status === 'open' && m.card.domain === domain,
+      );
+      if (!asked) {
+        await card({
+          kind: 'access',
+          domain,
+          reason: str(input.reason, 300) || 'needed for its work',
+          status: 'open',
+        });
+      }
+      // Not a question the work waits on: a site is one source among others. The bot goes on with
+      // everything that does not need it (a team stood still for eighteen minutes on one such card)
+      // and is told when the person allows it.
       return {
-        text: `Asked the person to allow ${domain}. Work on what does not need it meanwhile.`,
-        waiting: true,
+        text: `${asked ? `You already asked the person to allow ${domain}; the card is still open` : `Asked the person to allow ${domain}`}. Do not wait for it: go on now with everything that does not need it, and mark what you could not check there as unchecked. You are told when it is allowed.`,
       };
     }
 
