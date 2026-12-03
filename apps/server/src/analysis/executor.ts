@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { ChipPacks } from '../lab/chip-packs.ts';
 import { readFile } from 'node:fs/promises';
 import Papa from 'papaparse';
 import type { PlanStep } from '@reality/schemas';
@@ -101,6 +102,8 @@ export interface ExecutorDeps {
   runs?: RunStore;
   /** Binary step results such as CAD assemblies and meshes. */
   files?: FileStore;
+  /** Chip rule packs: a board that held a draft pack's rules is recorded as its trial. */
+  chipPacks?: Pick<ChipPacks, 'recordTrial'>;
   /** Literature, knowledge and cited answers (research-agent steps). */
   research?: Omit<ResearchDeps, 'artifacts' | 'runs' | 'onArtifact' | 'image'>;
 }

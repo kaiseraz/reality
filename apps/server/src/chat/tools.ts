@@ -1,4 +1,5 @@
 ﻿import { createHash } from 'node:crypto';
+import { ChipPackInput, type ChipPacks } from '../lab/chip-packs.ts';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -474,6 +475,50 @@ export const TOOLS: ToolSpec[] = [
     ]),
   },
   {
+    name: 'propose_chip_rules',
+    description:
+      "Teaches the electrical check a chip it does not know, from the chip's datasheet: its pins by number for one package, and rules as data (no code), each with why and the page. Read the datasheet first (its pin table and typical application). Rule kinds: ground {pins}, supply {pin, min, max volts}, cap_to_ground {pin}, decoupling {pin} (capacitor to ground within 15 mm), cap_between {a, b}, resistor_to_ground {pin}, resistor_between {a, b}, same_net {pins}, drives_gate {pin} (reaches a MOSFET gate), may_be_open {pins}. Pin names in rules are the names in your pin table. It starts as a draft that judges only your own boards; it becomes active for everyone once a board you built with it held all its rules (build one: the datasheet's typical application is the best trial) AND another bot reviewed it against the datasheet (review_chip_rules). Built-in chips keep their own rules.",
+    input_schema: obj(
+      {
+        part: { type: 'string', description: 'Part number as the value names it, e.g. TPS54331.' },
+        package: {
+          type: 'string',
+          description: 'Footprint kind the pin numbers are for, e.g. SOIC8, TSSOP20, QFN16.',
+        },
+        pins: {
+          type: 'object',
+          description: 'Pin number to name, every pin of the package: {"1": "BOOT", "2": "VIN"}.',
+        },
+        rules: { type: 'array', items: { type: 'object' } },
+        source: {
+          type: 'object',
+          description:
+            '{url, title, pages}: where the datasheet is and the pages the pins and rules come from.',
+        },
+      },
+      ['part', 'package', 'pins', 'rules', 'source'],
+    ),
+  },
+  {
+    name: 'review_chip_rules',
+    description:
+      "Reviews a teammate's chip rule pack against the datasheet it cites: open the datasheet yourself, compare every pin number and every rule. Approve only if all are right; otherwise reject and say which pin or rule is wrong and what the datasheet says. You cannot review your own pack.",
+    input_schema: obj(
+      {
+        id: { type: 'string' },
+        approve: { type: 'boolean' },
+        note: { type: 'string', description: 'What you compared, and what is wrong if anything.' },
+      },
+      ['id', 'approve', 'note'],
+    ),
+  },
+  {
+    name: 'list_chip_rules',
+    description:
+      'The chip rule packs bots wrote for this person: part, package, status (draft, active), whether its trial board held, who reviewed it.',
+    input_schema: obj({}, []),
+  },
+  {
     name: 'read_page',
     description: 'Reads a page (a shared Markdown document) by its title.',
     input_schema: obj({ title: { type: 'string' } }, ['title']),
@@ -667,6 +712,9 @@ export const TOOL_PRESENCE: Record<string, ['working' | 'searching' | 'reading',
   computer_input: ['working', 'operates its desktop'],
   recheck_board: ['working', 'checks the edited board'],
   ask_access: ['working', 'opens web access'],
+  propose_chip_rules: ['working', 'teaches the check a chip'],
+  review_chip_rules: ['working', 'reviews chip rules'],
+  list_chip_rules: ['working', 'looks at the chip rules'],
   check_work: ['working', 'checks its work'],
   create_routine: ['working', 'sets up a routine'],
   list_routines: ['working', 'looks at the routines'],
@@ -697,6 +745,8 @@ export interface ToolDeps extends AttachDeps {
   teamMemory?: TeamMemory;
   /** Where a bot's lessons are kept across its jobs. */
   bots?: BotService;
+  /** Chip rule packs bots write from datasheets for the electrical check. */
+  chipPacks?: ChipPacks;
 }
 
 /**
@@ -1675,6 +1725,58 @@ ${page.text.slice(0, 20_000)}${
       // and is told when the person allows it.
       return {
         text: `${asked ? `You already asked the person to allow ${domain}; the card is still open` : `Asked the person to allow ${domain}`}. Do not wait for it: go on now with everything that does not need it, and mark what you could not check there as unchecked. You are told when it is allowed.`,
+      };
+    }
+
+    case 'propose_chip_rules': {
+      if (!deps.chipPacks) return { text: 'Chip rules are not available here.', isError: true };
+      const parsed = ChipPackInput.safeParse(input);
+      if (!parsed.success) {
+        return {
+          text: `The pack is not valid: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'pack'}: ${i.message}`).join('; ')}`,
+          isError: true,
+        };
+      }
+      const pack = await deps.chipPacks.propose(chat.ownerId, bot.id, parsed.data);
+      return {
+        text: `Draft rule pack ${pack.id.slice(0, 8)} for ${pack.part} (${pack.package}): ${Object.keys(pack.pins).length} pins, ${pack.rules.length} rules. It judges only your own boards for now. Next: build a board with this chip (its datasheet's typical application is the best trial); when that board holds all the rules, and a teammate has approved it with review_chip_rules ${pack.id.slice(0, 8)}, it judges everyone's boards.`,
+      };
+    }
+
+    case 'review_chip_rules': {
+      if (!deps.chipPacks) return { text: 'Chip rules are not available here.', isError: true };
+      const note = str(input.note, 2000).trim();
+      if (note.length < 20)
+        return { text: 'Say in the note what you compared against the datasheet.', isError: true };
+      const out = await deps.chipPacks.review(
+        str(input.id, 80).trim(),
+        bot.id,
+        input.approve === true,
+        note,
+      );
+      if (!out.ok) return { text: out.reason, isError: true };
+      const p = out.pack;
+      return {
+        text:
+          p.status === 'active'
+            ? `${p.part} rules are active now: they judge every board of this person.`
+            : p.status === 'rejected'
+              ? `Rejected. The author is told what is wrong.`
+              : `Approved. It becomes active once a board built with it holds all its rules (no trial yet).`,
+      };
+    }
+
+    case 'list_chip_rules': {
+      if (!deps.chipPacks) return { text: 'Chip rules are not available here.', isError: true };
+      const all = await deps.chipPacks.list(chat.ownerId);
+      if (all.length === 0) return { text: 'No chip rule packs yet.' };
+      return {
+        text: all
+          .map(
+            (p) =>
+              `${p.id.slice(0, 8)} ${p.part} (${p.package}) ${p.status}: ${p.rules.length} rules; trial ${p.trialTask ? `held (${p.trialTask.slice(0, 8)})` : 'not yet'}; review ${p.reviewerBot ? 'done' : 'not yet'}${p.reviewNote ? ` — "${p.reviewNote.slice(0, 160)}"` : ''}`,
+          )
+          .join('\n'),
       };
     }
 

@@ -75,12 +75,30 @@ FETS = {"BSC060N10": 100.0}
 # A chip is known by its part number wherever it stands in the value ("MCU1284P", "U_MP1584EN"):
 # renamed, it is still judged by its datasheet, not waved through as unknown.
 PART_NUMBERS = {"BQ76920": "76920", "ATMEGA1284": "1284", "MP1584": "1584", "IR2104": "2104", "LM358": "358", "NE555": "555", "MCP73831": "73831", "AMS1117": "1117"}
+# Chip rule packs: what bots read in datasheets, as data (Reality put them on this job; a bot
+# cannot). Their pins join the table and their rules are judged below; a built-in chip keeps its own.
+PACK_RULES = {}
+PACK_INFO = {}
+for _pk in (P.get("chip_packs") or []):
+    _name = str(_pk.get("part", "")).upper()
+    if not _name or _name in CHIPS: continue
+    CHIPS[_name] = {str(k): str(v) for k, v in (_pk.get("pins") or {}).items()}
+    PACK_RULES[_name] = list(_pk.get("rules") or [])
+    PACK_INFO[_name] = {"id": _pk.get("id"), "status": _pk.get("status"), "package": str(_pk.get("package", "")).upper(),
+                        "title": (_pk.get("source") or {}).get("title", "its datasheet"), "pages": (_pk.get("source") or {}).get("pages", "")}
+    _digits = re.sub(r"[^0-9]", "", _name)
+    if len(_digits) >= 3: PART_NUMBERS.setdefault(_name, _digits)
+PACK_STATS = {}
 def _chip(p):
     v = (p.value or "").upper()
     known = next((k for k in CHIPS if v.startswith(k)), None)
-    if known or len(p.pads) < 3: return known
-    compact = re.sub(r"[^A-Z0-9]", "", v)
-    return next((k for k, n in PART_NUMBERS.items() if re.search(r"(?<!\d)%s(?!\d)" % n, compact)), None)
+    if not known and len(p.pads) >= 3:
+        compact = re.sub(r"[^A-Z0-9]", "", v)
+        known = next((k for k, n in PART_NUMBERS.items() if re.search(r"(?<!\d)%s(?!\d)" % n, compact)), None)
+    # A pack holds for the package its pin numbers are from: in another one its numbers mean nothing.
+    if known in PACK_INFO and not p.fp.upper().startswith(PACK_INFO[known]["package"]):
+        return None
+    return known
 def _package(ref):
     q = refs.get(ref)
     return q.fp.upper() if q is not None else ""
@@ -111,6 +129,7 @@ for p in parts:
     if chip:
         for pin, name in _pinmap(chip, p.ref).items():
             if name == "NC": continue
+            if chip in PACK_RULES and any(r.get("kind") == "may_be_open" and name in r.get("pins", []) for r in PACK_RULES[chip]): continue
             # Without a crystal the ATmega runs on its internal oscillator: both XTAL pins open is a choice.
             if chip == "ATMEGA1284" and name in ("XTAL1", "XTAL2") and _on(p.ref, chip, "XTAL1") is None and _on(p.ref, chip, "XTAL2") is None:
                 continue
@@ -292,6 +311,53 @@ for p in parts:
                 if _judge(15 <= ma <= 500, "%s charge current range" % p.ref, "%s charges at %.0f mA (R_PROG %s)" % (p.ref, ma, rp[0].value), "%s would charge at %.0f mA with R_PROG %s; the MCP73831 does 15 to 500 mA" % (p.ref, ma, rp[0].value)):
                     ERC_NOTES.append("%s charges at %.0f mA" % (p.ref, ma))
 
+    elif chip in PACK_RULES:
+        info = PACK_INFO[chip]
+        cite = "%s, %s" % (info["title"], info["pages"]) if info["pages"] else info["title"]
+        stats = PACK_STATS.setdefault(info["id"], {"part": chip, "status": info["status"], "refs": [], "passed": 0, "failed": 0})
+        stats["refs"].append(p.ref)
+        def _pk_judge(ok, rule, good, bad, why):
+            _judge(ok, rule, "%s (%s)" % (good, cite), "%s: %s (%s)" % (bad, why, cite))
+            stats["passed" if ok else "failed"] += 1
+        on = lambda name: _on(p.ref, chip, name)
+        for r in PACK_RULES[chip]:
+            k, why = r.get("kind"), r.get("why", "")
+            if k == "ground":
+                off = [x for x in r.get("pins", []) if on(x) != GROUND]
+                _pk_judge(not off, "%s ground" % p.ref, "%s %s on ground" % (p.ref, "/".join(r.get("pins", []))), "%s %s not on ground" % (p.ref, "/".join(off)), why)
+            elif k == "supply":
+                v = RAILS.get(on(r.get("pin")))
+                lo, hi = float(r.get("min", 0)), float(r.get("max", 0))
+                _pk_judge(v is not None and lo <= v <= hi, "%s %s supply" % (p.ref, r.get("pin")),
+                          "%s %s at %s V (allowed %g to %g V)" % (p.ref, r.get("pin"), v, lo, hi),
+                          "%s %s: nothing says what voltage its net carries" % (p.ref, r.get("pin")) if v is None else "%s %s at %g V, outside %g to %g V" % (p.ref, r.get("pin"), v, lo, hi), why)
+            elif k == "cap_to_ground":
+                _pk_judge(bool(_between(on(r.get("pin")), GROUND, "C")), "%s %s capacitor" % (p.ref, r.get("pin")),
+                          "%s %s has its capacitor to ground" % (p.ref, r.get("pin")), "%s %s needs a capacitor to ground" % (p.ref, r.get("pin")), why)
+            elif k == "decoupling":
+                net = on(r.get("pin"))
+                pads = [_pad_at(p, num) for num in _function(chip, p.ref, r.get("pin"))] or [(p.x, p.y)]
+                near = [c for c in _between(net, GROUND, "C") if min(abs(c.x - x) + abs(c.y - y) for x, y in pads) <= 15]
+                _pk_judge(bool(near), "%s %s decoupling" % (p.ref, r.get("pin")), "%s %s has %s within 15 mm" % (p.ref, r.get("pin"), near[0].ref if near else ""),
+                          "%s %s has no capacitor to ground within 15 mm" % (p.ref, r.get("pin")), why)
+            elif k == "cap_between":
+                _pk_judge(bool(_between(on(r.get("a")), on(r.get("b")), "C")), "%s %s-%s capacitor" % (p.ref, r.get("a"), r.get("b")),
+                          "%s has its capacitor from %s to %s" % (p.ref, r.get("a"), r.get("b")), "%s needs a capacitor from %s to %s" % (p.ref, r.get("a"), r.get("b")), why)
+            elif k == "resistor_to_ground":
+                _pk_judge(bool(_between(on(r.get("pin")), GROUND, "R")), "%s %s resistor" % (p.ref, r.get("pin")),
+                          "%s %s has its resistor to ground" % (p.ref, r.get("pin")), "%s %s needs a resistor to ground" % (p.ref, r.get("pin")), why)
+            elif k == "resistor_between":
+                _pk_judge(bool(_between(on(r.get("a")), on(r.get("b")), "R")), "%s %s-%s resistor" % (p.ref, r.get("a"), r.get("b")),
+                          "%s has its resistor from %s to %s" % (p.ref, r.get("a"), r.get("b")), "%s needs a resistor from %s to %s" % (p.ref, r.get("a"), r.get("b")), why)
+            elif k == "same_net":
+                nets_ = {on(x) for x in r.get("pins", [])}
+                _pk_judge(len(nets_) == 1 and None not in nets_, "%s %s together" % (p.ref, "=".join(r.get("pins", []))),
+                          "%s %s share one net" % (p.ref, ", ".join(r.get("pins", []))), "%s %s must share one net" % (p.ref, ", ".join(r.get("pins", []))), why)
+            elif k == "drives_gate":
+                net = on(r.get("pin"))
+                fet = next((f for f in parts if (f.value or "").upper() in FETS and _net_of(f.ref, "4") in _through_r(net)), None) if net else None
+                _pk_judge(fet is not None, "%s %s gate" % (p.ref, r.get("pin")), "%s %s drives %s" % (p.ref, r.get("pin"), fet.ref if fet else ""),
+                          "%s %s reaches no MOSFET gate" % (p.ref, r.get("pin")), why)
     elif chip == "BQ76920":
         # TI BQ76920, a 3- to 5-cell monitor (datasheet SLUSBK2I): every cell input through an RC filter;
         # for 4 cells VC4 shorted to VC3, for 3 cells VC4-VC3-VC2 (table 9-2); capacitors on CAP1 and
@@ -375,7 +441,14 @@ for p in parts:
             hint = " (TQFP-44 and QFN-44 numbers, for this footprint: pin 1 is PB5/MOSI and PB0 is pin 40; PB0 = pin 1 and VCC = pin 10 are the DIP-40 numbers, which do not fit it)"
         named = "" if (p.value or "").upper().startswith(chip) else " judged as %s by its part number in %s," % (chip, p.value)
         ERC_FAILED.insert(0, {"rule": "%s pinout" % p.ref, "detail": "%s (%s, %s),%s its pins by the datasheet%s: %s" % (p.ref, chip, _package(p.ref), named, hint, ", ".join("%s %s" % kv for kv in order))})
-ELECTRICAL = {"rules_passed": len(ERC_PASSED), "failed": ERC_FAILED, "not_covered": ERC_UNCOVERED, "notes": ERC_NOTES, "rails": RAILS, "covered": _covered, "passed": _covered and not ERC_FAILED}
+# A pack's trial on this board: its rules all judged and none failed, nor any of its chip's pins.
+PACKS_JUDGED = {}
+for _id, _st in PACK_STATS.items():
+    _bad = [e["rule"] for e in ERC_FAILED if any(e["rule"].startswith(ref + " ") for ref in _st["refs"]) and not e["rule"].endswith(" pinout")]
+    PACKS_JUDGED[_id] = dict(_st, held=_st["passed"] > 0 and not _bad, failed_rules=_bad[:10])
+    if _st["status"] != "active":
+        ERC_NOTES.append("%s judged by a draft rule pack for %s (written from its datasheet by a bot, not yet reviewed)" % ("/".join(_st["refs"]), _st["part"]))
+ELECTRICAL = {"packs": PACKS_JUDGED, "rules_passed": len(ERC_PASSED), "failed": ERC_FAILED, "not_covered": ERC_UNCOVERED, "notes": ERC_NOTES, "rails": RAILS, "covered": _covered, "passed": _covered and not ERC_FAILED}
 # Text, not a table: a .csv here would count as a data result, and this is a report for the person.
 with open("/output/electrical_check.txt", "w") as _f:
     _f.write("Electrical check against the parts' datasheets. Wiring and arithmetic, not a bench test.\n\n")

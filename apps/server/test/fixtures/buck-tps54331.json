@@ -1,0 +1,223 @@
+{
+ "design": {
+  "board": {
+   "width_mm": 40,
+   "height_mm": 30
+  },
+  "parts": [
+   {
+    "ref": "J1",
+    "footprint": "HEADER2",
+    "value": "12V in",
+    "edge": "left"
+   },
+   {
+    "ref": "J2",
+    "footprint": "HEADER2",
+    "value": "5V out",
+    "edge": "right"
+   },
+   {
+    "ref": "U1",
+    "footprint": "SOIC8",
+    "value": "TPS54331DR"
+   },
+   {
+    "ref": "C1",
+    "footprint": "C1206",
+    "value": "10uF"
+   },
+   {
+    "ref": "C2",
+    "footprint": "C0603",
+    "value": "100nF"
+   },
+   {
+    "ref": "L1",
+    "footprint": "L_SMD6",
+    "value": "15uH"
+   },
+   {
+    "ref": "D1",
+    "footprint": "SOD123",
+    "value": "B340"
+   },
+   {
+    "ref": "C3",
+    "footprint": "C1206",
+    "value": "47uF"
+   },
+   {
+    "ref": "R1",
+    "footprint": "R0603",
+    "value": "10k"
+   },
+   {
+    "ref": "R2",
+    "footprint": "R0603",
+    "value": "1.91k"
+   },
+   {
+    "ref": "C4",
+    "footprint": "C0603",
+    "value": "10nF"
+   },
+   {
+    "ref": "R3",
+    "footprint": "R0603",
+    "value": "20k"
+   },
+   {
+    "ref": "C5",
+    "footprint": "C0603",
+    "value": "3.3nF"
+   }
+  ],
+  "nets": [
+   {
+    "name": "VIN",
+    "pins": [
+     "J1.1",
+     "U1.2",
+     "C1.1"
+    ]
+   },
+   {
+    "name": "GND",
+    "pins": [
+     "J1.2",
+     "J2.2",
+     "U1.7",
+     "C1.2",
+     "C3.2",
+     "R2.2",
+     "C4.2",
+     "D1.2",
+     "C5.2"
+    ]
+   },
+   {
+    "name": "PH",
+    "pins": [
+     "U1.8",
+     "C2.2",
+     "L1.1",
+     "D1.1"
+    ]
+   },
+   {
+    "name": "BOOT",
+    "pins": [
+     "U1.1",
+     "C2.1"
+    ]
+   },
+   {
+    "name": "VOUT",
+    "pins": [
+     "L1.2",
+     "C3.1",
+     "R1.1",
+     "J2.1"
+    ]
+   },
+   {
+    "name": "VSENSE",
+    "pins": [
+     "U1.5",
+     "R1.2",
+     "R2.1"
+    ]
+   },
+   {
+    "name": "SS",
+    "pins": [
+     "U1.4",
+     "C4.1"
+    ]
+   },
+   {
+    "name": "COMP",
+    "pins": [
+     "U1.6",
+     "R3.1"
+    ]
+   },
+   {
+    "name": "COMPRC",
+    "pins": [
+     "R3.2",
+     "C5.1"
+    ]
+   }
+  ],
+  "rails": {
+   "VIN": 12
+  },
+  "routing_seconds": 40,
+  "step_model": false
+ },
+ "pack": {
+  "part": "TPS54331",
+  "package": "SOIC8",
+  "pins": {
+   "1": "BOOT",
+   "2": "VIN",
+   "3": "EN",
+   "4": "SS",
+   "5": "VSENSE",
+   "6": "COMP",
+   "7": "GND",
+   "8": "PH"
+  },
+  "rules": [
+   {
+    "kind": "ground",
+    "pins": [
+     "GND"
+    ],
+    "why": "GND is the ground pin"
+   },
+   {
+    "kind": "supply",
+    "pin": "VIN",
+    "min": 3.5,
+    "max": 28,
+    "why": "input range 3.5 to 28 V"
+   },
+   {
+    "kind": "decoupling",
+    "pin": "VIN",
+    "why": "a ceramic input capacitor close to VIN"
+   },
+   {
+    "kind": "cap_between",
+    "a": "BOOT",
+    "b": "PH",
+    "why": "a 0.1 uF bootstrap capacitor from BOOT to PH"
+   },
+   {
+    "kind": "resistor_to_ground",
+    "pin": "VSENSE",
+    "why": "the low side of the feedback divider"
+   },
+   {
+    "kind": "cap_to_ground",
+    "pin": "SS",
+    "why": "the slow-start capacitor"
+   },
+   {
+    "kind": "may_be_open",
+    "pins": [
+     "EN"
+    ],
+    "why": "EN has an internal pull-up; open enables"
+   }
+  ],
+  "source": {
+   "url": "https://www.ti.com/lit/ds/symlink/tps54331.pdf",
+   "title": "TPS54331 datasheet (SLVS839)",
+   "pages": "pin table p. 3, application p. 18"
+  }
+ }
+}

@@ -763,6 +763,30 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
     id: '0031_contract_after',
     sql: `ALTER TABLE bot_contracts ADD COLUMN IF NOT EXISTS after_bots text[] NOT NULL DEFAULT '{}';`,
   },
+  {
+    // What a datasheet says about a chip, written by a bot as data for the electrical check: a
+    // draft until a board built with it held its rules and another bot reviewed it.
+    id: '0032_chip_packs',
+    sql: `
+      CREATE TABLE chip_packs (
+        id           text PRIMARY KEY DEFAULT md5(random()::text || clock_timestamp()::text),
+        owner_id     text,
+        part         text NOT NULL,
+        package      text NOT NULL,
+        pins         jsonb NOT NULL,
+        rules        jsonb NOT NULL,
+        source       jsonb NOT NULL,
+        status       text NOT NULL CHECK (status IN ('draft', 'active', 'rejected')),
+        author_bot   text NOT NULL,
+        reviewer_bot text,
+        review_note  text NOT NULL DEFAULT '',
+        trial_task   text,
+        created_at   timestamptz NOT NULL DEFAULT now(),
+        updated_at   timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX chip_packs_owner_idx ON chip_packs (owner_id, part);
+    `,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {

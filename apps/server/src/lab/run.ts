@@ -85,6 +85,15 @@ export async function runLab(
       };
     }
     if (engine.requires.length > 0) await deps.capabilities.recordUse?.(engine.requires);
+    // A board that held a draft chip pack's rules is that pack's trial (its review is the other half).
+    const packs = (
+      exec.summary as
+        { electrical?: { packs?: Record<string, { status?: string; held?: boolean }> } } | undefined
+    )?.electrical?.packs;
+    for (const [id, judged] of Object.entries(packs ?? {})) {
+      if (judged.status === 'draft')
+        await deps.chipPacks?.recordTrial(id, taskId, judged.held === true).catch(() => undefined);
+    }
     // Binary results (CAD assemblies, meshes) go to the file store, tied to this step.
     if (deps.files) {
       for (const out of exec.result.outputs) {

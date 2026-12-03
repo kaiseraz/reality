@@ -4,6 +4,7 @@ import type { Check } from '../verification/checks.ts';
 import { BLDC_DRIVER } from './pcb-bldc.ts';
 import { circuitProblems, powerPaths, specProblems } from './pcb-power.ts';
 import { PCB_ERC } from './pcb-erc.ts';
+import { ChipPackForCheck } from './chip-packs.ts';
 
 /**
  * Printed circuit boards: a bot gives parts (footprints), nets and rules; the lab places the
@@ -1816,6 +1817,9 @@ export const PCB_ENGINE: LabEngine = {
         stitch_mm: z.number().min(2).max(20).optional(),
         step_model: z.boolean().optional(),
         keep_size: z.boolean().optional(),
+        // Set by Reality when the job is stored (LabPresets), never taken from a bot: the chip rule
+        // packs the electrical check judges this board by.
+        chip_packs: z.array(ChipPackForCheck).max(60).optional(),
         bench: z.enum(['bldc_six_step']).optional(),
         seed: z.number().int().min(0).max(1e9).default(1),
         placement_iterations: z.number().int().min(1000).max(200_000).default(30_000),

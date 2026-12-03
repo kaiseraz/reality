@@ -5,6 +5,7 @@ import {
   type PlannerInput,
   type PlannerOutput,
 } from '../planner/planner.ts';
+import { CHIP_PACK_ENGINES, ChipPacks } from './chip-packs.ts';
 import { getLabEngine, LAB_ENGINES, MOLECULES, MORSE } from './engines.ts';
 
 /**
@@ -308,6 +309,12 @@ export class LabPresets {
   constructor(private readonly pool: pg.Pool) {}
 
   async set(taskId: string, engine: string, params: Record<string, unknown>): Promise<void> {
+    // A board job is judged by the chip rule packs Reality holds for its person (and the drafts of
+    // the bot that starts it), set here and nowhere else: what a bot wrote into chip_packs goes.
+    if (CHIP_PACK_ENGINES.has(engine)) {
+      const packs = await new ChipPacks(this.pool).forTask(taskId).catch(() => []);
+      params = { ...params, chip_packs: packs };
+    }
     await this.pool.query(
       `INSERT INTO task_presets (task_id, engine, params) VALUES ($1, $2, $3)
        ON CONFLICT (task_id) DO UPDATE SET engine = $2, params = $3`,

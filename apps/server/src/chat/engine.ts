@@ -1905,7 +1905,8 @@ export class ChatEngine {
             .map((b) => b.text)
             .join('')
             .trim();
-          if (again && !again.startsWith(PASS)) finalText = again;
+          // Asked again, it has nothing to say: what it wrote was thinking aloud, and goes unsaid.
+          finalText = again && !again.startsWith(PASS) ? again : '';
         }
       }
       // A model that may not think aloud says its thoughts first ("I have enough material.

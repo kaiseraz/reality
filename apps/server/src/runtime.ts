@@ -26,6 +26,7 @@ import { RoutineService } from './routines/routines.ts';
 import { ChatEngine } from './chat/engine.ts';
 import { SdkAgentModel, type AgentModel } from './chat/model.ts';
 import { ChatStore } from './chat/store.ts';
+import { ChipPacks } from './lab/chip-packs.ts';
 import { LabAwarePlanner, LabPresets } from './lab/plan.ts';
 import { MissionService } from './missions/missions.ts';
 import { ModelSynthesizer, type Synthesizer } from './research/research-step.ts';
@@ -291,6 +292,7 @@ export async function createRuntime(
             ).rows[0]?.request ?? '',
         }
       : {}),
+    chipPacks: new ChipPacks(pool),
     onArtifact: async (taskId, meta) => {
       await events.append(taskId, 'artifact.added', 'analysis-agent', {
         artifactId: meta.ref.id,
@@ -482,6 +484,7 @@ export async function createRuntime(
     knowledge,
     sandbox: sandboxProblem ? null : sandbox,
     presets: labPresets,
+    chipPacks: new ChipPacks(pool),
     libraries: capabilityEngine,
     skills: new SkillService(pool, {
       ...(config.GITHUB_TOKEN ? { githubToken: config.GITHUB_TOKEN } : {}),
