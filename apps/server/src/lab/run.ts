@@ -63,6 +63,8 @@ export async function runLab(
     readOnlyMounts: resolved.mounts,
     ...(engine.image ? { image: engine.image } : {}),
     limits: { timeoutMs: 180_000, memoryMb: 1024, ...engine.limits },
+    // A board takes minutes: a server restart meanwhile picks it up where it is, not anew.
+    durable: `${taskId}:${step.id}`,
   });
   try {
     if (exec.result.status !== 'succeeded') {

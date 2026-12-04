@@ -16,6 +16,8 @@ export interface ExecuteRequest {
   /** Another sandbox image than the default (Node servers). Same lockdown. */
   image?: string;
   limits?: Partial<Limits>;
+  /** Survives a server restart (see RunRequest.durable). */
+  durable?: string;
 }
 
 export interface Execution {
@@ -51,6 +53,7 @@ export class SandboxService {
       ...(req.network ? { network: req.network } : {}),
       ...(req.image ? { image: req.image } : {}),
       ...(req.limits ? { limits: req.limits } : {}),
+      ...(req.durable ? { durable: req.durable } : {}),
     });
 
     let summary: unknown = undefined;

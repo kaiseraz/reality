@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, copyFile, lstat, mkdir, readdir, rm } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -84,6 +84,11 @@ export interface RunRequest {
   networkName?: string;
   /** Start under this container name (a tool server's name is on the gateway's list beforehand). */
   name?: string;
+  /**
+   * Survives a server restart: the run goes on in a detached container named after this key
+   * and its code, and a run asked for again finds it still running, or its finished result.
+   */
+  durable?: string;
   limits?: Partial<Limits>;
 }
 
@@ -106,7 +111,18 @@ export interface RunResult {
   outputErrors: string[];
   /** Host directory holding outputs; call cleanup() when done with them. */
   workDir: string;
+  /** A durable run found again after a restart, running or finished, instead of started. */
+  resumed?: boolean;
   cleanup: () => Promise<void>;
+}
+
+/** What a durable run left when it ended, kept next to its outputs. */
+interface DurableDone {
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  timedOut: boolean;
 }
 
 export class SandboxUnavailableError extends Error {}
@@ -257,6 +273,7 @@ export class DockerRunner {
   }
 
   async run(req: RunRequest): Promise<RunResult> {
+    if (req.durable) return this.runDurable(req, req.durable);
     const limits = { ...DEFAULT_LIMITS, ...req.limits };
     const { runId, workDir, outputDir, name, args: prefix } = await this.prepare(req);
     const args = [
@@ -268,11 +285,120 @@ export class DockerRunner {
     return this.execute(req, limits, { runId, workDir, outputDir, name, args });
   }
 
+  /**
+   * A run that outlives the server: the container runs detached, its code read from /input,
+   * and what it printed and its exit code are kept next to its outputs once it ends. Asked for
+   * again (the task resumed after a restart), it is found by its key: still running, it is
+   * waited for with the time it has left; finished, its result is taken as it is.
+   */
+  private async runDurable(req: RunRequest, durable: string): Promise<RunResult> {
+    const limits = { ...DEFAULT_LIMITS, ...req.limits };
+    const image = req.image ?? this.image;
+    const key = createHash('sha256')
+      .update(
+        JSON.stringify([
+          durable,
+          image,
+          req.code,
+          req.readOnlyMounts ?? [],
+          req.limits ?? {},
+          req.env ?? {},
+        ]),
+      )
+      .digest('hex')
+      .slice(0, 24);
+    const name = `reality-lab-${key}`;
+    const workDir = join(this.workRoot, `lab-${key}`);
+    const outputDir = join(workDir, 'output');
+    const doneFile = join(workDir, 'done.json');
+    const result = async (d: DurableDone, resumed: boolean): Promise<RunResult> => {
+      const { outputs, errors } = await this.collectOutputs(outputDir, limits);
+      const status: RunResult['status'] = d.timedOut
+        ? 'timed_out'
+        : d.exitCode === 137
+          ? 'killed'
+          : d.exitCode !== 0
+            ? 'failed'
+            : errors.length > 0
+              ? 'output_rejected'
+              : 'succeeded';
+      return {
+        runId: randomUUID(),
+        image,
+        exitCode: d.exitCode,
+        status,
+        stdout: d.stdout,
+        stderr: d.stderr,
+        durationMs: d.durationMs,
+        outputs: errors.length > 0 ? [] : outputs,
+        outputErrors: errors,
+        workDir,
+        resumed,
+        cleanup: () => rm(workDir, { recursive: true, force: true }),
+      };
+    };
+    try {
+      return await result(JSON.parse(await readFile(doneFile, 'utf8')) as DurableDone, true);
+    } catch {
+      // Not finished before: it is still running, or it never started.
+    }
+    const state = await exec(this.bin, ['inspect', '--format', '{{.State.StartedAt}}', name]);
+    let started = Date.now();
+    const resumed = state.code === 0;
+    if (resumed) {
+      started = Date.parse(state.stdout.trim()) || started;
+    } else {
+      await rm(workDir, { recursive: true, force: true });
+      const prepared = await this.prepare(req, { workDir, name, detached: true });
+      await writeFile(join(prepared.inputDir, 'main.py'), req.code);
+      const start = await exec(this.bin, [...prepared.args, 'python', '-I', '/input/main.py']);
+      if (start.code !== 0) {
+        return result(
+          {
+            exitCode: start.code,
+            stdout: '',
+            stderr: start.stderr,
+            durationMs: 0,
+            timedOut: false,
+          },
+          false,
+        );
+      }
+    }
+    const left = Math.max(5_000, limits.timeoutMs - (Date.now() - started));
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      void exec(this.bin, ['kill', name]).catch(() => undefined);
+    }, left);
+    let waited;
+    try {
+      waited = await exec(this.bin, ['wait', name], { timeoutMs: left + 120_000 });
+    } finally {
+      clearTimeout(timer);
+    }
+    const code = Number.parseInt(waited.stdout.trim(), 10);
+    const logs = await exec(this.bin, ['logs', name]);
+    const done: DurableDone = {
+      exitCode: Number.isFinite(code) ? code : null,
+      stdout: logs.stdout,
+      stderr: logs.stderr + (logs.truncated ? '\n[output truncated]' : ''),
+      durationMs: Date.now() - started,
+      timedOut,
+    };
+    await writeFile(doneFile, JSON.stringify(done));
+    await exec(this.bin, ['rm', '-f', name]).catch(() => undefined);
+    return result(done, resumed);
+  }
+
   /** Per-run directories, copied inputs, and the locked-down `docker run` arguments. */
-  private async prepare(req: RunRequest) {
+  private async prepare(
+    req: RunRequest,
+    fixed?: { workDir: string; name: string; detached: true },
+  ) {
     const limits = { ...DEFAULT_LIMITS, ...req.limits };
     const runId = randomUUID();
-    const workDir = join(this.workRoot, runId);
+    const workDir = fixed?.workDir ?? join(this.workRoot, runId);
     const inputDir = join(workDir, 'input');
     const outputDir = join(workDir, 'output');
     await mkdir(inputDir, { recursive: true });
@@ -285,11 +411,10 @@ export class DockerRunner {
       await copyFile(input.hostPath, join(inputDir, input.name));
     }
 
-    const name = req.name ?? `reality-run-${runId}`;
+    const name = fixed?.name ?? req.name ?? `reality-run-${runId}`;
     const args = [
       'run',
-      '--rm',
-      '-i',
+      ...(fixed?.detached ? ['-d'] : ['--rm', '-i']),
       '--name',
       name,
       ...(this.runtime ? ['--runtime', this.runtime] : []),
@@ -329,7 +454,7 @@ export class DockerRunner {
       ...(req.passEnv ?? []).flatMap((k) => ['--env', k]),
       req.image ?? this.image,
     ];
-    return { runId, workDir, outputDir, name, args };
+    return { runId, workDir, inputDir, outputDir, name, args };
   }
 
   private async execute(
