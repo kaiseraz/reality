@@ -1,5 +1,6 @@
 import type { BotView, EquipmentItem, OwnTool } from '@reality/schemas';
 import { OWN_PREFIX } from '../bots/equipment.ts';
+import { SHARED_PREFIX, type SharedTool } from '../bots/shared-tools.ts';
 import type { ToolSpec } from './model.ts';
 
 /**
@@ -146,11 +147,19 @@ export function equipmentPrompt(
   items: EquipmentItem[],
   own: OwnTool[],
   servers: { id: string; tools: number }[],
+  shared: SharedTool[] = [],
 ): string {
   const ready = items.filter((i) => i.status === 'ready').slice(-30);
   const broken = items.filter((i) => i.status === 'failed' || i.status === 'refused').slice(-10);
   const waiting = items.filter((i) => i.status === 'waiting');
-  if (!ready.length && !broken.length && !waiting.length && !own.length && !servers.length) {
+  if (
+    !ready.length &&
+    !broken.length &&
+    !waiting.length &&
+    !own.length &&
+    !servers.length &&
+    !shared.length
+  ) {
     return '';
   }
   const line = (i: EquipmentItem) =>
@@ -163,6 +172,11 @@ export function equipmentPrompt(
   if (own.length) {
     parts.push(
       `Your own tools (call them directly):\n${own.map((t) => `- ${OWN_PREFIX}${t.name}: ${t.description}`).join('\n')}`,
+    );
+  }
+  if (shared.length) {
+    parts.push(
+      `Your team's tools (built by a teammate, proved by a check that tells right from wrong; call them directly):\n${shared.map((t) => `- ${SHARED_PREFIX}${t.name}: ${t.description}`).join('\n')}`,
     );
   }
   if (servers.length) {
@@ -182,6 +196,15 @@ export function equipmentPrompt(
 }
 
 const JSON_OBJECT = { type: 'object', properties: {} };
+
+/** Tools teammates built and proved, as tools of every bot of the person. */
+export function sharedToolSpecs(shared: SharedTool[]): ToolSpec[] {
+  return shared.map((t) => ({
+    name: `${SHARED_PREFIX}${t.name}`,
+    description: `A teammate's tool, its result checked on every run: ${t.description}`,
+    input_schema: (t.inputSchema as ToolSpec['input_schema']) ?? JSON_OBJECT,
+  }));
+}
 
 /** A bot's own tools, as tools of its own. */
 export function ownToolSpecs(own: OwnTool[]): ToolSpec[] {

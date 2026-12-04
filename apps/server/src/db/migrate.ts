@@ -805,6 +805,33 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
       );
     `,
   },
+  {
+    // Tools a bot built and proved with a check that tells right from wrong: every bot of the
+    // same person can use them, and one whose check keeps failing is withdrawn.
+    id: '0034_shared_tools',
+    sql: `
+      CREATE TABLE shared_tools (
+        owner_key    text NOT NULL,
+        name         text NOT NULL,
+        author_bot   text NOT NULL,
+        description  text NOT NULL,
+        input_schema jsonb NOT NULL,
+        files        jsonb NOT NULL,
+        setup        text NOT NULL DEFAULT '',
+        command      text NOT NULL,
+        check_cmd    text NOT NULL,
+        test_args    jsonb NOT NULL,
+        hash         text NOT NULL,
+        status       text NOT NULL DEFAULT 'active',
+        uses         integer NOT NULL DEFAULT 0,
+        check_fails  integer NOT NULL DEFAULT 0,
+        last_failure text NOT NULL DEFAULT '',
+        created_at   timestamptz NOT NULL DEFAULT now(),
+        updated_at   timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (owner_key, name)
+      );
+    `,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {

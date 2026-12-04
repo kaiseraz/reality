@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BoardTaskStatus, BotView, ChatCard } from '@reality/schemas';
 import { PACKAGE_MANAGERS, type EquipmentService, type PackageManager } from '../bots/equipment.ts';
+import { SHARED_PREFIX, WITHDRAW_AFTER, type SharedTools } from '../bots/shared-tools.ts';
 import type { BotService } from '../bots/bots.ts';
 import type { TeamMemory } from '../bots/memory.ts';
 import { attachUpload, type AttachDeps } from '../artifacts/attach.ts';
@@ -652,6 +653,37 @@ export const TOOLS: ToolSpec[] = [
       ['name', 'description', 'input_schema', 'command', 'test_args'],
     ),
   },
+  {
+    name: 'share_tool',
+    description: `Shares a tool you built with every bot of this person, as ${SHARED_PREFIX}<name>, so the team stops rebuilding the same thing. It must bring all its files (it runs in its own folder on each bot's computer) and a check: a command that reads the result from $TOOL_OUTPUT_FILE and the arguments from $TOOL_ARGS, and exits 0 only if the result is right, e.g. by comparing with an answer you know for test_args within a tolerance. Reality proves the check: it must pass the real result and reject an empty one and one with other numbers. Every later run is checked; a tool that fails its check ${WITHDRAW_AFTER} times is withdrawn.`,
+    input_schema: obj(
+      {
+        name: { type: 'string', description: 'lowercase_with_underscores' },
+        description: {
+          type: 'string',
+          description:
+            'What it does, what it returns, in which units, and where it stops being valid',
+        },
+        input_schema: {
+          type: 'object',
+          description: 'JSON schema of its arguments: {"type":"object","properties":{...}}',
+        },
+        files: {
+          type: 'object',
+          description: 'Its files by relative path, e.g. {"main.py": "...", "check.py": "..."}',
+        },
+        setup: {
+          type: 'string',
+          description:
+            'Run once per computer before first use, e.g. "python3 -m pip install -q numpy". Optional',
+        },
+        command: { type: 'string', description: 'e.g. python3 main.py (in its folder)' },
+        check: { type: 'string', description: 'e.g. python3 check.py (in its folder)' },
+        test_args: { type: 'object', description: 'Arguments whose right answer the check knows' },
+      },
+      ['name', 'description', 'input_schema', 'files', 'command', 'check', 'test_args'],
+    ),
+  },
 ];
 
 /** What a tool did, for the turn: text for the model, plus effects on the chat. */
@@ -702,6 +734,7 @@ export const TOOL_PRESENCE: Record<string, ['working' | 'searching' | 'reading',
   prove_skill: ['working', 'proves a skill'],
   equip: ['working', 'equips itself'],
   register_tool: ['working', 'builds itself a tool'],
+  share_tool: ['working', 'shares a tool with the team'],
   computer_run: ['working', 'works on its computer'],
   computer_read: ['reading', 'reads a file on its computer'],
   computer_write: ['working', 'writes a file on its computer'],
@@ -747,6 +780,8 @@ export interface ToolDeps extends AttachDeps {
   bots?: BotService;
   /** Chip rule packs bots write from datasheets for the electrical check. */
   chipPacks?: ChipPacks;
+  /** Tools a bot built and proved, for every bot of the same person. */
+  sharedTools?: SharedTools;
 }
 
 /**
@@ -1935,6 +1970,27 @@ ${page.text.slice(0, 20_000)}${
         description: str(input.description, 600).trim(),
         inputSchema: input.input_schema,
         command: str(input.command, 4000).trim(),
+        testArgs: input.test_args ?? {},
+      });
+      return { text: out.text, isError: !out.ok };
+    }
+
+    case 'share_tool': {
+      if (!deps.sharedTools) return { text: 'Tools cannot be shared here.', isError: true };
+      const files: Record<string, string> = {};
+      if (input.files && typeof input.files === 'object' && !Array.isArray(input.files)) {
+        for (const [p, c] of Object.entries(input.files as Record<string, unknown>)) {
+          if (typeof c === 'string') files[p] = c;
+        }
+      }
+      const out = await deps.sharedTools.publish(bot, chat.ownerId, {
+        name: str(input.name, 40).trim(),
+        description: str(input.description, 600).trim(),
+        inputSchema: input.input_schema,
+        files,
+        setup: str(input.setup, 2000).trim(),
+        command: str(input.command, 2000).trim(),
+        check: str(input.check, 2000).trim(),
         testArgs: input.test_args ?? {},
       });
       return { text: out.text, isError: !out.ok };

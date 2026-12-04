@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { SharedTools } from './bots/shared-tools.ts';
 import { EquipmentService } from './bots/equipment.ts';
 import { Notebook } from './chat/notebook.ts';
 import { Library } from './bots/library.ts';
@@ -456,6 +457,11 @@ export async function createRuntime(
   });
 
   const equipment = new EquipmentService({ pool, computers });
+  const sharedTools = new SharedTools({
+    pool,
+    computers,
+    refuseInstalls: (c) => equipment.refuseInstalls(c),
+  });
   const notebook = new Notebook(pool);
   const library = new Library(pool);
   const teamMemory = new TeamMemory(pool);
@@ -487,6 +493,7 @@ export async function createRuntime(
     sandbox: sandboxProblem ? null : sandbox,
     presets: labPresets,
     chipPacks: new ChipPacks(pool),
+    sharedTools,
     libraries: capabilityEngine,
     skills: new SkillService(pool, {
       ...(config.GITHUB_TOKEN ? { githubToken: config.GITHUB_TOKEN } : {}),

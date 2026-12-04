@@ -56,10 +56,12 @@ import {
   mcpToolSpecs,
   onboardingPrompt,
   ownToolSpecs,
+  sharedToolSpecs,
   REQUEST_EQUIPMENT,
   type NativeMcpTool,
 } from './equipment-tools.ts';
 import { OWN_PREFIX } from '../bots/equipment.ts';
+import { SHARED_PREFIX, type SharedTool } from '../bots/shared-tools.ts';
 import { NOTE_TOOL, notebookPrompt, type Notebook, type NoteKind } from './notebook.ts';
 import { lastNumber, numberAppears, type Library } from '../bots/library.ts';
 import { reviewWork } from './reviewer.ts';
@@ -103,8 +105,10 @@ interface Kit {
   own: OwnTool[];
   native: NativeMcpTool[];
   servers: { id: string; tools: number }[];
+  /** Tools teammates built and proved, shared with every bot of the person. */
+  shared: SharedTool[];
 }
-const EMPTY_KIT: Kit = { items: [], own: [], native: [], servers: [] };
+const EMPTY_KIT: Kit = { items: [], own: [], native: [], servers: [], shared: [] };
 const EMPTY_SHELF: {
   sources: Awaited<ReturnType<Library['sources']>>;
   proofs: Awaited<ReturnType<Library['proofs']>>;
@@ -1653,7 +1657,7 @@ export class ChatEngine {
       checkLessonsPrompt(found) +
       (this.deps.computers ? projectPrompt(chat) : '') +
       (onboarding ? onboardingPrompt(bot) : '') +
-      equipmentPrompt(kit.items, kit.own, kit.servers) +
+      equipmentPrompt(kit.items, kit.own, kit.servers, kit.shared) +
       libraryPrompt(shelf.sources, shelf.proofs) +
       (await this.installedPrompt()) +
       (await this.learnedPrompt(chat.ownerId)) +
@@ -1681,6 +1685,7 @@ export class ChatEngine {
       ...(this.deps.notebook ? [NOTE_TOOL] : []),
       ...(this.deps.library && this.deps.computers ? LIBRARY_TOOLS : []),
       ...ownToolSpecs(kit.own),
+      ...sharedToolSpecs(kit.shared),
       ...kit.native.map((n) => n.spec),
     ];
     const prompt = [
@@ -2045,7 +2050,11 @@ export class ChatEngine {
   private async kitOf(bot: BotView, ownerId: string | null): Promise<Kit> {
     const equipment = this.deps.equipment;
     if (!equipment) return EMPTY_KIT;
-    const [items, own] = await Promise.all([equipment.list(bot.id), equipment.tools(bot.id)]);
+    const [items, own, shared] = await Promise.all([
+      equipment.list(bot.id),
+      equipment.tools(bot.id),
+      this.deps.sharedTools?.forOwner(ownerId).catch(() => []) ?? Promise.resolve([]),
+    ]);
     const libs = this.deps.libraries;
     const native: NativeMcpTool[] = [];
     const servers: Kit['servers'] = [];
@@ -2070,7 +2079,7 @@ export class ChatEngine {
         servers.push({ id, tools: specs.length });
       }
     }
-    return { items, own, native, servers };
+    return { items, own, native, servers, shared };
   }
 
   /** Equipping, the tools a bot built and the tools of servers; undefined: none of these. */
@@ -2091,6 +2100,15 @@ export class ChatEngine {
         tool: server.tool,
         arguments: input,
       });
+    }
+    if (name.startsWith(SHARED_PREFIX) && this.deps.sharedTools) {
+      const out = await this.deps.sharedTools.run(
+        bot,
+        chat.ownerId,
+        name.slice(SHARED_PREFIX.length),
+        input,
+      );
+      return { text: out.text, isError: !out.ok };
     }
     if (name.startsWith(OWN_PREFIX) && equipment) {
       const out = await equipment.runOwn(bot.id, name.slice(OWN_PREFIX.length), input);
@@ -2934,7 +2952,7 @@ This is a team room, not a queue of assistants: the others read every message, a
   - Simulation (structures, heat, flow, fields, circuits): the lab first — run_simulation with structural_fea, heat_fin, cavity_flow or microstrip gives a checked result with a field view. Beyond what the lab covers, install the solver a professional uses (OpenFOAM or SU2 for flow, CalculiX, code_aster or Elmer for structures and heat, openEMS for fields, ngspice for circuits, Project Chrono for multibody, gmsh for meshes), run it on your computer, open the result live in ParaView with computer_open, and prove the numbers with check_work against a known case.
   - Any other field works the same way; Reality has no fixed list of fields. When a job needs a program you do not have (a protein or molecule viewer, a statistics package, a map tool, a circuit or fluid simulator, an image or audio editor), pick what a professional in that field uses, install it on your computer (apt-get, pip, conda, R, git), fetch the data from its public source (ask_access for its domain), and open the work live with computer_open so the person watches it; name the program there when the file type does not imply it. Prefer real data and established tools over drawing something yourself. Before you report it, prove it with check_work: Reality runs your test command (a recount from the raw file, a parse, the program run on it) and shows the person what it printed. An answer about something you made that no check passed is marked as not checked by code.
   - What you produce on your computer is your own work; verified simulation results come from run_simulation as cards.
-- Your equipment is yours to grow. When the work needs a program, a library or a data source you lack, get it: equip fetches a package from wherever it is published and keeps it only after your test passes; request_equipment asks for a domain or a tool server; register_tool turns a script you wrote into a tool of your own. There is no list of allowed tools: use what a senior in your field uses, and never work around a tool you could have.
+- Your equipment is yours to grow. When the work needs a program, a library or a data source you lack, get it: equip fetches a package from wherever it is published and keeps it only after your test passes; request_equipment asks for a domain or a tool server; register_tool turns a script you wrote into a tool of your own. When a tool you built would save a teammate the same work, share it with share_tool, with a check that knows a right answer: your team then calls it as lab_<name>, and a teammate's lab_ tool comes before building your own. There is no list of allowed tools: use what a senior in your field uses, and never work around a tool you could have.
 - Getting better: when you find out something that makes you better in your field (a method that worked, why something failed, a check that caught an error, a source worth trusting), keep it with record_lesson in one sentence a colleague could use. It stays with you in every later job; remember is only for this chat and this person.
 - Repeating work ("every morning …", "/routine …"): set it up with create_routine, and say in one sentence what runs when. list_routines and stop_routine show and stop them.
 - Something to read or keep (a report, document, summary, plan, letter, comparison, table, list of findings) is a document: write it with write_page, in Markdown with headings and tables where they help. It appears in the chat as a document card with a preview that the person reads there and opens in full. Never paste a long text into the chat; say in one sentence what is in it. When the person changes something, rewrite the same page (same title): the card shows the newest version.
