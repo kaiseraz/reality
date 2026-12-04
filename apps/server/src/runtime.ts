@@ -26,6 +26,7 @@ import { RoutineService } from './routines/routines.ts';
 import { ChatEngine } from './chat/engine.ts';
 import { SdkAgentModel, type AgentModel } from './chat/model.ts';
 import { ChatStore } from './chat/store.ts';
+import { CheckLessons } from './lab/check-lessons.ts';
 import { ChipPacks } from './lab/chip-packs.ts';
 import { LabAwarePlanner, LabPresets } from './lab/plan.ts';
 import { MissionService } from './missions/missions.ts';
@@ -460,6 +461,7 @@ export async function createRuntime(
   const teamMemory = new TeamMemory(pool);
   const chatEngine = new ChatEngine({
     reviewRounds: config.REVIEW_ROUNDS,
+    checkLessons: new CheckLessons(pool),
     ...(overrides.keepAwake && config.KEEP_AWAKE === 'on'
       ? { keepAwake: new KeepAwake(overrides.log) }
       : {}),

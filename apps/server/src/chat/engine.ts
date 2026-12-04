@@ -70,6 +70,7 @@ import { describeCheck, SELF_REVIEW_MIN, type Contract, type TeamService } from 
 import { LEAD_TOOLS, SKILL_TOOLS, SUBMIT_TOOL, TEAM_PRESENCE, teamTool } from '../team/tools.ts';
 import { TeamMember } from '@reality/schemas';
 import { personLanguage, readsEnglish } from './language.ts';
+import { checkLessonsPrompt, type CheckLessons } from '../lab/check-lessons.ts';
 
 /**
  * The chat engine (adapted from Astra's bot runner). A bot that is called takes a turn: it
@@ -236,6 +237,8 @@ interface Hold {
 
 export interface EngineDeps extends ToolDeps {
   bots: BotService;
+  /** What the independent checks found wrong in a person's work, for every bot of that person. */
+  checkLessons?: CheckLessons;
   /** Each bot's notebook per job, carried from turn to turn. */
   notebook?: Notebook;
   /** Each expert's library of sources, and the skills it proved against them. */
@@ -754,6 +757,42 @@ export class ChatEngine {
     return this.failedResult(chatId);
   }
 
+  /**
+   * What the checks found wrong in a finished task, as lessons for every bot of the person: the
+   * electrical rules a board broke, a board stopped before routing and why, and the notes of
+   * independent checks that failed (a board's check repeats its electrical rules, so not those).
+   */
+  private async recordFindings(taskId: string, ownerId: string | null): Promise<void> {
+    if (!this.deps.checkLessons) return;
+    const task = await this.deps.tasks.get(taskId);
+    if (!task) return;
+    const preset = await this.deps.presets.get(taskId).catch(() => undefined);
+    const domain = preset?.engine ?? 'analysis';
+    const results = (task.state?.stepResults ?? []) as StepResult[];
+    const checks = (task.state?.verification ?? []) as CheckResult[];
+    const findings: string[] = [];
+    for (const r of results) {
+      const failed = (
+        r.summary as { electrical?: { failed?: { rule: string; detail: string }[] } } | undefined
+      )?.electrical?.failed;
+      for (const f of failed ?? []) if (!f.rule.endsWith(' pinout')) findings.push(f.detail);
+      if (r.status === 'failed') {
+        const why = (
+          r.detail
+            .split('\n')
+            .find((l) => /Not routed|reaches past|has no pad|refused|is in two nets/i.test(l)) ?? ''
+        ).replace(/^Simulation failed:\s*/, '');
+        if (why) findings.push(why);
+      }
+    }
+    if (!domain.startsWith('pcb')) {
+      for (const c of checks)
+        if (c.status === 'failed' && c.detail)
+          findings.push(c.detail.split(/(?<=\.)\s/)[0] ?? c.detail);
+    }
+    if (findings.length > 0) await this.deps.checkLessons.record(ownerId, domain, taskId, findings);
+  }
+
   /** The newest lab result in this chat, if its independent check failed: what it says failed. */
   private async failedResult(chatId: string): Promise<string | null> {
     const last = (await this.deps.store.messages(chatId, 80))
@@ -1029,6 +1068,9 @@ export class ChatEngine {
             this.deps.log?.error({ err, taskId: run.taskId }, 'lab result to folder');
           });
       }
+      void this.recordFindings(run.taskId, chat.ownerId).catch((err: unknown) => {
+        this.deps.log?.error({ err, taskId: run.taskId }, 'check lessons');
+      });
       await this.deps.store.markRun(chat.id, run.taskId, 'final');
       const missionOfRun = await this.deps.missions?.forChat(chat.id);
       if (missionOfRun?.status === 'running') {
@@ -1569,6 +1611,9 @@ export class ChatEngine {
     );
     // Lessons that cannot be read leave the turn as it was; they never stop it.
     const lessons = await this.deps.bots.lessons(bot.id, 2 * LESSONS_KEPT).catch(() => []);
+    // What the checks found wrong before, in any bot's work for this person: unreadable, the turn
+    // goes on without.
+    const found = (await this.deps.checkLessons?.top(chat.ownerId).catch(() => [])) ?? [];
     const tasks = await this.deps.store.tasks(chat.id);
     const mission = await this.deps.missions?.forChat(chat.id);
     const running = mission?.status === 'running' ? mission : undefined;
@@ -1605,6 +1650,7 @@ export class ChatEngine {
     const volatile = (running ? missionPrompt(running) : '') + (notes ? notebookPrompt(notes) : '');
     const system =
       systemPrompt(chat, bot, team, memory, chatSample, lessons) +
+      checkLessonsPrompt(found) +
       (this.deps.computers ? projectPrompt(chat) : '') +
       (onboarding ? onboardingPrompt(bot) : '') +
       equipmentPrompt(kit.items, kit.own, kit.servers) +

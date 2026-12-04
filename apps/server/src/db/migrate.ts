@@ -787,6 +787,24 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
       CREATE INDEX chip_packs_owner_idx ON chip_packs (owner_id, part);
     `,
   },
+  {
+    // What the independent checks found wrong in a person's work, counted by code: every bot of
+    // that person reads the most frequent ones before it works.
+    id: '0033_check_lessons',
+    sql: `
+      CREATE TABLE check_lessons (
+        owner_key  text NOT NULL,
+        domain     text NOT NULL,
+        key        text NOT NULL,
+        text       text NOT NULL,
+        count      integer NOT NULL DEFAULT 1,
+        tasks      text[] NOT NULL DEFAULT '{}',
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (owner_key, domain, key)
+      );
+    `,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {
