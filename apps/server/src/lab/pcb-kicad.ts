@@ -322,6 +322,28 @@ for p in parts:
             mine = order[sorted(caps).index(p.ref) % len(order)]
             targets = [t for t in chips if t[0].ref == mine]
         if targets: serves.append((p, num, targets, 3.0 if decap and chips else 1.5))
+# A pour the design draws by rect is where that net's current runs: the parts that carry it (their
+# large pads on that net: a connector, a FET, a shunt) belong on it, as a designer puts them there.
+# Placed elsewhere, the copper lies beside its net and only blocks the tracks: a BMS board kept its
+# battery pour 25 mm from both battery connectors and left them open.
+def _pad_area(p, num):
+    want = p.padmap.get(num, num)
+    for pd in p.fpo.Pads():
+        if pd.GetNumber() == want:
+            b = pd.GetBoundingBox(); return tomm(b.GetWidth()) * tomm(b.GetHeight())
+    return 0.0
+_on_pour = {}
+for z in POURS:
+    r = z.get("rect")
+    if not r or covers_board(z): continue
+    for n in nets:
+        if n["name"] != z["net"]: continue
+        for a in n["pins"]:
+            ref, num = a.split(".", 1)
+            p = refs.get(ref)
+            if p is None or p.fixed or _pad_area(p, num) < 2.0: continue
+            _on_pour.setdefault((ref, num), (p, num, []))[2].append(r)
+POUR_PULL = list(_on_pour.values())
 def wirelength():
     total = 0.0
     for pins in signal_nets:
@@ -331,6 +353,9 @@ def wirelength():
     for p, num, targets, pull in serves:
         x, y = pad_xy(p, num)
         total += pull * min(abs(x - tx) + abs(y - ty) for tx, ty in (pad_xy(a, n_) for a, n_ in targets))
+    for p, num, rs_ in POUR_PULL:
+        x, y = pad_xy(p, num)
+        total += 3.0 * min(max(0, r[0] - x, x - r[2]) + max(0, r[1] - y, y - r[3]) for r in rs_)
     return total
 GAP = 0.3
 # Room between parts for the tracks to leave them: more around parts with many pins, as much as the
@@ -632,9 +657,44 @@ def sexpr_blocks(text, head):
                 depth -= 1
                 if depth == 0: out.append((i, j + 1)); break
         i = j + 1
+def fanout(b):
+    # A fine-pitch chip's pins on a plane poured on both sides reach it through a via just past the
+    # pin, laid before the router starts, as a designer fans a chip out. Routed among the rest, the
+    # pins around it took the room: a BMS chip's ground pin stayed on a sliver no via fit on.
+    both = {z["net"] for z in POURS if covers_board(z) and z["layer"] == "B.Cu"} & {z["net"] for z in POURS if covers_board(z) and z["layer"] == "F.Cu"}
+    if not both: return 0
+    allpads = [(pd, pd.GetBoundingBox()) for pd in b.GetPads()]
+    r = VIA_D / 2 + max(CLR, 0.2)
+    made = 0
+    for f in b.GetFootprints():
+        smd = [pd for pd in f.Pads() if pd.GetAttribute() == pcbnew.PAD_ATTRIB_SMD and pd.GetNumber()]
+        if len(smd) < 8: continue
+        pts = [(tomm(pd.GetPosition().x), tomm(pd.GetPosition().y)) for pd in smd]
+        pitch = min(math.hypot(a[0] - c[0], a[1] - c[1]) for i, a in enumerate(pts) for c in pts[i + 1:])
+        if pitch > 0.8: continue
+        cx = sum(x for x, _ in pts) / len(pts); cy = sum(y for _, y in pts) / len(pts)
+        for pd, (px, py) in zip(smd, pts):
+            if pd.GetNetname() not in both: continue
+            bb = pd.GetBoundingBox(); w, h = tomm(bb.GetWidth()), tomm(bb.GetHeight())
+            d = (math.copysign(1, px - cx), 0) if w >= h else (0, math.copysign(1, py - cy))
+            off = max(w, h) / 2 + r + 0.05
+            vx, vy = px + d[0] * off, py + d[1] * off
+            if not (EDGE + r < vx < W - EDGE - r and EDGE + r < vy < H - EDGE - r): continue
+            clear = True
+            for o, ob in allpads:
+                if o.GetNetname() == pd.GetNetname(): continue
+                dx = max(tomm(ob.GetX()) - vx, 0, vx - tomm(ob.GetRight())); dy = max(tomm(ob.GetY()) - vy, 0, vy - tomm(ob.GetBottom()))
+                if math.hypot(dx, dy) < r: clear = False; break
+            if not clear: continue
+            net = pd.GetNet()
+            t = pcbnew.PCB_TRACK(b); t.SetStart(V(px, py)); t.SetEnd(V(vx, vy)); t.SetWidth(mm(min(TW, w, h))); t.SetLayer(pcbnew.F_Cu); t.SetNet(net); t.SetLocked(True); b.Add(t)
+            v = pcbnew.PCB_VIA(b); v.SetPosition(V(vx, vy)); v.SetWidth(mm(VIA_D)); v.SetDrill(mm(VIA_H)); v.SetNet(net); v.SetLocked(True); b.Add(v)
+            made += 1
+    return made
 def route(seconds, passes):
     b = pcbnew.LoadBoard(BOARD_FILE)
     for tr in list(b.GetTracks()): b.Delete(tr)
+    fanout(b)
     # The pours go on first: KiCad hands them to the router as planes, and the router joins each
     # pin to its plane (through a via where it must) instead of running the plane net as tracks.
     add_zones(b, routing=True)
@@ -802,6 +862,27 @@ def pour():
                     b.Add(v); added += 1
                 x += step
             y += step
+        # A piece of the top pour the grid missed (between parts, narrower than the grid) gets its own
+        # via where one fits: without one it is copper tied to the bottom by nothing, and open.
+        ties = [t.GetPosition() for t in b.GetTracks() if t.GetClass() == "PCB_VIA" and t.GetNetname() == name]
+        ties += [pd.GetPosition() for pd in b.GetPads() if pd.GetNetname() == name and pd.GetAttribute() == pcbnew.PAD_ATTRIB_PTH]
+        polys = top.GetFilledPolysList(pcbnew.F_Cu)
+        for k in range(polys.OutlineCount()):
+            piece = polys.COutline(k)
+            if any(piece.PointInside(q) for q in ties): continue
+            bb = piece.BBox(); x0, y0, x1, y1 = tomm(bb.GetX()), tomm(bb.GetY()), tomm(bb.GetRight()), tomm(bb.GetBottom())
+            spot = None; yy = y0 + keep
+            while spot is None and yy < y1 - keep:
+                xx = x0 + keep
+                while xx < x1 - keep:
+                    ring = [(xx, yy)] + [(xx + keep * math.cos(a), yy + keep * math.sin(a)) for a in [j * math.pi / 4 for j in range(8)]]
+                    if piece.PointInside(V(xx, yy)) and all(top.HitTestFilledArea(pcbnew.F_Cu, V(px, py), 0) and bottom.HitTestFilledArea(pcbnew.B_Cu, V(px, py), 0) for px, py in ring):
+                        spot = (xx, yy); break
+                    xx += 0.5
+                yy += 0.5
+            if spot:
+                v = pcbnew.PCB_VIA(b); v.SetPosition(V(*spot)); v.SetWidth(mm(VIA_D)); v.SetDrill(mm(VIA_H)); v.SetNet(net)
+                b.Add(v); added += 1; ties.append(V(*spot))
     if added:
         pcbnew.SaveBoard(BOARD_FILE, b)
         fill(BOARD_FILE)
@@ -831,12 +912,21 @@ budget = float(P.get("routing_seconds", 240))
 # reported as open; a dense board was cut off with nothing to show after twenty minutes.
 ROUTE_END = time.time() + min(3 * budget, max(120.0, 1200.0 - 330.0 - (time.time() - T0)))
 def time_left(): return ROUTE_END - time.time()
-TRACKED = set()
+# A pour the design drew by rect over parts the placer put is not where it was drawn for: such a net
+# runs as tracks from the first round, and its pour goes on afterwards as copper beside them. Routed
+# into it, it broke into pieces one net per round, and each round of minutes moved what was open
+# around (a BMS board: four rounds, eight open).
+TRACKED = {z["net"] for z in POURS if z.get("rect") and not covers_board(z)
+           and any(refs[a.split(".", 1)[0]] in free for n in nets if n["name"] == z["net"] for a in n["pins"] if a.split(".", 1)[0] in refs)}
+if TRACKED: say("  %s run as tracks, their pours on top: drawn by rect, over parts placed here" % ", ".join(sorted(TRACKED)))
 passes = int(P.get("router_passes", 100)); tries = 0; size = 0
 # A round that leaves no fewer open than the one before ends the retrying: the router has found what
 # it finds on this placement, and another round of minutes would only wait. A first round is short
 # (a clean board routes in seconds); only a round that made progress gets the full budget again.
 last_open = None
+# The best round so far: a later round (another net as tracks, a larger board) can leave more open,
+# and what comes out is the best the router found, not the last thing it tried.
+BEST = None
 while True:
     took, problem = route(max(30.0, min(150.0 if tries == 0 else budget, budget / (1 if size == 0 else 2), time_left())), passes)
     if problem is not None: say("Routing round %d: %s" % (size + 1, problem))
@@ -851,14 +941,24 @@ while True:
         # Routing mends what routing made; a courtyard overlap between parts the bot pinned is its own to
         # move, reported, not a reason for more room.
         routed_wrong = [e for e in errors if e.get("type") in ROUTING_ERRORS]
+        _score = (len(unconnected) + len(routed_wrong), len(unconnected))
+        if BEST is None or _score < BEST[0]:
+            shutil.copy(BOARD_FILE, WORK + "/best.kicad_pcb")
+            BEST = (_score, W, H, report, errors, warnings, unconnected, [(p.x, p.y, p.rot) for p in parts], GREW)
         if not unconnected and not routed_wrong: break
         if time_left() < 45:
             say("  The routing time is spent; what is still open is reported as open.")
             break
         broken = {m for it in unconnected for i in it.get("items", []) for m in re.findall(r"Zone \[([^\]]+)\]", i.get("description", ""))} - TRACKED
+        # A plane poured on both sides is not run as tracks for a piece of it: stitching ties its pieces,
+        # and eighteen ground pins as tracks crowded a BMS chip until more was open than before.
+        both_planes = {z["net"] for z in POURS if covers_board(z) and z["layer"] == "B.Cu"} & {z["net"] for z in POURS if covers_board(z) and z["layer"] == "F.Cu"}
+        broken -= both_planes
         # A plane net whose pins did not reach the plane (no room for a via at a fine-pitch chip)
         # runs as tracks too: pin to pin beside the chip, where a via does not fit.
-        unreached = (set(open_nets(unconnected)) & PLANE) - TRACKED - broken
+        at_pins = {m for it in unconnected if any("pad " in i.get("description", "").lower() for i in it.get("items", []))
+                   for i in it.get("items", []) for m in re.findall(r"\[([^\]]+)\]", i.get("description", ""))}
+        unreached = (at_pins & PLANE) - TRACKED - broken
         if (broken or unreached) and tries < 4:
             TRACKED |= broken | unreached; tries += 1; last_open = len(unconnected)
             if broken: say("  %s also runs as tracks: its pour broke into pieces" % ", ".join(sorted(broken)))
@@ -885,6 +985,12 @@ while True:
     place()
     for p in parts: p.fpo.SetPosition(V(p.x, p.y)); p.fpo.SetOrientationDegrees(p.rot)
     place_labels(); edge_cuts(); pcbnew.SaveBoard(BOARD_FILE, board)
+if BEST is not None and (problem is not None or (len(unconnected) + len([e for e in errors if e.get("type") in ROUTING_ERRORS]), len(unconnected)) > BEST[0]):
+    shutil.copy(WORK + "/best.kicad_pcb", BOARD_FILE)
+    _, W, H, report, errors, warnings, unconnected, _pos, GREW = BEST
+    for p, (x, y, r) in zip(parts, _pos): p.x, p.y, p.rot = x, y, r
+    problem = None
+    say("  The best round is kept: %d open" % len(unconnected))
 if problem: raise SystemExit(problem)
 
 # ---- what came out ------------------------------------------------------------------------------
