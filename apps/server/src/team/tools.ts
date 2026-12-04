@@ -83,7 +83,7 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
 const CHECK_SCHEMA = {
   type: 'object',
   description:
-    'How code decides the job is done. Prefer command or file: {"type":"command","command":"python3 test_engine.py"} (exit 0 = done), {"type":"file","path":"report.md","contains":"Thrust"}, {"type":"task"} (a Reality task of the bot passes verification), {"type":"review","command":"grep -c ^ATOM ~/workspace/1TCA.pdb"} (the user judges, but only after the command passed; for taste). Every check needs something code runs: a review without a command is refused. Make the command test the result itself from the raw file (count, parse, recompute), not only that a file exists.',
+    'How code decides the job is done. Prefer command or file: {"type":"command","command":"python3 test_engine.py"} (exit 0 = done), {"type":"file","path":"report.md","contains":"Thrust"}, {"type":"task"} (a Reality task of the bot passes verification), {"type":"review","command":"grep -c ^ATOM ~/workspace/1TCA.pdb"} (the user judges, but only after the command passed; for taste). Every check needs something code runs: a review without a command is refused. Make the command test the result itself from the raw file (count, parse, recompute), not only that a file exists. When it passes, Reality runs it once more with the data files written for the job emptied: a check that still passes does not test the work, and the contract is not met.',
   properties: {
     type: { type: 'string', enum: ['command', 'file', 'task', 'review'] },
     command: { type: 'string' },

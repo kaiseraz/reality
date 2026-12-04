@@ -140,6 +140,40 @@ export function inProjectFolder(chatId: string, cmd: string): string {
   return `cd '${projectFolder(chatId)}' 2>/dev/null || cd ~/workspace 2>/dev/null; ${cmd}`;
 }
 
+/** A string as one word for the shell. */
+const quoteShell = (s: string) => `'${s.replace(/'/g, `'"'"'`)}'`;
+
+/** Code stays as it is in the blank test: only the work's data is emptied. */
+const CODE_FILE =
+  /\.(py|sh|bash|js|mjs|cjs|ts|rb|jl|m|r|pl|c|h|cc|cpp|hpp|rs|go|java|ipynb)$|(^|\/)Makefile$/i;
+/** The blank test could not be made (no folder, too large, no work data changed): no verdict. */
+export const BLANK_SKIPPED = 97;
+
+/**
+ * A shell script that runs a contract's check once more on a copy of the project folder in
+ * which every data file written since the contract began is empty (code stays). A check that
+ * passes there does not look at the work: a board check that prints PASS passed empty boards.
+ * Exits 0 when the check passes on blank work, BLANK_SKIPPED when there was nothing to blank.
+ */
+export function blankCheckScript(folder: string, copy: string, since: string, cmd: string): string {
+  const q = (s: string) => `'${s.replace(/'/g, `'"'"'`)}'`;
+  const code = CODE_FILE.source.replace(/'/g, '');
+  return [
+    `src=${q(folder)}; dst=${q(copy)}; rm -rf "$dst"`,
+    `[ -d "$src" ] || exit ${BLANK_SKIPPED}`,
+    `[ "$(du -sm "$src" | cut -f1)" -gt 500 ] && exit ${BLANK_SKIPPED}`,
+    `cp -a "$src" "$dst" || exit ${BLANK_SKIPPED}`,
+    `n=0`,
+    `while IFS= read -r -d '' f; do`,
+    `  printf '%s' "$f" | grep -Eiq '${code}' && continue`,
+    `  : > "$f"; n=$((n+1))`,
+    `done < <(find "$dst" -type f -newermt ${q(since)} ! -path '*/.git/*' -print0)`,
+    `[ "$n" -eq 0 ] && { rm -rf "$dst"; exit ${BLANK_SKIPPED}; }`,
+    // A check that names the folder by its full path is pointed at the copy.
+    `cd "$dst" && ( ${cmd.split(folder).join(copy)} ) >/dev/null 2>&1; code=$?; rm -rf "$dst"; [ "$code" -eq ${BLANK_SKIPPED} ] && code=1; exit $code`,
+  ].join('\n');
+}
+
 export class TeamError extends Error {}
 
 /** A teammate who takes over, and the line in the room that hands the work to them. */
@@ -480,10 +514,29 @@ export class TeamService {
       if (!pc) return { passed: false, detail: 'no computer available to run the check' };
       const out = await pc.exec(bot.id, inProjectFolder(c.chatId, cmd), 300);
       const tail = out.output.trim().split('\n').slice(-3).join(' ').slice(0, 300);
-      return {
-        passed: out.exitCode === 0,
-        detail: `\`${cmd}\` exited ${out.exitCode}${tail ? ` (${tail})` : ''}`,
-      };
+      const detail = `\`${cmd}\` exited ${out.exitCode}${tail ? ` (${tail})` : ''}`;
+      if (out.exitCode !== 0) return { passed: false, detail };
+      // Passing is not enough: it must fail when the work is empty, or it never looked at it.
+      const { rows } = await this.pool.query<{ created_at: Date }>(
+        'SELECT created_at FROM bot_contracts WHERE id = $1',
+        [c.id],
+      );
+      const since = rows[0]?.created_at.toISOString();
+      if (since) {
+        const blank = await pc.exec(
+          bot.id,
+          `bash -c ${quoteShell(blankCheckScript(projectFolder(c.chatId), `/tmp/reality-blank-${c.id}`, since, cmd))}`,
+          300,
+          false,
+        );
+        if (blank.exitCode === 0) {
+          return {
+            passed: false,
+            detail: `\`${cmd}\` passes, but it also passes when every file you wrote for this job is empty, so it does not test your work. Make it read the result and compare it with what it must be (count the parts, recompute a number, run the tests against a known answer)`,
+          };
+        }
+      }
+      return { passed: true, detail };
     };
     switch (c.check.type) {
       case 'command':
