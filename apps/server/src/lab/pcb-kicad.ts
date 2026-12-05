@@ -677,17 +677,32 @@ def fanout(b):
             if pd.GetNetname() not in both: continue
             bb = pd.GetBoundingBox(); w, h = tomm(bb.GetWidth()), tomm(bb.GetHeight())
             d = (math.copysign(1, px - cx), 0) if w >= h else (0, math.copysign(1, py - cy))
-            off = max(w, h) / 2 + r + 0.05
-            vx, vy = px + d[0] * off, py + d[1] * off
-            if not (EDGE + r < vx < W - EDGE - r and EDGE + r < vy < H - EDGE - r): continue
-            clear = True
-            for o, ob in allpads:
-                if o.GetNetname() == pd.GetNetname(): continue
-                dx = max(tomm(ob.GetX()) - vx, 0, vx - tomm(ob.GetRight())); dy = max(tomm(ob.GetY()) - vy, 0, vy - tomm(ob.GetBottom()))
-                if math.hypot(dx, dy) < r: clear = False; break
-            if not clear: continue
+            tw = min(TW, w, h); name = pd.GetNetname()
+            def clear_at(x, y, keep):
+                if not (EDGE + keep < x < W - EDGE - keep and EDGE + keep < y < H - EDGE - keep): return False
+                for o, ob in allpads:
+                    if o.GetNetname() == name: continue
+                    dx = max(tomm(ob.GetX()) - x, 0, x - tomm(ob.GetRight())); dy = max(tomm(ob.GetY()) - y, 0, y - tomm(ob.GetBottom()))
+                    if math.hypot(dx, dy) < keep: return False
+                return True
+            # Just past the pin first; where a part sits there, further out and a little to the side,
+            # with the whole stub to it clear: a BMS chip's ground pin, a part in front of it, kept only
+            # a sliver of top copper that no via tied to the plane.
+            # Under the chip, between its rows of pins, where nothing but its own body is: a via there
+            # is how a ground pin with a part in front of it is tied by hand.
+            spot = None
+            tries = [(1, e, s) for e in (0.0, 0.4, 0.8, 1.2, 1.6) for s in (0.0, 0.5, -0.5, 1.0, -1.0)] + [(-1, e, 0.0) for e in (0.0, 0.3, 0.6)]
+            for way, extra, side in tries:
+                off = way * (max(w, h) / 2 + r + 0.05 + extra)
+                vx, vy = px + d[0] * off - d[1] * side, py + d[1] * off + d[0] * side
+                if not clear_at(vx, vy, r): continue
+                n = max(2, int(math.hypot(vx - px, vy - py) / 0.2))
+                if all(clear_at(px + (vx - px) * i / n, py + (vy - py) * i / n, tw / 2 + CLR) for i in range(1, n)):
+                    spot = (vx, vy); break
+            if not spot: continue
+            vx, vy = spot
             net = pd.GetNet()
-            t = pcbnew.PCB_TRACK(b); t.SetStart(V(px, py)); t.SetEnd(V(vx, vy)); t.SetWidth(mm(min(TW, w, h))); t.SetLayer(pcbnew.F_Cu); t.SetNet(net); t.SetLocked(True); b.Add(t)
+            t = pcbnew.PCB_TRACK(b); t.SetStart(V(px, py)); t.SetEnd(V(vx, vy)); t.SetWidth(mm(tw)); t.SetLayer(pcbnew.F_Cu); t.SetNet(net); t.SetLocked(True); b.Add(t)
             v = pcbnew.PCB_VIA(b); v.SetPosition(V(vx, vy)); v.SetWidth(mm(VIA_D)); v.SetDrill(mm(VIA_H)); v.SetNet(net); v.SetLocked(True); b.Add(v)
             made += 1
     return made
