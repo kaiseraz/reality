@@ -137,5 +137,16 @@ describe('tools shared with the team (database)', () => {
     expect(
       (await shared.run(jonas, 'p1', 'trace_width_v0', { current_a: 1, rise_c: 10 })).text,
     ).toContain('withdrawn');
+    // The person sees withdrawn tools too, and can withdraw one by hand.
+    expect((await shared.all('p1')).map((t) => [t.name, t.status])).toEqual([
+      ['trace_width', 'active'],
+      ['trace_width_v0', 'withdrawn'],
+    ]);
+    expect(await shared.withdraw('p2', 'trace_width')).toBe(false);
+    expect(await shared.withdraw('p1', 'trace_width')).toBe(true);
+    expect(await shared.forOwner('p1')).toEqual([]);
+    expect((await shared.all('p1')).find((t) => t.name === 'trace_width')?.lastFailure).toBe(
+      'Withdrawn by the person.',
+    );
   });
 });

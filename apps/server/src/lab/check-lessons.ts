@@ -9,6 +9,7 @@ import type pg from 'pg';
 
 export interface CheckLesson {
   domain: string;
+  key: string;
   text: string;
   count: number;
   updatedAt: string;
@@ -73,21 +74,32 @@ export class CheckLessons {
   async top(ownerId: string | null, limit = 8): Promise<CheckLesson[]> {
     const { rows } = await this.pool.query<{
       domain: string;
+      key: string;
       text: string;
       count: number;
       updated_at: Date;
     }>(
-      `SELECT domain, text, count, updated_at FROM check_lessons
+      `SELECT domain, key, text, count, updated_at FROM check_lessons
         WHERE owner_key = $1 AND updated_at > now() - interval '60 days'
         ORDER BY count DESC, updated_at DESC LIMIT $2`,
       [ownerId ?? '', limit],
     );
     return rows.map((r) => ({
       domain: r.domain,
+      key: r.key,
       text: r.text,
       count: r.count,
       updatedAt: r.updated_at.toISOString(),
     }));
+  }
+
+  /** The person takes a lesson back: a wrong finding should not keep steering every bot. */
+  async remove(ownerId: string | null, domain: string, key: string): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
+      'DELETE FROM check_lessons WHERE owner_key = $1 AND domain = $2 AND key = $3',
+      [ownerId ?? '', domain, key],
+    );
+    return (rowCount ?? 0) > 0;
   }
 }
 

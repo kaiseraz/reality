@@ -60,5 +60,9 @@ describe('lessons from the checks (database)', () => {
     expect(prompt).toContain('independent checks found wrong');
     expect(prompt).toContain('- 2x pcb_design: U? port pins');
     expect(checkLessonsPrompt([])).toBe('');
+    // The person takes a lesson back; another person's stays.
+    expect(await lessons.remove('p2', top[0]!.domain, top[0]!.key)).toBe(false);
+    expect(await lessons.remove('p1', top[0]!.domain, top[0]!.key)).toBe(true);
+    expect((await lessons.top('p1')).map((l) => l.count)).toEqual([1]);
   });
 });

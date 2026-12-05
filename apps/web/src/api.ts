@@ -46,6 +46,26 @@ export interface TeamNote {
   text: string;
 }
 
+/** A mistake Reality's checks found in the person's work, read by every bot before it works. */
+export interface CheckLesson {
+  domain: string;
+  key: string;
+  text: string;
+  count: number;
+  updatedAt: string;
+}
+
+/** A tool a bot built and shared with every bot of the person, once its check proved itself. */
+export interface SharedToolView {
+  name: string;
+  description: string;
+  author: string;
+  uses: number;
+  checkFails: number;
+  status: 'active' | 'withdrawn';
+  lastFailure: string;
+}
+
 export interface Health {
   status: 'ok';
   configured: { database: boolean; llm: boolean };
@@ -435,6 +455,19 @@ export const api = {
   memory: () => fetch('/api/memory').then((r) => json<{ notes: TeamNote[] }>(r)),
   deleteMemory: (id: number) =>
     fetch(`/api/memory/${id}`, { method: 'DELETE' }).then((r) => json<unknown>(r)),
+  /** What the team learned by itself: lessons from the checks, tools bots shared. */
+  learning: () =>
+    fetch('/api/learning').then((r) =>
+      json<{ lessons: CheckLesson[]; tools: SharedToolView[] }>(r),
+    ),
+  forgetLesson: (domain: string, key: string) =>
+    fetch(`/api/learning/lessons?${new URLSearchParams({ domain, key }).toString()}`, {
+      method: 'DELETE',
+    }).then((r) => json<unknown>(r)),
+  withdrawTool: (name: string) =>
+    fetch(`/api/learning/tools/${encodeURIComponent(name)}`, { method: 'DELETE' }).then((r) =>
+      json<unknown>(r),
+    ),
   deleteBotNote: (botId: string, id: number) =>
     fetch(`/api/bots/${botId}/notes/${id}`, { method: 'DELETE' }).then((r) => json<unknown>(r)),
   bot: (id: string) => fetch(`/api/bots/${id}`).then((r) => json<BotDetail>(r)),

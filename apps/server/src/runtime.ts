@@ -103,6 +103,8 @@ export interface Runtime {
   library: Library;
   /** What goes with the team into every chat: about the person, team knowledge, bots' notes. */
   teamMemory: TeamMemory;
+  /** What the team learned by itself: lessons from the checks and the tools bots shared. */
+  learning: { lessons: CheckLessons; tools: SharedTools };
   /** The models a bot can be put on (id and label), from the configured keys. */
   models: { id: string; label: string }[];
   /** The lead's team: hiring, contracts judged by code, resting bots, skills. */
@@ -465,9 +467,10 @@ export async function createRuntime(
   const notebook = new Notebook(pool);
   const library = new Library(pool);
   const teamMemory = new TeamMemory(pool);
+  const checkLessons = new CheckLessons(pool);
   const chatEngine = new ChatEngine({
     reviewRounds: config.REVIEW_ROUNDS,
-    checkLessons: new CheckLessons(pool),
+    checkLessons,
     ...(overrides.keepAwake && config.KEEP_AWAKE === 'on'
       ? { keepAwake: new KeepAwake(overrides.log) }
       : {}),
@@ -542,6 +545,7 @@ export async function createRuntime(
     library,
     models: choices.map(({ id, label }) => ({ id, label })),
     teamMemory,
+    learning: { lessons: checkLessons, tools: sharedTools },
     computers,
     team,
     async close() {

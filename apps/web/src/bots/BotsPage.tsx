@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { TeamMemoryPanel } from './TeamMemoryPanel.tsx';
+import { LearningPanel } from './LearningPanel.tsx';
 import type { BotView, ChatSummary } from '@reality/schemas';
 import { api } from '../api.ts';
 import { Icon } from '../ui/Icon.tsx';
@@ -257,6 +258,7 @@ export function BotsPage({
       </section>
 
       <TeamMemoryPanel />
+      <LearningPanel />
 
       {error && !dialog && (
         <p className="callout tone-bad" role="alert" style={{ marginTop: 12 }}>

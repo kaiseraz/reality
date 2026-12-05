@@ -119,6 +119,26 @@ export class SharedTools {
     return rows.map(view);
   }
 
+  /** Every tool of the person, withdrawn ones too: what spread, how often it ran, what failed. */
+  async all(ownerId: string | null): Promise<SharedTool[]> {
+    const { rows } = await this.deps.pool.query<Row>(
+      `SELECT * FROM shared_tools WHERE owner_key = $1 ORDER BY status, uses DESC, created_at LIMIT 100`,
+      [ownerId ?? ''],
+    );
+    return rows.map(view);
+  }
+
+  /** The person withdraws a tool for every bot; a bot can share it again, checked anew. */
+  async withdraw(ownerId: string | null, name: string): Promise<boolean> {
+    const { rowCount } = await this.deps.pool.query(
+      `UPDATE shared_tools SET status = 'withdrawn', updated_at = now(),
+         last_failure = CASE WHEN last_failure = '' THEN 'Withdrawn by the person.' ELSE last_failure END
+       WHERE owner_key = $1 AND name = $2 AND status = 'active'`,
+      [ownerId ?? '', name],
+    );
+    return (rowCount ?? 0) > 0;
+  }
+
   async get(ownerId: string | null, name: string): Promise<SharedTool | null> {
     const row = await this.row(ownerId, name);
     return row ? view(row) : null;

@@ -5209,6 +5209,13 @@ body.resizing iframe {
   gap: 8px;
   margin-top: 16px;
 }
+.learning-count {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.learning code {
+  font-size: 0.95em;
+}
 /* The team page: every bot as a card with its figure, the way you meet a team. */
 .team-head {
   display: flex;

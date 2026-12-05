@@ -13,6 +13,7 @@ import { createReadStream } from 'node:fs';
 import { registerProjectRoutes } from './projects/project-routes.ts';
 import { registerCriteriaRoutes } from './verification/criteria-routes.ts';
 import { registerBotRoutes } from './bots/bots.ts';
+import { registerLearningRoutes } from './bots/learning-routes.ts';
 import { registerKnowledgeRoutes } from './research/knowledge-routes.ts';
 import { registerPageRoutes } from './pages/page-routes.ts';
 import { registerRoutineRoutes } from './routines/routine-routes.ts';
@@ -73,6 +74,7 @@ export function buildApp(
       runtime.models,
       runtime.teamMemory,
     );
+    registerLearningRoutes(app, { ...runtime.learning, bots: runtime.bots });
     registerPageRoutes(app, {
       pages: runtime.pages,
       tasks: runtime.tasks,
