@@ -3,9 +3,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrate } from '../src/db/migrate.ts';
 import {
   CheckLessons,
+  checkFinding,
   checkLessonsPrompt,
   lessonKey,
   lessonText,
+  missedGoals,
 } from '../src/lab/check-lessons.ts';
 import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
 
@@ -22,6 +24,72 @@ describe('a finding as a lesson', () => {
     );
     expect(lessonKey(a)).toBe(lessonKey(b));
     expect(lessonKey(lessonText('C5 needs a capacitor to ground'))).not.toBe(lessonKey(a));
+  });
+});
+
+describe('what a failed check or a missed goal teaches', () => {
+  it('names the problems a re-check found, not only what the check did', () => {
+    const text = checkFinding({
+      criterionId: 'c1',
+      status: 'failed',
+      detail:
+        '178 intervals re-flown with an independent force model (worst 0.39 m, 0.266 m/s); orbit at cutoff 400.0 x -2029.8 km. More.',
+      evidence: {
+        mismatches: [
+          { problem: 'trajectory does not follow from the forces', t_s: 181.6 },
+          { problem: 'trajectory does not follow from the forces', t_s: 190.2 },
+          { row: 3, expected: 1, reported: 2 },
+        ],
+      },
+    });
+    expect(text).toBe(
+      'An independent re-check failed: trajectory does not follow from the forces; reported values differ from the recomputed ones (178 intervals re-flown with an independent force model (worst 0.39 m, 0.266 m/s))',
+    );
+    // A check without listed problems keeps its first sentence, as before.
+    expect(
+      checkFinding({ criterionId: 'c2', status: 'failed', detail: 'Yield is 0.4. Rest.' }),
+    ).toBe('Yield is 0.4');
+  });
+
+  it('turns a missed goal into what was asked and what came out, in the field that reports it', () => {
+    const base = { evidenceId: 'B1' };
+    expect(
+      missedGoals([
+        {
+          ...base,
+          id: 'K1',
+          field: 'peak_wavelength_nm',
+          min: 1054,
+          max: 1074,
+          expected: '1054 … 1074',
+          status: 'missed',
+          actual: 1040,
+        },
+        {
+          ...base,
+          id: 'K2',
+          field: 'peak_reflectance',
+          min: 0.995,
+          expected: '≥ 0.995',
+          status: 'met',
+          actual: 0.999,
+        },
+        {
+          ...base,
+          id: 'K3',
+          field: 'q_loaded',
+          min: 10000,
+          expected: '≥ 10000',
+          status: 'open',
+          actual: null,
+        },
+      ]),
+    ).toEqual([
+      {
+        domain: 'thin_film',
+        text: 'A goal was missed: Peak wavelength (nm) was to be 1054 … 1074, the result had 1040',
+      },
+    ]);
   });
 });
 

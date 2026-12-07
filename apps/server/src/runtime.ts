@@ -393,7 +393,16 @@ export async function createRuntime(
     }
     return own;
   };
-  const missions = new MissionService({ pool, store: chatStore, tasks, pages, bots, usage });
+  const checkLessons = new CheckLessons(pool);
+  const missions = new MissionService({
+    pool,
+    store: chatStore,
+    tasks,
+    pages,
+    bots,
+    usage,
+    checkLessons,
+  });
   // The bots' turns are counted by the chat engine (it knows the chat and bot of each).
   const computers =
     config.COMPUTERS === 'on' && !sandboxProblem
@@ -467,7 +476,6 @@ export async function createRuntime(
   const notebook = new Notebook(pool);
   const library = new Library(pool);
   const teamMemory = new TeamMemory(pool);
-  const checkLessons = new CheckLessons(pool);
   const chatEngine = new ChatEngine({
     reviewRounds: config.REVIEW_ROUNDS,
     checkLessons,

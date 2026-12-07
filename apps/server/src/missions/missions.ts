@@ -5,6 +5,7 @@ import type { BotService } from '../bots/bots.ts';
 import type { ChatStore } from '../chat/store.ts';
 import type { UsageLedger } from '../llm/usage.ts';
 import type { CheckResult, StepResult } from '../orchestrator/graph.ts';
+import { type CheckLessons, missedGoals } from '../lab/check-lessons.ts';
 import type { PageStore } from '../pages/pages.ts';
 import type { TaskService } from '../tasks/task-service.ts';
 import {
@@ -130,6 +131,8 @@ export class MissionService {
       bots: BotService;
       /** Counts model use; without it, cost budgets are not enforced. */
       usage?: UsageLedger;
+      /** Where a goal the result missed becomes a lesson for the person's bots. */
+      checkLessons?: CheckLessons;
       now?: () => Date;
     },
   ) {}
@@ -357,6 +360,11 @@ export class MissionService {
     const { evidence, tasks } = await this.evidence(m.chat_id);
     const results = m.criteria.map((c, i) => checkCriterion(c, `K${i + 1}`, evidence));
     const verdict = verdictOf(results);
+    // A goal the result missed is a lesson, whoever closed the mission: the result is the fact.
+    for (const g of missedGoals(results))
+      await this.deps.checkLessons
+        ?.record(m.owner_id, g.domain, `mission:${m.id}`, [g.text])
+        .catch(() => undefined);
     const status: MissionStatus =
       reason.kind === 'timeout'
         ? 'timeout'

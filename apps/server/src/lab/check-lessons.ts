@@ -1,4 +1,6 @@
 import type pg from 'pg';
+import type { CheckResult } from '../orchestrator/graph.ts';
+import { RESULT_FIELDS, type CriterionResult } from '../verification/criteria.ts';
 
 /**
  * What the independent checks found wrong in a person's work, kept as lessons every bot of that
@@ -26,6 +28,57 @@ export function lessonText(finding: string): string {
     )
     .trim()
     .slice(0, 300);
+}
+
+/**
+ * What a failed independent check teaches, said as what went wrong: the problems the check names,
+ * then the first clause of its note. The note alone ("178 intervals re-flown … orbit at cutoff
+ * 400 x -2030 km") reported what the check did, and no bot could tell from it what to change.
+ */
+export function checkFinding(c: CheckResult): string {
+  const first = c.detail.split(/(?<=\.)\s/)[0] ?? c.detail;
+  const note = (first.split(/;\s/)[0] ?? first).replace(/\.$/, '');
+  const mismatches = (c.evidence as { mismatches?: unknown } | undefined)?.mismatches;
+  const problems = [
+    ...new Set(
+      (Array.isArray(mismatches) ? mismatches : []).map((m) =>
+        typeof m === 'object' &&
+        m !== null &&
+        typeof (m as { problem?: unknown }).problem === 'string'
+          ? (m as { problem: string }).problem
+          : 'reported values differ from the recomputed ones',
+      ),
+    ),
+  ].slice(0, 3);
+  if (problems.length === 0) return note;
+  return `An independent re-check failed: ${problems.join('; ')}${note ? ` (${note})` : ''}`;
+}
+
+/** The field a criterion names, as people read it, and the engine that reports it. */
+function fieldOf(field: string): { label: string; domain: string } {
+  for (const [domain, fields] of Object.entries(RESULT_FIELDS)) {
+    const f = fields.find((x) => x.field === field);
+    if (f) return { label: f.label, domain };
+  }
+  return { label: field, domain: 'analysis' };
+}
+
+/**
+ * A mission goal the result missed, as a lesson: what was asked and what came out. A check can
+ * pass on a result that misses the goal (a mirror computed right, at the wrong wavelength), and
+ * that miss is the mistake a later bot should not repeat. Only a missed goal counts: one without
+ * a result yet says nothing about how the work was done.
+ */
+export function missedGoals(results: CriterionResult[]): { domain: string; text: string }[] {
+  return results
+    .filter((r) => r.status === 'missed')
+    .map((r) => {
+      const { label, domain } = fieldOf(r.field);
+      return {
+        domain,
+        text: `A goal was missed: ${label} was to be ${r.expected}, the result had ${String(r.actual)}`,
+      };
+    });
 }
 
 /** Two findings are one lesson when they differ only in numbers. */

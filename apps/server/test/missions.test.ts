@@ -134,6 +134,16 @@ describe('research missions (database, sandbox)', () => {
     expect(m).toMatchObject({ status: 'failed', verdict: 'refuted' });
     const page = await rules.pages.get(m.reportPageId!, null);
     expect(page?.content).toContain('recorded it as failed because the criteria are not met');
+    // The miss is a lesson for the next bot: the check passed, the goal did not.
+    const learned = await rules.learning.lessons.top(null);
+    expect(learned).toContainEqual(
+      expect.objectContaining({
+        domain: 'thin_film',
+        text: expect.stringMatching(
+          /^A goal was missed: Peak reflectance \(0–1\) was to be .*0\.999, the result had 0\.\d+/,
+        ),
+      }),
+    );
   }, 180_000);
 
   it('a bot cannot talk its way to success: verdict by code, made-up numbers flagged', async () => {

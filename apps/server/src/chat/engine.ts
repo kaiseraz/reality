@@ -72,7 +72,7 @@ import { describeCheck, SELF_REVIEW_MIN, type Contract, type TeamService } from 
 import { LEAD_TOOLS, SKILL_TOOLS, SUBMIT_TOOL, TEAM_PRESENCE, teamTool } from '../team/tools.ts';
 import { TeamMember } from '@reality/schemas';
 import { personLanguage, readsEnglish } from './language.ts';
-import { checkLessonsPrompt, type CheckLessons } from '../lab/check-lessons.ts';
+import { checkFinding, checkLessonsPrompt, type CheckLessons } from '../lab/check-lessons.ts';
 
 /**
  * The chat engine (adapted from Astra's bot runner). A bot that is called takes a turn: it
@@ -790,9 +790,7 @@ export class ChatEngine {
       }
     }
     if (!domain.startsWith('pcb')) {
-      for (const c of checks)
-        if (c.status === 'failed' && c.detail)
-          findings.push(c.detail.split(/(?<=\.)\s/)[0] ?? c.detail);
+      for (const c of checks) if (c.status === 'failed' && c.detail) findings.push(checkFinding(c));
     }
     if (findings.length > 0) await this.deps.checkLessons.record(ownerId, domain, taskId, findings);
   }
