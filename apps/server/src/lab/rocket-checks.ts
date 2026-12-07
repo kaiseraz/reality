@@ -206,6 +206,7 @@ lat = math.radians(float(P.get("launch_latitude_deg", 28.5)))
 inc = math.radians(float(P.get("inclination_deg") or P.get("launch_latitude_deg", 28.5)))
 w = OMEGA * math.cos(lat) * math.sin(math.asin(min(1.0, math.cos(inc) / math.cos(lat))))
 A = math.pi * float(P["diameter_m"]) ** 2 / 4 * float(P.get("cd_scale", 1.0))
+AMAX = float(P.get("max_accel_g", 5.0)) * G0; TMIN = float(P.get("min_throttle", 0.4))
 eng = []
 for s in P["stages"]:
     Fv = float(s["thrust_vac_kN"]) * 1e3; iv = float(s["isp_vac_s"]); isl = float(s.get("isp_sl_s") or 0)
@@ -219,7 +220,12 @@ def accel(x, y, vx, vy, m, stage, pitch, thr):
     va = math.sqrt(ax_ * ax_ + ay_ * ay_)
     D = 0.5 * rho * va * va * drag_coeff(va / math.sqrt(1.4 * R_AIR * Tz)) * A
     Fv, iv, Ae = eng[stage - 1]
-    F = thr * max(Fv - pz * Ae, 0.0)
+    Favail = max(Fv - pz * Ae, 0.0)
+    # A burning engine is held to the vehicle's acceleration limit (from the parameters): the
+    # throttle follows the mass as it burns, also between two rows, where the rows' own throttles
+    # would hold it still (an upper stage lit at its 7 g limit failed by 0.7 m/s on that).
+    if thr > 0 and Favail > 0: thr = max(TMIN, min(1.0, AMAX * m / Favail))
+    F = thr * Favail
     md = thr * Fv / (iv * G0)
     c, s_ = math.cos(pitch), math.sin(pitch)
     tx, ty = c * uy + s_ * ux, -c * ux + s_ * uy
@@ -228,6 +234,15 @@ def accel(x, y, vx, vy, m, stage, pitch, thr):
     dy = -D * ay_ / va if va > 0 else 0.0
     return gx + (F * tx + dx) / m, gy + (F * ty + dy) / m, -md
 
+def burn_time(ma, mb, stage, z):
+    # How long the engine takes to burn from mass ma down to mb, throttled to the acceleration limit.
+    Fv, iv, Ae = eng[stage - 1]
+    Favail = max(Fv - air(z)[1] * Ae, 0.0)
+    if Favail <= 0 or mb >= ma: return 0.0
+    m, t, dt = ma, 0.0, 1e-3
+    while m > mb and t < 1e4:
+        m -= max(TMIN, min(1.0, AMAX * m / Favail)) * Fv / (iv * G0) * dt; t += dt
+    return t
 tr = rows("/input/result.csv")
 claim = CLAIM or {}
 jumps = [num(e[1]) for e in claim.get("events") or [] if "separation" in str(e[0])]   # mass drops
@@ -239,29 +254,46 @@ for a, b in zip(tr, tr[1:]):
     if tb - ta < 1e-6 or a["stage"] != b["stage"] or any(ta - 1e-3 <= t <= tb + 1e-2 for t in jumps): continue
     x, y, vx, vy, m = num(a["x_m"]), num(a["y_m"]), num(a["vx_m_s"]), num(a["vy_m_s"]), num(a["mass_kg"])
     st = int(a["stage"])
-    burning = num(a["thrust_kN"]) > 0 or num(b["thrust_kN"]) > 0
-    N = max(1, int(round((tb - ta) / 0.05))); h = (tb - ta) / N
+    on_a, on_b = num(a["thrust_kN"]) > 0, num(b["thrust_kN"]) > 0
+    burning = on_a or on_b
     # A row at an ignition or cutoff reports the engine off; the burn uses the other row's controls.
-    ca = (num(a["pitch_deg"]), num(a["throttle"])) if num(a["thrust_kN"]) > 0 else None
-    cb = (num(b["pitch_deg"]), num(b["throttle"])) if num(b["thrust_kN"]) > 0 else None
+    ca = (num(a["pitch_deg"]), num(a["throttle"])) if on_a else None
+    cb = (num(b["pitch_deg"]), num(b["throttle"])) if on_b else None
     ca, cb = ca or cb, cb or ca
-    def ctl(t):
-        if not burning: return 0.0, 0.0
-        f = (t - ta) / (tb - ta)
-        return math.radians(ca[0] + (cb[0] - ca[0]) * f), ca[1] + (cb[1] - ca[1]) * f
-    for j in range(N):
-        t0 = ta + j * h
-        # Heun's method (2nd order) on tiny substeps: a different integrator from the engine's RK4.
-        p1, th1 = ctl(t0); k1 = accel(x, y, vx, vy, m, st, p1, th1)
-        x1, y1, vx1, vy1, m1 = x + h * vx, y + h * vy, vx + h * k1[0], vy + h * k1[1], m + h * k1[2]
-        p2, th2 = ctl(t0 + h); k2 = accel(x1, y1, vx1, vy1, m1, st, p2, th2)
-        x, y = x + h / 2 * (vx + vx1), y + h / 2 * (vy + vy1)
-        vx, vy, m = vx + h / 2 * (k1[0] + k2[0]), vy + h / 2 * (k1[1] + k2[1]), m + h / 2 * (k1[2] + k2[2])
+    # Between two rows the engine burns throughout, or it lights or cuts off somewhere inside: the
+    # rows only say it was off at one end. How long it burned follows from the propellant it used
+    # at the burning row's throttle (capped at the whole interval, so a claimed burn longer than
+    # the interval still shows as a mass error); the burn ends the interval after an ignition and
+    # starts it before a cutoff, and position and speed must follow from that burn. Taken as the
+    # whole interval, an upper stage lit half a second after its row was re-flown on twice the
+    # propellant and failed by 3.7 m/s, and so did every ascent that cut off between rows.
+    seg = [(ta, tb, burning)]
+    if on_a != on_b:
+        tau = min(tb - ta, burn_time(num(a["mass_kg"]), num(b["mass_kg"]), st, math.hypot(num(a["x_m"]), num(a["y_m"])) - RE))
+        seg = [(ta, ta + tau, True), (ta + tau, tb, False)] if on_a else [(ta, tb - tau, False), (tb - tau, tb, True)]
+    for s0, s1, on in seg:
+        if s1 - s0 < 1e-9: continue
+        def ctl(t):
+            if not on: return 0.0, 0.0
+            f = (t - ta) / (tb - ta)
+            return math.radians(ca[0] + (cb[0] - ca[0]) * f), ca[1] + (cb[1] - ca[1]) * f
+        N = max(1, int(round((s1 - s0) / 0.05))); h = (s1 - s0) / N
+        for j in range(N):
+            t0 = s0 + j * h
+            # Heun's method (2nd order) on tiny substeps: a different integrator from the engine's RK4.
+            p1, th1 = ctl(t0); k1 = accel(x, y, vx, vy, m, st, p1, th1)
+            x1, y1, vx1, vy1, m1 = x + h * vx, y + h * vy, vx + h * k1[0], vy + h * k1[1], m + h * k1[2]
+            p2, th2 = ctl(t0 + h); k2 = accel(x1, y1, vx1, vy1, m1, st, p2, th2)
+            x, y = x + h / 2 * (vx + vx1), y + h / 2 * (vy + vy1)
+            vx, vy, m = vx + h / 2 * (k1[0] + k2[0]), vy + h / 2 * (k1[1] + k2[1]), m + h / 2 * (k1[2] + k2[2])
     dr = math.hypot(x - num(b["x_m"]), y - num(b["y_m"])); dv = math.hypot(vx - num(b["vx_m_s"]), vy - num(b["vy_m_s"]))
     worst_r, worst_v = max(worst_r, dr), max(worst_v, dv)
     checked += 1
     # Throttle kinks (reaching the g limit) within a second: allow 1 % of the propellant burned.
-    if dr > 25 or dv > 0.25 or abs(m - num(b["mass_kg"])) > 1 + 0.01 * abs(num(a["mass_kg"]) - num(b["mass_kg"])):
+    # Where the engine lights or cuts off between rows, the off row says nothing of where it points:
+    # the burn is flown along the other row's attitude, and 1 % of the speed it gives may differ.
+    dv_tol = 0.25 if on_a == on_b else max(0.25, 0.01 * math.hypot(num(b["vx_m_s"]) - num(a["vx_m_s"]), num(b["vy_m_s"]) - num(a["vy_m_s"])))
+    if dr > 25 or dv > dv_tol or abs(m - num(b["mass_kg"])) > 1 + 0.01 * abs(num(a["mass_kg"]) - num(b["mass_kg"])):
         mismatches.append({"problem": "trajectory does not follow from the forces", "t_s": tb, "position_error_m": dr, "velocity_error_m_s": dv, "mass_error_kg": m - num(b["mass_kg"])})
     # dynamic pressure from the independent atmosphere
     rr = math.hypot(num(b["x_m"]), num(b["y_m"]))

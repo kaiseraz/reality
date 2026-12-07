@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { TaskSpec } from '@reality/schemas';
 import { loadConfig } from '../src/config.ts';
+import { buildLabCode, getLabEngine } from '../src/lab/engines.ts';
 import { labIntent, labPlan } from '../src/lab/plan.ts';
 import type { CheckResult, StepResult } from '../src/orchestrator/graph.ts';
 import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
@@ -156,6 +157,79 @@ describe('rocket lab tasks (database, sandbox)', () => {
         lines[60] = cells.join(',');
       }),
     ).toBe(false);
+  }, 600_000);
+
+  it('an upper stage lit between two rows of the trajectory passes, a burn longer than the gap fails', async () => {
+    // A bot's vehicle from a mission: its 262 kN upper stage lights half a second after a row. The
+    // check once re-flew the whole second on full thrust, failed by 3.7 m/s, and no bot could fix it.
+    const params = {
+      stages: [
+        {
+          name: 'Booster',
+          isp_sl_s: 278.6,
+          isp_vac_s: 354.2,
+          dry_mass_kg: 3436.1,
+          thrust_vac_kN: 1932,
+          propellant_mass_kg: 71571.3,
+        },
+        {
+          name: 'Upper stage',
+          isp_vac_s: 354.2,
+          dry_mass_kg: 2811.3,
+          thrust_vac_kN: 262,
+          propellant_mass_kg: 27833.3,
+        },
+      ],
+      diameter_m: 3.7,
+      payload_kg: 5000,
+      max_accel_g: 5,
+      orbit_altitude_km: 400,
+      search_iterations: 20,
+    };
+    const built = buildLabCode(getLabEngine('ascent_trajectory')!, params);
+    if ('error' in built) throw new Error(built.error);
+    const fly = await runtime.sandbox.execute({
+      taskId: null,
+      kind: 'analysis',
+      label: 'ascent',
+      code: built.code,
+      limits: { timeoutMs: 300_000, memoryMb: 1024 },
+    });
+    const csv = fly.result.outputs.find((o) => o.name === 'result.csv');
+    const lines = (await readFile(csv!.path, 'utf8')).trim().split('\n');
+    const claim = fly.summary;
+    await fly.result.cleanup();
+    const check = async (rows: string[]) => {
+      const path = join(dir, 'ascent-gap.csv');
+      await writeFile(path, `${rows.join('\n')}\n`);
+      const exec = await runtime.sandbox.execute({
+        taskId: null,
+        kind: 'check',
+        label: 'ascent-gap',
+        code: checkPrelude(built.params, claim) + getCheck('ascent_recomputed')!.body,
+        inputs: [{ name: 'result.csv', hostPath: path }],
+      });
+      await exec.result.cleanup();
+      return exec.summary as { passed: boolean; note: string };
+    };
+    const res = await check(lines);
+    expect(res.passed, res.note).toBe(true);
+    // The row where the upper stage has just lit, claiming 100 kg more burned than it could.
+    const header = lines[0]!.split(',');
+    const [col, thrust, stage] = ['mass_kg', 'thrust_kN', 'stage'].map((c) => header.indexOf(c));
+    const lit = lines.findIndex(
+      (l, i) =>
+        i > 1 &&
+        l.split(',')[stage!] === '2' &&
+        Number(l.split(',')[thrust!]) > 0 &&
+        Number(lines[i - 1]!.split(',')[thrust!]) === 0,
+    );
+    expect(lit).toBeGreaterThan(1);
+    const tampered = [...lines];
+    const cells = tampered[lit]!.split(',');
+    cells[col!] = String(Number(cells[col!]) - 100);
+    tampered[lit] = cells.join(',');
+    expect((await check(tampered)).passed).toBe(false);
   }, 600_000);
 
   it('sizes the tanks against pressure and buckling', async () => {
