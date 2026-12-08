@@ -832,6 +832,10 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
       );
     `,
   },
+  {
+    id: '0035_mission_staffing',
+    sql: `ALTER TABLE missions ADD COLUMN staffing text NOT NULL DEFAULT 'decide';`,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {

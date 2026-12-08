@@ -24,7 +24,17 @@ class NightLead implements AgentModel {
   step = 0;
   fails = 0;
   seen = '';
-  async turn(req: { system: string; messages: AgentMessage[] }): Promise<TurnResult> {
+  /** The lead's last system prompt, and blocks it sends once before its script. */
+  system = '';
+  next: Block[] | null = null;
+  /** The specialist tries to close the mission on its first turn; what it was told back. */
+  specialistCloses = true;
+  specialistSeen = '';
+  async turn(req: {
+    system: string;
+    volatile?: string | undefined;
+    messages: AgentMessage[];
+  }): Promise<TurnResult> {
     if (this.fails > 0) {
       this.fails--;
       throw new Error('endpoint overloaded');
@@ -47,14 +57,27 @@ class NightLead implements AgentModel {
       },
     ];
     let content: Block[] = [{ type: 'text', text: '[PASS]' }];
+    if (who === 'Ada') {
+      this.specialistSeen += JSON.stringify(req.messages);
+      if (this.specialistCloses) {
+        this.specialistCloses = false;
+        content = [
+          { type: 'tool_use', id: 'fin-ada', name: 'finish_mission', input: { summary: 'Done.' } },
+        ];
+      }
+    }
     if (who === 'Reality') {
       // Everything the lead was ever shown: a later turn starts from a fresh conversation.
       this.seen += JSON.stringify(req.messages);
+      this.system = req.system + (req.volatile ?? '');
       const steps: Block[][] = [
         propose({ type: 'review' }),
         propose({ type: 'review', command: 'grep -q Load bracket.md' }),
       ];
-      content = steps[this.step++] ?? content;
+      if (this.next) {
+        content = this.next;
+        this.next = null;
+      } else content = steps[this.step++] ?? content;
     }
     return {
       content,
@@ -155,6 +178,43 @@ describe('a mission that runs without the person (database)', () => {
       { type: 'command', command: 'grep -q Load bracket.md' },
     ]);
     expect(await journalOf(mission.id)).toContain('The lead hired its team itself (full auto).');
+    // The specialist tried to close the mission once it was at work: only the lead closes it.
+    expect(model.specialistSeen).toContain('the lead closes it');
+    expect((await journalOf(mission.id)).some((j) => j.includes('by Ada'))).toBe(false);
+  });
+
+  it('lets the lead decide who works by default, and keeps the lead of a team mission off the work', async () => {
+    model.step = 99;
+    model.next = [
+      {
+        type: 'tool_use',
+        id: 'sim1',
+        name: 'run_simulation',
+        input: { engine: 'ring_resonator', params: {} },
+      },
+    ];
+    const team = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/missions',
+        payload: { goal: 'Design a ring filter', botIds: [(await lead()).id], staffing: 'team' },
+      })
+    ).json<MissionView>();
+    expect(team.staffing).toBe('team');
+    await settle(team.chatId);
+    expect(model.seen).toContain('the work is done by specialists made for it');
+    expect(model.system).toContain('You lead this mission: split the goal');
+
+    const decide = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/missions',
+        payload: { goal: 'Design a second ring filter', botIds: [(await lead()).id] },
+      })
+    ).json<MissionView>();
+    expect(decide.staffing).toBe('decide');
+    await settle(decide.chatId);
+    expect(model.system).toContain('decide who does the work');
   });
 
   /** A fresh mission whose model fails for its first turns; the lead has nothing to propose. */

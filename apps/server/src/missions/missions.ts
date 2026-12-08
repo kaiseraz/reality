@@ -52,6 +52,11 @@ export const CreateMissionRequest = z.object({
   allowDomains: z.array(z.string().trim().min(1).max(253)).max(50).default([]),
   /** How many rounds of plan, work and review the lead may run. */
   maxRounds: z.number().int().min(1).max(100).default(12),
+  /**
+   * Who does the work. decide: the lead judges the goal, doing a job of one part itself and
+   * having a specialist forged for each part of a larger one; team: always specialists.
+   */
+  staffing: z.enum(['decide', 'team']).default('decide'),
 });
 export type CreateMissionRequest = z.infer<typeof CreateMissionRequest>;
 
@@ -76,6 +81,7 @@ export interface MissionView {
   maxTasks: number;
   autoApprove: boolean;
   fullAuto: boolean;
+  staffing: 'decide' | 'team';
   startedAt: string;
   endsAt: string;
   finishedAt: string | null;
@@ -106,6 +112,7 @@ interface MissionRow {
   max_tasks: number;
   auto_approve: boolean;
   full_auto: boolean;
+  staffing: 'decide' | 'team';
   status: MissionStatus;
   verdict: Verdict | null;
   summary: string | null;
@@ -154,8 +161,8 @@ export class MissionService {
     const ends = new Date(this.now().getTime() + req.hours * 3_600_000);
     await this.deps.pool.query(
       `INSERT INTO missions (id, owner_id, chat_id, goal, criteria, hours, max_tasks, auto_approve, status, ends_at,
-                             cost_budget, allow_installs, allow_domains, max_rounds, full_auto)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'running', $9, $10, $11, $12, $13, $14)`,
+                             cost_budget, allow_installs, allow_domains, max_rounds, full_auto, staffing)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'running', $9, $10, $11, $12, $13, $14, $15)`,
       [
         id,
         ownerId,
@@ -171,6 +178,7 @@ export class MissionService {
         JSON.stringify(req.allowDomains.map((d) => d.toLowerCase().replace(/^\*\./, ''))),
         req.maxRounds,
         req.fullAuto,
+        req.staffing,
       ],
     );
     await this.deps.store.add(chat.id, {
@@ -473,6 +481,7 @@ export class MissionService {
       maxTasks: r.max_tasks,
       autoApprove: r.auto_approve,
       fullAuto: r.full_auto,
+      staffing: r.staffing,
       startedAt: r.started_at.toISOString(),
       endsAt: r.ends_at.toISOString(),
       finishedAt: r.finished_at?.toISOString() ?? null,
