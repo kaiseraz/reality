@@ -64,6 +64,14 @@ describe('evidence and criteria (pure)', () => {
     expect(c({ field: 'peak_month', equals: 'may' })).toMatchObject({ status: 'met' });
     expect(c({ field: 'significant', equals: 'true' })).toMatchObject({ status: 'met' });
     expect(c({ field: 'p_value', max: 0.05 })).toMatchObject({ status: 'met' });
+    // A bound holds up to float rounding (4.000000000000001 g is 4 g), not beyond.
+    expect(c({ field: 'trend_per_year', max: 1.671 * (1 - 1e-13) })).toMatchObject({
+      status: 'met',
+    });
+    expect(c({ field: 'trend_per_year', min: 1.671 * (1 + 1e-13) })).toMatchObject({
+      status: 'met',
+    });
+    expect(c({ field: 'trend_per_year', max: 1.67 })).toMatchObject({ status: 'missed' });
     expect(c({ field: 'peak_month', min: 3 })).toMatchObject({ status: 'not_checkable' });
     expect(c({ field: 'forecast_end', min: 1 })).toMatchObject({
       status: 'open',
