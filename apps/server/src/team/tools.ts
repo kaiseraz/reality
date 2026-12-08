@@ -5,7 +5,14 @@ import type { ToolSpec } from '../chat/model.ts';
 import type { Chat, ChatStore } from '../chat/store.ts';
 import { normalizeDomain, type BotComputers } from '../computer/computers.ts';
 import { describeCheck, TeamError, weakCheck, type TeamService } from './team.ts';
-import { expertByKey, expertCatalog, EXPERTS } from './experts.ts';
+import { expertByKey } from './experts.ts';
+import type { ExpertForge } from './forge.ts';
+
+/**
+ * A team is as big as its job: this only stops a runaway proposal, it is no size a job should
+ * aim for.
+ */
+export const MAX_TEAM = 30;
 
 /**
  * A proposal with ready experts filled in: their field, character, tools and default check,
@@ -19,7 +26,12 @@ export function withExperts(input: Record<string, unknown>): Record<string, unkn
       const m = (raw ?? {}) as Record<string, unknown>;
       if (typeof m.expert !== 'string') return m;
       const t = expertByKey(m.expert);
-      if (!t) return m;
+      // A key that names nothing is dropped: the specialist is forged for its job instead.
+      if (!t) {
+        const rest = { ...m };
+        delete rest.expert;
+        return rest;
+      }
       const own = typeof m.setup === 'string' && m.setup.trim() ? m.setup.trim() : '';
       return {
         ...m,
@@ -136,7 +148,7 @@ export const LEAD_TOOLS: ToolSpec[] = [
   {
     name: 'propose_team',
     description:
-      'Proposes specialists for a job the user gave you. The user hires the team once with a card; then every specialist works under a contract that code checks. Hire few (1–4), each with one clear deliverable on its own computer. Reuse resting bots with a good record (see team_status) via reuseBotId.',
+      'Proposes specialists for a job the user gave you. The user hires the team once with a card; then every specialist works under a contract that code checks. One specialist per part of the job that stands on its own: one when one is enough, ten when the job has ten parts; each with one clear deliverable on its own computer. Reality forges each specialist for its job: name the job precisely (mission, deliverable, check); a sketch of its expertise is welcome but not needed. Reuse resting bots with a good record (see team_status) via reuseBotId.',
     input_schema: obj(
       {
         goal: { type: 'string', description: 'The job in one sentence' },
@@ -154,12 +166,6 @@ export const LEAD_TOOLS: ToolSpec[] = [
                 enum: ['analyst', 'researcher', 'engineer', 'reviewer', 'lead'],
               },
               reuseBotId: { type: 'string' },
-              expert: {
-                type: 'string',
-                enum: EXPERTS.map((e) => e.key),
-                description:
-                  'Hire a ready deep-tech expert (team_status lists them): its field, tools, setup, character and a check that tests the work come with it; you give mission, deliverable and budget. Its expertise cannot be replaced; a check of yours replaces its default.',
-              },
               mission: { type: 'string', description: 'What it does, 1–3 sentences' },
               deliverable: { type: 'string', description: 'The concrete result' },
               check: CHECK_SCHEMA,
@@ -187,8 +193,8 @@ export const LEAD_TOOLS: ToolSpec[] = [
                   'Names of teammates in this proposal whose results this work builds on (e.g. the mass budget after the CAD model, firmware after the board). It starts on their real result once their contracts are met, and is handed it in the room.',
               },
             },
-            // check and expertise come with a ready expert; everyone else needs them.
-            ['name', 'role', 'mission', 'deliverable', 'budgetMinutes'],
+            // The expertise is forged for the job; the lead names the job.
+            ['name', 'role', 'mission', 'deliverable', 'check', 'budgetMinutes'],
           ),
         },
       },
@@ -263,9 +269,51 @@ export interface TeamToolDeps {
   team: TeamService;
   store: ChatStore;
   computers: BotComputers | null;
+  /** Makes each specialist for its job; without one the lead's own sketch is used. */
+  forge?: ExpertForge | null;
+  /** What Reality's checks found wrong in this person's earlier work. */
+  lessons?: (ownerId: string | null) => Promise<string[]>;
 }
 
 const str = (v: unknown, max = 4000) => (typeof v === 'string' ? v.slice(0, max) : '');
+
+/**
+ * Forges every new specialist for its job, all at once. A rehired bot keeps the profile it has
+ * (with the lessons that belong to it). When the forge fails, the lead's own sketch stands: a
+ * proposal is never lost to a model error.
+ */
+export async function forgeTeam(
+  deps: TeamToolDeps,
+  ownerId: string | null,
+  goal: string,
+  members: TeamMember[],
+  roster: BotView[],
+): Promise<TeamMember[]> {
+  const forge = deps.forge;
+  if (!forge) return members;
+  const [lessons, experience] = await Promise.all([
+    deps.lessons ? deps.lessons(ownerId).catch(() => []) : Promise.resolve([]),
+    deps.team.experience(ownerId).catch(() => []),
+  ]);
+  return Promise.all(
+    members.map(async (m) => {
+      const kept = m.reuseBotId ? roster.find((b) => b.id === m.reuseBotId)?.expertise : undefined;
+      if (kept || m.expert) return m;
+      try {
+        const expertise = await forge.forge({
+          goal,
+          member: m,
+          draft: m.expertise,
+          lessons,
+          experience,
+        });
+        return { ...m, expertise };
+      } catch {
+        return m;
+      }
+    }),
+  );
+}
 
 /** Runs a team tool; undefined when the name is not one. */
 export async function teamTool(
@@ -280,21 +328,10 @@ export async function teamTool(
     switch (name) {
       case 'propose_team': {
         if (!bot.isMain) return { text: 'Only the lead hires.', isError: true };
-        const unknown = (
-          Array.isArray(input.members) ? (input.members as { expert?: unknown }[]) : []
-        )
-          .map((m) => m?.expert)
-          .filter((k): k is string => typeof k === 'string' && !expertByKey(k));
-        if (unknown.length) {
-          return {
-            text: `No ready expert ${unknown.join(', ')}. These exist: ${EXPERTS.map((e) => e.key).join(', ')}. Or describe the expertise yourself.`,
-            isError: true,
-          };
-        }
         const parsed = z
           .object({
             goal: z.string().trim().min(1).max(500),
-            members: z.array(TeamMember).min(1).max(6),
+            members: z.array(TeamMember).min(1).max(MAX_TEAM),
           })
           .safeParse(withExperts(input));
         if (!parsed.success) {
@@ -324,7 +361,7 @@ export async function teamTool(
         const order = dependencyProblem(parsed.data.members);
         if (order) return { text: order, isError: true };
         const roster = await deps.team.roster(chat.ownerId);
-        const members = parsed.data.members.map((m) => ({
+        const sketched = parsed.data.members.map((m) => ({
           ...m,
           domains: m.domains.map((d) => normalizeDomain(d)).filter((d): d is string => Boolean(d)),
           // Only a resting bot of this person can be hired again.
@@ -332,6 +369,7 @@ export async function teamTool(
             ? {}
             : { reuseBotId: undefined }),
         }));
+        const members = await forgeTeam(deps, chat.ownerId, parsed.data.goal, sketched, roster);
         // A new proposal replaces one still open: two Hire buttons, one of them half a team,
         // left the person to guess which was meant.
         for (const m of await deps.store.messages(chat.id)) {
@@ -367,8 +405,6 @@ export async function teamTool(
                     `- ${b.name} (${b.id}, ${b.role}${b.expertise ? `: ${b.expertise.field}` : ''}, ${b.record.met}/${b.record.failed}, ${b.resting ? 'resting' : 'on a job'})`,
                 )
               : ['- nobody yet']),
-            'Deep-tech experts ready to hire (propose_team with expert: <key>; a resting one comes back with its record):',
-            expertCatalog(),
             'Team skills:',
             ...(skills.length
               ? skills.map((s) => `- ${s.name}: ${s.description} (used ${s.uses}×)`)

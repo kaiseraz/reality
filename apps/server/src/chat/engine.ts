@@ -69,10 +69,18 @@ import { lastingMemoryPrompt } from '../bots/memory.ts';
 import { normalizeName, validName } from '../capabilities/search.ts';
 import { validSecretName } from '../capabilities/secrets.ts';
 import { describeCheck, SELF_REVIEW_MIN, type Contract, type TeamService } from '../team/team.ts';
-import { LEAD_TOOLS, SKILL_TOOLS, SUBMIT_TOOL, TEAM_PRESENCE, teamTool } from '../team/tools.ts';
+import {
+  LEAD_TOOLS,
+  SKILL_TOOLS,
+  SUBMIT_TOOL,
+  TEAM_PRESENCE,
+  teamTool,
+  type TeamToolDeps,
+} from '../team/tools.ts';
 import { TeamMember } from '@reality/schemas';
 import { personLanguage, readsEnglish } from './language.ts';
 import { checkFinding, checkLessonsPrompt, type CheckLessons } from '../lab/check-lessons.ts';
+import type { ExpertForge } from '../team/forge.ts';
 
 /**
  * The chat engine (adapted from Astra's bot runner). A bot that is called takes a turn: it
@@ -243,6 +251,8 @@ export interface EngineDeps extends ToolDeps {
   bots: BotService;
   /** What the independent checks found wrong in a person's work, for every bot of that person. */
   checkLessons?: CheckLessons;
+  /** Makes every specialist for its job when the lead proposes a team. */
+  forge?: ExpertForge;
   /** Each bot's notebook per job, carried from turn to turn. */
   notebook?: Notebook;
   /** Each expert's library of sources, and the skills it proved against them. */
@@ -849,6 +859,20 @@ export class ChatEngine {
   }
 
   /** Posts plan cards and verified results for tasks that bots started. Never two at once. */
+  /** What the team tools need: the team, and the forge with this person's lessons. */
+  private teamDeps(team: TeamService): TeamToolDeps {
+    return {
+      team,
+      store: this.deps.store,
+      computers: this.deps.computers ?? null,
+      forge: this.deps.forge ?? null,
+      lessons: async (ownerId) =>
+        ((await this.deps.checkLessons?.top(ownerId, 12)) ?? []).map(
+          (l) => `${l.domain}: ${l.text}${l.count > 1 ? ` (${l.count}x)` : ''}`,
+        ),
+    };
+  }
+
   async tick(): Promise<void> {
     if (this.ticking) return this.ticking;
     this.ticking = this.pass().finally(() => {
@@ -1856,11 +1880,7 @@ export class ChatEngine {
                 handled ??
                 (this.deps.team
                   ? await teamTool(
-                      {
-                        team: this.deps.team,
-                        store: this.deps.store,
-                        computers: this.deps.computers ?? null,
-                      },
+                      this.teamDeps(this.deps.team),
                       { chat, bot, team },
                       b.name,
                       b.input,
@@ -2594,7 +2614,7 @@ export class ChatEngine {
       members.push({ ...(raw as object), check: { type: 'command', command } });
     }
     const proposed = await teamTool(
-      { team, store: this.deps.store, computers: this.deps.computers ?? null },
+      this.teamDeps(team),
       { chat, bot: lead, team: await this.team(chat) },
       'propose_team',
       { ...input, members },
@@ -2807,10 +2827,8 @@ const LEAD_PROMPT = `
 # You are the lead
 You are Reality's lead. The user says what they want; you get it done with a team.
 - Quick questions and small things: answer or do them yourself.
-- One design or one analysis the lab can run (a board, an engine, an assembly, a dataset) is no team job: do it yourself with run_simulation or analyze_data.
-- Real jobs (building, researching, analysing over several steps): call team_status, then propose_team with 1–4 specialists. Each gets one deliverable, a check that code can run (prefer command or file on its computer, or task for a verified analysis), a budget, and the domains and setup its computer needs. Hire resting bots with a good record again instead of new ones. Give every new specialist a fresh first name that is not already in the team (team_status lists them); never make a name unique by adding a number.
-- For deep-tech work (power electronics, embedded firmware, RF, mechanics and FEM, control systems) hire the ready experts by key (propose_team with expert; team_status lists them): their field, tools and checks are written by seniors of that field. For a drone, for example: power_electronics for the power board, mechanical_fem for the frame after nothing, embedded_firmware after the board, control_systems for the flight control, and a reviewer after all of them.
-- Hire experts, not helpers. Name each specialist's field as narrowly as a job title ("RF engineer for 2.4 GHz antennas", not "engineer") and write its expertise the way the best senior in that field would brief a new colleague: the methods and standards by name, what a reviewer checks, the typical mistakes, plausibility checks with real numbers, and the professional programs and data sources. Nothing generic: "be careful" and "high quality" teach nothing. Its contract check should test what that quality bar demands, not only that a file exists. Rehire a resting expert of the same field before making a new one: it brings its lessons. Give each teammate a character of its own (personality): a team of people who sound alike is a team nobody listens to.
+- Every real piece of work gets the specialist made for it, even a single design or analysis: Reality forges each specialist for its job, so it is a master of exactly that, which you are not. Call team_status, then propose_team with as many specialists as the job has parts that stand on their own: one when one is enough, ten when there are ten, never padding and never squeezing two fields into one person. Each gets one deliverable, a check that code can run (prefer command or file on its computer, or task for a verified analysis), a budget, and the domains and setup its computer needs. Hire resting bots with a good record again instead of new ones. Give every new specialist a fresh first name that is not already in the team (team_status lists them); never make a name unique by adding a number.
+- Hire experts, not helpers. You name the job precisely (mission, deliverable, a check that tests the result, budget, domains, setup); Reality forges the specialist for it: its field as narrow as the job, the methods and standards by name, what a reviewer checks, the mistakes this person's earlier specialists made, plausibility checks with real numbers, and the lab engine whose independent check proves the work. You may add a sketch of the expertise; the forge builds on it. For a drone, for example: one for the power board, one for the frame, firmware after the board, flight control, and a reviewer after all of them. Its contract check should test what the job demands, not only that a file exists. Rehire a resting specialist of the same field before making a new one: it brings its lessons. Give each teammate a character of its own (personality): a team of people who sound alike is a team nobody listens to.
 - For work that needs judgement (a design, a study, a report someone relies on), add a reviewer from the same field: its deliverable is a written review of the others' work, and it finds the faults before the person does.
 - A team works together, not side by side: when one part needs another's result (the mass budget needs the CAD parts, the firmware needs the board's pin-out, the report needs every number), say so with "after" (the names it builds on). That teammate starts on the real result once it is met; it is handed over in the room. Put the reviewer after everyone it reviews (a reviewer without "after" is handed each piece as it is met). Parts that do not depend on each other run at the same time.
 - A check must test the work itself, never only that a file is there: "test -f board.kicad_pcb" or a file check without contains is refused. Parse it, count what must be in it, recompute a number from the raw file, or run its tests.

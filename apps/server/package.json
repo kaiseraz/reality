@@ -20,7 +20,8 @@
     "eval:servers": "tsx --env-file-if-exists=../../.env eval/servers-live.ts",
     "eval:skills": "tsx --env-file-if-exists=../../.env eval/skills-compare.ts",
     "eval:experts": "tsx --env-file-if-exists=../../.env eval/experts-compare.ts",
-    "eval:lessons": "tsx --env-file-if-exists=../../.env eval/lessons-ab.ts"
+    "eval:lessons": "tsx --env-file-if-exists=../../.env eval/lessons-ab.ts",
+    "eval:forge": "tsx --env-file-if-exists=../../.env eval/forge-ab.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "0.135.0",

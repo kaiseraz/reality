@@ -11,6 +11,7 @@ import { PostgresSaver } from '@langchain/langgraph-checkpoint-postgres';
 import pg from 'pg';
 import { ModelAnalyst } from './analysis/model-analyst.ts';
 import { StructuredModel, type ModelConfig } from './llm/structured.ts';
+import { ModelForge } from './team/forge.ts';
 import { pricingOf, UsageLedger } from './llm/usage.ts';
 import { AuthService } from './auth/auth-service.ts';
 import {
@@ -476,7 +477,9 @@ export async function createRuntime(
   const notebook = new Notebook(pool);
   const library = new Library(pool);
   const teamMemory = new TeamMemory(pool);
+  const forgeModel = overrides.chatModel === null ? undefined : metered(modelConfig(config));
   const chatEngine = new ChatEngine({
+    ...(forgeModel ? { forge: new ModelForge(new StructuredModel(forgeModel)) } : {}),
     reviewRounds: config.REVIEW_ROUNDS,
     checkLessons,
     ...(overrides.keepAwake && config.KEEP_AWAKE === 'on'

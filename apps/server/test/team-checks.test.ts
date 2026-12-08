@@ -207,13 +207,48 @@ describe('ready deep-tech experts', () => {
     });
   });
 
-  it('refuses a key that does not exist, and names the ones that do', async () => {
-    const { out, cards } = await propose([
-      { ...job, name: 'X', role: 'engineer', expert: 'wizard' },
-    ]);
-    expect(out?.isError).toBe(true);
-    expect(out?.text).toContain('power_electronics');
-    expect(cards).toHaveLength(0);
+  it('a key that names nothing is dropped, and the specialist is forged for its job', async () => {
+    const forged: string[] = [];
+    const cards: { members?: Record<string, unknown>[] }[] = [];
+    const deps = {
+      team: { roster: async () => [], experience: async () => [] },
+      store: {
+        add: async (_c: string, m: { card: { members?: Record<string, unknown>[] } }) =>
+          void cards.push(m.card),
+        messages: async () => [],
+      },
+      computers: {} as BotComputers,
+      forge: {
+        forge: async (input: { member: { name: string } }) => {
+          forged.push(input.member.name);
+          return {
+            field: 'power-board designer for 6S drones',
+            methods: ['IPC-2152'],
+            qualityBar: [],
+            pitfalls: [],
+            sanityChecks: [],
+            tools: [],
+          };
+        },
+      },
+    } as unknown as TeamToolDeps;
+    const out = await teamTool(deps, { chat, bot: lead, team: [lead] }, 'propose_team', {
+      goal: 'A drone',
+      members: [
+        {
+          ...job,
+          name: 'X',
+          role: 'engineer',
+          expert: 'wizard',
+          check: { type: 'command', command: 'python3 check_board.py' },
+        },
+      ],
+    });
+    expect(out?.isError, out?.text).toBeFalsy();
+    expect(forged).toEqual(['X']);
+    const m = cards[0]?.members?.[0];
+    expect(m?.expert).toBeUndefined();
+    expect((m?.expertise as { field: string }).field).toBe('power-board designer for 6S drones');
   });
 });
 

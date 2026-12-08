@@ -13,6 +13,7 @@ import type { ChatStore, Chat } from '../chat/store.ts';
 import type { BotComputers } from '../computer/computers.ts';
 import type { CheckResult } from '../orchestrator/graph.ts';
 import type { TaskService } from '../tasks/task-service.ts';
+import type { Experience } from './forge.ts';
 
 /**
  * The team behind the lead. The lead proposes specialists for a job; once the person hires
@@ -697,6 +698,28 @@ export class TeamService {
     return (
       await this.deps.bots.list(ownerId ? { id: ownerId, role: 'member' } : undefined)
     ).filter((b) => !b.isMain);
+  }
+
+  /**
+   * How this person's earlier specialists did: their profile, what they were to deliver and how
+   * the contract ended, the newest first. The forge learns from it, so a new specialist starts
+   * from what the last ones got right and wrong instead of from nothing.
+   */
+  async experience(ownerId: string | null, limit = 40): Promise<Experience[]> {
+    const { rows } = await this.pool.query<{
+      expertise: Experience['expertise'];
+      deliverable: string;
+      status: 'met' | 'failed';
+      evidence: string;
+    }>(
+      `SELECT b.expertise, c.deliverable, c.status, c.evidence
+         FROM bot_contracts c JOIN bots b ON b.id = c.bot_id
+        WHERE b.owner_id IS NOT DISTINCT FROM $1 AND b.expertise IS NOT NULL
+          AND c.status IN ('met', 'failed')
+        ORDER BY c.closed_at DESC NULLS LAST LIMIT $2`,
+      [ownerId, limit],
+    );
+    return rows.map((r) => ({ ...r, field: r.expertise.field }));
   }
 
   /* ---------- Skills ---------- */

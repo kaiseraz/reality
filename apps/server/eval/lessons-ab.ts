@@ -20,6 +20,7 @@ const { resetTestDatabase, TEST_DATABASE_URL } = await import('../test/db.ts');
 const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
 const { tmpdir } = await import('node:os');
 const { join } = await import('node:path');
+const { HARD_JOBS } = await import('./hard-jobs.ts');
 
 /** One job per field Reality checks independently, each judged by code against its results. */
 const BOARDS: { id: string; goal: string; criteria: Record<string, unknown>[] }[] = [
@@ -86,6 +87,8 @@ const BOARDS: { id: string; goal: string; criteria: Record<string, unknown>[] }[
     ],
   },
 ];
+
+if (process.argv[4] === 'hard') BOARDS.splice(0, BOARDS.length, ...HARD_JOBS);
 
 const config = loadConfig(process.env);
 if (!modelConfig(config)) {
