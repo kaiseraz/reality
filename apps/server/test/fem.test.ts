@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { partGeometry, type ToolDeps } from '../src/chat/tools.ts';
 import { loadConfig } from '../src/config.ts';
 import { getLabEngine } from '../src/lab/engines.ts';
 import { FEM_IMAGE } from '../src/lab/fem.ts';
@@ -53,6 +54,61 @@ describe('structural FEM (spec)', () => {
     ];
     for (const p of bad)
       expect(engine().params.safeParse(p).success, JSON.stringify(p)).toBe(false);
+  });
+});
+
+describe('a part for FEM, fetched by Reality', () => {
+  const STEP = 'ISO-10303-21;' + ' '.repeat(80);
+  const deps = async (files: Record<string, string>) => {
+    const dir = await mkdtemp(join(tmpdir(), 'reality-part-'));
+    for (const [n, t] of Object.entries(files)) await writeFile(join(dir, n), t);
+    return {
+      files: {
+        forStep: async () => Object.keys(files).map((name) => ({ name })),
+        filePath: (f: { name: string }) => join(dir, f.name),
+      },
+      computers: {
+        readFile: async (_: string, path: string) => (path.endsWith('bracket.step') ? STEP : ''),
+      },
+    } as unknown as ToolDeps;
+  };
+  const ask = { shape: 'part', fixed: [{ axis: 'x', at: 'min' }], loads: [] };
+
+  it('takes a named part from a CAD task, by its name in that task', async () => {
+    const d = await deps({
+      'parts.brep': 'DBRep_DrawableShape' + ' '.repeat(60),
+      'build.json': JSON.stringify({ parts: [{ name: 'Base' }, { name: 'Bracket' }] }),
+      'assembly.step': STEP,
+    });
+    const p = (await partGeometry(
+      d,
+      { id: 'b' },
+      { ...ask, from_task: 'abcdef12-0000', part: 'bracket' },
+    )) as Record<string, unknown>;
+    expect(p.part_index).toBe(1);
+    expect(p.geometry).toMatchObject({ format: 'brep', source: 'Bracket from lab task abcdef12' });
+    expect(await partGeometry(d, { id: 'b' }, { ...ask, from_task: 'abcdef12-0000' })).toMatch(
+      /its parts: Base, Bracket/,
+    );
+  });
+
+  it('takes a STEP from a single-part task or the bot computer, and says what is missing', async () => {
+    const one = await deps({ 'assembly.step': STEP });
+    expect(await partGeometry(one, { id: 'b' }, { ...ask, from_task: 't1' })).toMatchObject({
+      geometry: { format: 'step' },
+    });
+    const pc = await deps({});
+    expect(
+      await partGeometry(pc, { id: 'b' }, { ...ask, path: '~/workspace/bracket.step' }),
+    ).toMatchObject({
+      geometry: { format: 'step', source: 'bracket.step' },
+    });
+    expect(await partGeometry(pc, { id: 'b' }, { ...ask, path: 'part.stl' })).toMatch(/\.step/);
+    expect(await partGeometry(pc, { id: 'b' }, { ...ask, from_task: 't2' })).toMatch(
+      /no lab files/,
+    );
+    expect(await partGeometry(pc, { id: 'b' }, ask)).toMatch(/from_task/);
+    expect(await partGeometry(pc, { id: 'b' }, { shape: 'beam' })).toEqual({ shape: 'beam' });
   });
 });
 
@@ -119,5 +175,39 @@ describe.skipIf(!hasImage)('structural FEM (database, FreeCAD image)', () => {
     expect(s.design_ok).toBe(false);
     expect(Math.abs(Number(s.stress_deviation_pct))).toBeLessThan(5);
     expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
+  }, 600_000);
+
+  it('computes a bracket from a STEP file: held at its bolt holes, pushed at its top', async () => {
+    const make = [
+      'import sys',
+      'sys.path[:0] = ["/usr/lib/freecad-python3/lib"]',
+      'import FreeCAD, Part',
+      'b = Part.makeBox(80, 40, 6).fuse(Part.makeBox(6, 40, 60)).removeSplitter()',
+      'for y in (12, 28): b = b.cut(Part.makeCylinder(3.3, 20, FreeCAD.Vector(55, y, -5)))',
+      'b.exportStep("/tmp/b.step")',
+      'sys.stdout.write(open("/tmp/b.step").read())',
+    ].join('\n');
+    const text = execFileSync('docker', ['run', '--rm', '-i', FEM_IMAGE, 'python3', '-'], {
+      input: make,
+      encoding: 'utf8',
+      maxBuffer: 50 * 1024 * 1024,
+    });
+    const { s, sim, checks } = await solve({
+      shape: 'part',
+      geometry: {
+        format: 'step',
+        text: text.slice(text.indexOf('ISO-10303-21')),
+        source: 'bracket.step',
+      },
+      material: 'aluminium_6061_t6',
+      fixed: [{ hole_radius_mm: 3.3 }],
+      loads: [{ on: { axis: 'z', at: 'max' }, force_N: 500, direction: [1, 0, 0] }],
+    });
+    expect(sim?.status, sim?.detail).toBe('done');
+    expect(s.faces_found).toEqual({ 'fixed[0]': 2, 'loads[0]': 1 });
+    expect(Number(s.convergence_pct)).toBeLessThan(5);
+    expect(Number(s.reaction_N)).toBeCloseTo(500, 0);
+    expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
+    expect(checks[0]?.detail).toMatch(/balance the forces 500\.0 N/);
   }, 600_000);
 });

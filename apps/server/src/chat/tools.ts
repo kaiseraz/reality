@@ -16,6 +16,7 @@ import { LiteratureError, searchLiterature } from '../research/openalex.ts';
 import type { TaskService } from '../tasks/task-service.ts';
 import { z } from 'zod';
 import { getLabEngine, LAB_ENGINES } from '../lab/engines.ts';
+import { MAX_GEOMETRY } from '../lab/fem.ts';
 import type { CapabilityResolver } from '../analysis/executor.ts';
 import type { Mount, RunInput } from '../sandbox/docker-runner.ts';
 import { namedPackage, validName, normalizeName } from '../capabilities/search.ts';
@@ -914,7 +915,13 @@ export async function runTool(
           text: `Unknown engine "${str(input.engine, 60)}". Use list_engines.`,
           isError: true,
         };
-      const parsed = engine.params.safeParse(input.params ?? {});
+      let raw: unknown = input.params ?? {};
+      if (engine.name === 'structural_fem') {
+        const part = await partGeometry(deps, bot, raw);
+        if (typeof part === 'string') return { text: part, isError: true };
+        raw = part;
+      }
+      const parsed = engine.params.safeParse(raw);
       if (!parsed.success)
         return { text: `Invalid parameters: ${parsed.error.message}`, isError: true };
       const question = str(input.question, 2000).trim() || engine.title;
@@ -2046,4 +2053,70 @@ async function findPage(deps: ToolDeps, ownerId: string | null, title: string) {
     pages.find((p) => p.title.toLowerCase() === t) ??
     (t.length > 2 ? pages.find((p) => p.title.toLowerCase().includes(t)) : undefined)
   );
+}
+
+/**
+ * The part a structural FEM run computes, fetched by Reality rather than pasted by the bot: from
+ * a CAD lab task's files (its BREP with the part names, else its STEP), or from a STEP or BREP
+ * file on the bot's computer. Returns the params with the geometry filled in, or what is wrong.
+ */
+export async function partGeometry(
+  deps: ToolDeps,
+  bot: { id: string },
+  raw: unknown,
+): Promise<unknown> {
+  if (!raw || typeof raw !== 'object') return raw;
+  const p = { ...(raw as Record<string, unknown>) };
+  if (p.shape !== 'part') return p;
+  delete p.geometry;
+  const want = typeof p.part === 'string' ? p.part.trim().toLowerCase() : '';
+  const taskId = typeof p.from_task === 'string' ? p.from_task.trim() : '';
+  const path = typeof p.path === 'string' ? p.path.trim() : '';
+  if (taskId) {
+    if (!deps.files) return 'Lab files are not available here.';
+    const files = await deps.files.forStep(taskId, 'simulate').catch(() => []);
+    if (!files.length)
+      return `Task ${taskId} has no lab files. Give the full task id of a CAD lab result (turbofan, design_assembly, rocket_cad, cad_model).`;
+    const byName = (n: string) => files.find((f) => f.name === n);
+    const brep = byName('parts.brep');
+    const build = byName('build.json');
+    const step = byName('assembly.step') ?? files.find((f) => /\.(step|stp)$/i.test(f.name));
+    const file = brep ?? step;
+    if (!file) return `Task ${taskId} made no STEP or BREP file.`;
+    const text = await readFile(deps.files.filePath(file), 'utf8');
+    if (text.length > MAX_GEOMETRY) return `${file.name} is too large for a FEM run.`;
+    let names: string[] = [];
+    if (brep && build) {
+      const listed = JSON.parse(await readFile(deps.files.filePath(build), 'utf8')) as {
+        parts?: { name: string }[];
+      };
+      names = (listed.parts ?? []).map((x) => x.name);
+    }
+    if (names.length > 1) {
+      const at = names.findIndex((n) => n.toLowerCase() === want);
+      if (at < 0) {
+        return `${want ? `No part "${p.part}" in` : 'Name the part (part) to compute from'} task ${taskId.slice(0, 8)}; its parts: ${names.slice(0, 60).join(', ')}.`;
+      }
+      p.part_index = at;
+    }
+    p.geometry = {
+      format: file === brep ? 'brep' : 'step',
+      text,
+      source: `${names[Number(p.part_index ?? 0)] ?? 'part'} from lab task ${taskId.slice(0, 8)}`,
+    };
+    return p;
+  }
+  if (path) {
+    if (!deps.computers) return 'Your computer is not available here.';
+    const format = /\.(step|stp)$/i.test(path) ? 'step' : /\.(brep|brp)$/i.test(path) ? 'brep' : '';
+    if (!format) return 'path must be a .step, .stp or .brep file.';
+    const text = await deps.computers
+      .readFile(bot.id, path.replace(/^~\//, '/home/gem/'))
+      .catch(() => '');
+    if (!text.trim()) return `${path} is empty or missing on your computer.`;
+    if (text.length > MAX_GEOMETRY) return `${path} is too large for a FEM run.`;
+    p.geometry = { format, text, source: path.split('/').pop() ?? path };
+    return p;
+  }
+  return 'For shape "part" give from_task (a CAD lab task id) with part (its name there), or path (a .step or .brep file on your computer).';
 }

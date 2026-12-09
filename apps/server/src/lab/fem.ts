@@ -44,6 +44,23 @@ const common = {
   mesh_mm: z.number().positive().max(500).optional(),
 };
 
+/** The largest part file a run takes (STEP or BREP text). */
+export const MAX_GEOMETRY = 12_000_000;
+
+/**
+ * A face of a part, found by geometry: the plane at the part's lowest or highest x, y or z (or
+ * at a coordinate), or every cylindrical face of a radius (the bore of a bolt hole).
+ */
+const FACE = z.union([
+  z
+    .object({
+      axis: z.enum(['x', 'y', 'z']),
+      at: z.union([z.enum(['min', 'max']), z.number()]),
+    })
+    .strict(),
+  z.object({ hole_radius_mm: z.number().positive().max(5000) }).strict(),
+]);
+
 export const FEM_PARAMS = z.discriminatedUnion('shape', [
   z
     .object({
@@ -85,6 +102,43 @@ export const FEM_PARAMS = z.discriminatedUnion('shape', [
     .refine((p) => p.outer_radius_mm > p.inner_radius_mm * 1.01, {
       message: 'outer_radius_mm must be above inner_radius_mm',
     }),
+  z
+    .object({
+      shape: z.literal('part'),
+      /** Filled in by run_simulation from from_task or path; a bot does not paste a file here. */
+      geometry: z
+        .object({
+          format: z.enum(['step', 'brep']),
+          text: z.string().min(50).max(MAX_GEOMETRY),
+          source: z.string().max(300),
+        })
+        .strict()
+        .optional(),
+      from_task: z.string().max(80).optional(),
+      path: z.string().max(500).optional(),
+      part: z.string().max(200).optional(),
+      part_index: z.number().int().min(0).max(500).default(0),
+      fixed: z.array(FACE).min(1).max(10),
+      loads: z
+        .array(
+          z
+            .object({
+              on: FACE,
+              force_N: z.number().positive().max(1e8),
+              direction: z.tuple([z.number(), z.number(), z.number()]),
+            })
+            .strict()
+            .refine((l) => Math.hypot(...l.direction) > 1e-9, { message: 'direction is zero' }),
+        )
+        .min(1)
+        .max(10),
+      ...common,
+    })
+    .strict()
+    .refine((p) => p.geometry, {
+      message:
+        'Name the part: from_task (a CAD lab task: turbofan, design_assembly, rocket_cad, cad_model) with part (its name in that task), or path (a .step/.stp/.brep file on your computer)',
+    }),
 ]);
 
 /** Shapes, references and regions, restated in the check (written separately there). */
@@ -102,8 +156,47 @@ E, NU, RHO, YIELD = float(M["E_MPa"]), float(M["nu"]), float(M["density_kg_m3"])
 G = E / (2 * (1 + NU))
 S = P["shape"]
 
+PART = None
+FOUND = {}
+if S == "part":
+    g = P["geometry"]
+    src = "/tmp/part." + ("stp" if g["format"] == "step" else "brep")
+    open(src, "w").write(g["text"])
+    whole = Part.Shape(); whole.read(src)
+    solids = whole.Solids
+    if not solids:
+        raise RuntimeError("The file has no solid in it (%s)" % g["source"])
+    if P["part_index"] >= len(solids):
+        raise RuntimeError("The file has %d solids; part_index %d is not one" % (len(solids), P["part_index"]))
+    PART = solids[P["part_index"]]
+    if not PART.isValid():
+        PART.fix(1e-6, 1e-6, 1e-6)
+
+def unit(v):
+    n = math.sqrt(sum(c * c for c in v))
+    return [c / n for c in v]
+
+def matches(f, sel, bb):
+    """Whether a face is the one a selector names (see FACE in the engine's parameters)."""
+    kind = f.Surface.__class__.__name__
+    if "hole_radius_mm" in sel:
+        r = float(sel["hole_radius_mm"])
+        return kind == "Cylinder" and abs(f.Surface.Radius - r) <= 0.01 * max(1.0, r)
+    a = "xyz".index(sel["axis"])
+    lo, hi = (bb.XMin, bb.XMax) if a == 0 else (bb.YMin, bb.YMax) if a == 1 else (bb.ZMin, bb.ZMax)
+    at = lo if sel["at"] == "min" else hi if sel["at"] == "max" else float(sel["at"])
+    fb = f.BoundBox
+    flo, fhi = (fb.XMin, fb.XMax) if a == 0 else (fb.YMin, fb.YMax) if a == 1 else (fb.ZMin, fb.ZMax)
+    tol = 1e-4 * max(1.0, bb.DiagonalLength)
+    return kind == "Plane" and abs(flo - at) <= tol and abs(fhi - at) <= tol
+
 def reference():
     """The textbook answer, and where in the part it is compared."""
+    if S == "part":
+        applied = [sum(l["force_N"] * unit(l["direction"])[i] for l in P["loads"]) for i in range(3)]
+        return {"stress": None, "stress_where": "peak away from the fixed faces (no textbook answer for a part)",
+                "disp": None, "disp_where": None, "volume": PART.Volume, "applied": math.sqrt(sum(c * c for c in applied)),
+                "applied_vector": applied}
     if S == "beam":
         L, b, h, F = P["length_mm"], P["width_mm"], P["height_mm"], P["force_N"]
         I = b * h ** 3 / 12
@@ -131,10 +224,12 @@ def build(doc):
         L, W, t, d = P["length_mm"], P["width_mm"], P["thickness_mm"], P["hole_diameter_mm"]
         hole = Part.makeCylinder(d / 2, t * 3, FreeCAD.Vector(L / 2, W / 2, -t))
         shape = Part.makeBox(L, W, t).cut(hole)
-    else:
+    elif S == "tube":
         ri, ro, L = P["inner_radius_mm"], P["outer_radius_mm"], P["length_mm"]
         ring = Part.makeCylinder(ro, L).cut(Part.makeCylinder(ri, L))
         shape = ring.common(Part.makeBox(ro * 2, ro * 2, L))
+    else:
+        shape = PART.copy()
     part = doc.addObject("Part::Feature", "Part"); part.Shape = shape
     def faces(pred):
         return [(part, "Face%d" % (i + 1)) for i, f in enumerate(shape.Faces) if pred(f)]
@@ -143,7 +238,35 @@ def build(doc):
     mat = ObjectsFem.makeMaterialSolid(doc, "Material")
     mat.Material = {"Name": "Lab material", "YoungsModulus": "%r MPa" % E, "PoissonRatio": "%r" % NU, "Density": "%r kg/m^3" % RHO}
     an.addObject(mat)
-    if S in ("beam", "plate_hole"):
+    if S == "part":
+        bb = shape.BoundBox
+        found = {}
+        fixed = []
+        for j, sel in enumerate(P["fixed"]):
+            hit = faces(lambda f, s=sel: matches(f, s, bb))
+            if not hit:
+                raise RuntimeError("No face matches fixed[%d] %s; the part spans x %.2f..%.2f, y %.2f..%.2f, z %.2f..%.2f mm" % (
+                    j, json.dumps(sel), bb.XMin, bb.XMax, bb.YMin, bb.YMax, bb.ZMin, bb.ZMax))
+            fixed += hit; found["fixed[%d]" % j] = len(hit)
+        fix = ObjectsFem.makeConstraintFixed(doc, "Fixed"); fix.References = fixed; an.addObject(fix)
+        for j, l in enumerate(P["loads"]):
+            hit = faces(lambda f, s=l["on"]: matches(f, s, bb))
+            if not hit:
+                raise RuntimeError("No face matches loads[%d].on %s; the part spans x %.2f..%.2f, y %.2f..%.2f, z %.2f..%.2f mm" % (
+                    j, json.dumps(l["on"]), bb.XMin, bb.XMax, bb.YMin, bb.YMax, bb.ZMin, bb.ZMax))
+            found["loads[%d]" % j] = len(hit)
+            # FreeCAD takes a force's direction from an edge: a line drawn along it.
+            d = unit(l["direction"])
+            line = doc.addObject("Part::Line", "Dir%d" % j)
+            line.X1, line.Y1, line.Z1 = 0, 0, 0
+            line.X2, line.Y2, line.Z2 = d[0] * 100, d[1] * 100, d[2] * 100
+            doc.recompute()
+            load = ObjectsFem.makeConstraintForce(doc, "Load%d" % j)
+            load.References = hit; load.Force = float(l["force_N"])
+            load.Direction = (line, ["Edge1"]); load.Reversed = False
+            an.addObject(load)
+        FOUND.update(found)
+    elif S in ("beam", "plate_hole"):
         fix = ObjectsFem.makeConstraintFixed(doc, "Fixed")
         fix.References = [r for r in faces(lambda f: near(f.CenterOfMass.x, 0))]
         an.addObject(fix)
@@ -194,13 +317,22 @@ def solve(size):
     if not res:
         raise RuntimeError("CalculiX gave no result")
     res = res[0]
-    nodes = mesh.FemMesh.Nodes
+    fm = mesh.FemMesh
+    # The nodes on the fixed faces: a clamp concentrates stress there that the part does not see.
+    supports = set()
+    for o in an.Group:
+        if o.isDerivedFrom("Fem::ConstraintFixed"):
+            for obj, subs in o.References:
+                for sub in (subs if isinstance(subs, (list, tuple)) else [subs]):
+                    supports.update(fm.getNodesByFace(obj.Shape.getElement(sub)))
+    nodes = fm.Nodes
     out = []
     for n, d, vm in zip(res.NodeNumbers, res.DisplacementVectors, res.vonMises):
         x = nodes[n]
-        out.append((n, x.x, x.y, x.z, d.x, d.y, d.z, vm))
+        out.append((n, x.x, x.y, x.z, d.x, d.y, d.z, vm, 1 if n in supports else 0))
+    corners = [fm.getElementNodes(e)[:4] for e in fm.Volumes]
     base = os.path.splitext(fea.inp_file_name)[0]
-    return out, base, mesh.FemMesh.VolumeCount
+    return out, base, corners
 
 def compare(rows):
     """The FEM numbers compared with the reference, in the same region of the part."""
@@ -218,6 +350,11 @@ def compare(rows):
         L, W = P["length_mm"], P["width_mm"]
         away = [r for r in rows if W / 2 <= r[1] <= L - W / 2]
         c["stress"] = max(r[7] for r in away); c["disp"] = None; c["away"] = c["stress"]
+    elif S == "part":
+        free = [r for r in rows if not r[8]]
+        c["stress"] = max(r[7] for r in free)
+        c["disp"] = c["max_displacement_mm"]
+        c["away"] = c["stress"]
     else:
         ri = P["inner_radius_mm"]
         bore = [r for r in rows if abs(math.hypot(r[1], r[2]) - ri) <= 1e-3 * ri]
@@ -227,7 +364,7 @@ def compare(rows):
     return c
 
 def reactions(base):
-    """CalculiX's own totals of the support reactions, from its .dat file."""
+    """CalculiX's own totals of the support reactions, from its .dat file (all fixed sets added)."""
     tot = None
     try:
         lines = open(base + ".dat").read().splitlines()
@@ -239,18 +376,25 @@ def reactions(base):
                 parts = nxt.split()
                 if len(parts) >= 3:
                     try:
-                        tot = [float(v) for v in parts[-3:]]; break
+                        v = [float(x) for x in parts[-3:]]
                     except ValueError:
-                        pass
+                        continue
+                    tot = v if tot is None else [a + b for a, b in zip(tot, v)]
+                    break
     return tot
 
 ref = reference()
-auto = {"beam": min(P.get("width_mm", 1), P.get("height_mm", 1)) / 2.5,
-        "plate_hole": min(P.get("thickness_mm", 1) * 1.5, P.get("hole_diameter_mm", 1) / 2),
-        "tube": (P.get("outer_radius_mm", 2) - P.get("inner_radius_mm", 1)) / 2}[S]
+if S == "part":
+    auto = PART.BoundBox.DiagonalLength / 25
+elif S == "beam":
+    auto = min(P["width_mm"], P["height_mm"]) / 2.5
+elif S == "plate_hole":
+    auto = min(P["thickness_mm"] * 1.5, P["hole_diameter_mm"] / 2)
+else:
+    auto = (P["outer_radius_mm"] - P["inner_radius_mm"]) / 2
 size = float(P.get("mesh_mm") or auto)
-# CalculiX runs out of its 3 GB (no swap) past some 30 000 second-order tetrahedra on the finer mesh (a
-# tetrahedron per size^3 / 6): a smaller size is raised to that, and the result says so.
+# CalculiX runs out of its 3 GB (no swap) past some 30 000 second-order tetrahedra on the finer
+# mesh (a tetrahedron per size^3 / 6): a smaller size is raised to that, and the result says so.
 model_volume = ref["volume"] / (4 if S == "tube" else 1)
 floor = 1.6 * (6 * model_volume / 30000) ** (1 / 3)
 mesh_limited = size < floor
@@ -258,40 +402,58 @@ size = max(size, floor)
 t0 = time.time()
 coarse_rows, _, _ = solve(size)
 coarse = compare(coarse_rows)
-rows, base, elements = solve(size / 1.6)
+rows, base, corners = solve(size / 1.6)
 fine = compare(rows)
-conv = abs(fine["stress"] - coarse["stress"]) / max(abs(fine["stress"]), 1e-12) * 100
+change = lambda a, b: abs(a - b) / max(abs(a), 1e-12) * 100
+stress_conv = change(fine["stress"], coarse["stress"])
+# A part's peak stress sits at a corner the mesh refines without end, so a part is judged by its
+# displacement converging; a textbook shape by the compared stress.
+conv = change(fine["disp"], coarse["disp"]) if S == "part" else stress_conv
 rf = reactions(base)
 import shutil
 shutil.copy(base + ".inp", "/output/model.inp")
 if os.path.exists(base + ".dat"):
     shutil.copy(base + ".dat", "/output/ccx.dat")
-write_csv("result.csv", ["node", "x_mm", "y_mm", "z_mm", "ux_mm", "uy_mm", "uz_mm", "von_mises_MPa"], rows)
+write_csv("result.csv", ["node", "x_mm", "y_mm", "z_mm", "ux_mm", "uy_mm", "uz_mm", "von_mises_MPa", "support"], rows)
+# Not a .csv: the lab stores those as tables, and the check reads it as a file.
+write_csv("elements.txt", ["n1", "n2", "n3", "n4"], corners)
 mass = ref["volume"] * 1e-9 * RHO
-sf = YIELD / fine["max_von_mises_MPa"]
-dev_s = (fine["stress"] - ref["stress"]) / ref["stress"] * 100
+judged = fine["away"] if S == "part" else fine["max_von_mises_MPa"]
+sf = YIELD / judged
+dev_s = None if ref["stress"] is None else (fine["stress"] - ref["stress"]) / ref["stress"] * 100
 dev_d = None if ref["disp"] is None else (fine["disp"] - ref["disp"]) / ref["disp"] * 100
 ok = sf >= P["required_safety_factor"] and (P.get("max_displacement_mm") is None or fine["max_displacement_mm"] <= P["max_displacement_mm"])
 rf_mag = None if rf is None else math.sqrt(sum(v * v for v in rf))
-summary({
+out = {
     "shape": S, "material": P["material"] if isinstance(P["material"], str) else "custom",
     "E_MPa": E, "nu": NU, "density_kg_m3": RHO, "yield_MPa": YIELD,
-    "nodes": len(rows), "elements": elements, "mesh_mm": size / 1.6, "coarse_mesh_mm": size, "mesh_limited": mesh_limited,
+    "nodes": len(rows), "elements": len(corners), "mesh_mm": size / 1.6, "coarse_mesh_mm": size, "mesh_limited": mesh_limited,
     "max_von_mises_MPa": fine["max_von_mises_MPa"], "max_von_mises_away_from_supports_MPa": fine["away"],
     "max_displacement_mm": fine["max_displacement_mm"],
-    "safety_factor": sf, "required_safety_factor": P["required_safety_factor"],
+    "safety_factor": sf, "safety_factor_basis": "peak von Mises away from the fixed faces" if S == "part" else "peak von Mises",
+    "required_safety_factor": P["required_safety_factor"],
     "fem_stress_MPa": fine["stress"], "reference_stress_MPa": ref["stress"], "stress_compared": ref["stress_where"],
     "stress_deviation_pct": dev_s,
     "fem_displacement_mm": fine["disp"], "reference_displacement_mm": ref["disp"], "displacement_compared": ref["disp_where"],
     "displacement_deviation_pct": dev_d,
-    "coarse_stress_MPa": coarse["stress"], "convergence_pct": conv,
-    "applied_load_N": ref["applied"], "reaction_N": rf_mag,
-    "mass_kg": mass, "design_ok": bool(ok), "solve_s": time.time() - t0,
-})
-print("%s in %s: max von Mises %.1f MPa, safety factor %.2f (needs %.2f), max displacement %.4f mm; %s %.1f MPa against %.1f MPa by theory (%+.1f%%), mesh change %.1f%% (%d nodes)%s" % (
-    S, P["material"] if isinstance(P["material"], str) else "custom", fine["max_von_mises_MPa"], sf, P["required_safety_factor"],
-    fine["max_displacement_mm"], ref["stress_where"], fine["stress"], ref["stress"], dev_s, conv, len(rows),
-    "" if dev_d is None else "; %s %.4f mm against %.4f mm (%+.1f%%)" % (ref["disp_where"], fine["disp"], ref["disp"], dev_d)))
+    "coarse_stress_MPa": coarse["stress"], "convergence_pct": conv, "stress_convergence_pct": stress_conv,
+    "applied_load_N": ref["applied"], "reaction_N": rf_mag, "reaction_vector_N": rf,
+    "volume_mm3": ref["volume"], "mass_kg": mass, "design_ok": bool(ok), "solve_s": time.time() - t0,
+}
+if S == "part":
+    bb = PART.BoundBox
+    out.update({"source": P["geometry"]["source"], "part_index": P["part_index"], "solids_in_file": len(solids),
+                "faces_found": FOUND, "applied_vector_N": ref["applied_vector"],
+                "extent_mm": [bb.XLength, bb.YLength, bb.ZLength]})
+summary(out)
+if S == "part":
+    print("part from %s: peak von Mises %.1f MPa away from the fixed faces (%.1f MPa at them), safety factor %.2f (needs %.2f), max displacement %.4f mm, mass %.4f kg; displacement moves %.1f%% with the mesh, stress %.1f%% (%d nodes)" % (
+        P["geometry"]["source"], fine["away"], fine["max_von_mises_MPa"], sf, P["required_safety_factor"], fine["max_displacement_mm"], mass, conv, stress_conv, len(rows)))
+else:
+    print("%s in %s: max von Mises %.1f MPa, safety factor %.2f (needs %.2f), max displacement %.4f mm; %s %.1f MPa against %.1f MPa by theory (%+.1f%%), mesh change %.1f%% (%d nodes)%s" % (
+        S, P["material"] if isinstance(P["material"], str) else "custom", fine["max_von_mises_MPa"], sf, P["required_safety_factor"],
+        fine["max_displacement_mm"], ref["stress_where"], fine["stress"], ref["stress"], dev_s, conv, len(rows),
+        "" if dev_d is None else "; %s %.4f mm against %.4f mm (%+.1f%%)" % (ref["disp_where"], fine["disp"], ref["disp"], dev_d)))
 `;
 
 export const FEM_ENGINE: LabEngine = {
@@ -299,7 +461,7 @@ export const FEM_ENGINE: LabEngine = {
   domain: 'mechanics',
   title: 'Structural FEM (FreeCAD, CalculiX)',
   description:
-    'Computes a part by finite elements the way an engineer checks it: FreeCAD builds the solid with its supports and load, Gmsh meshes it into second-order tetrahedra, CalculiX solves it (linear static, small strains, linear-elastic material). Every run is solved on two meshes, so the result says how much it still moves with the mesh (convergence_pct), and is held to its textbook answer. Shapes: "beam" (cantilever, fixed at x=0, force_N down at the free end; compared with Timoshenko deflection and mid-span bending stress), "plate_hole" (plate in tension with a central hole, fixed at one end, force_N pulling the other; peak stress compared with Heywood\x27s Kt on the net section), "tube" (open-ended tube under internal pressure_MPa, a quarter by symmetry; bore stress and growth compared with Lame). Materials: steel_s355, stainless_304, aluminium_6061_t6, aluminium_2219_t87, titanium_ti6al4v, or {E_MPa, nu, density_kg_m3, yield_MPa}. Reports max_von_mises_MPa (the peak, including the stress concentrated at a clamped support, which grows with the mesh), max_von_mises_away_from_supports_MPa, max_displacement_mm, safety_factor (yield over the peak), mass_kg, design_ok (safety_factor >= required_safety_factor and, if given, max_displacement_mm kept). Lengths in mm, forces in N, stresses in MPa. Not covered: plasticity, buckling, contact, fatigue, dynamics, parts from other tasks.',
+    'Computes a part by finite elements the way an engineer checks it: FreeCAD builds the solid with its supports and load, Gmsh meshes it into second-order tetrahedra, CalculiX solves it (linear static, small strains, linear-elastic material). Every run is solved on two meshes, so the result says how much it still moves with the mesh (convergence_pct), and is held to its textbook answer. Shapes: "beam" (cantilever, fixed at x=0, force_N down at the free end; compared with Timoshenko deflection and mid-span bending stress), "plate_hole" (plate in tension with a central hole, fixed at one end, force_N pulling the other; peak stress compared with Heywood\x27s Kt on the net section), "tube" (open-ended tube under internal pressure_MPa, a quarter by symmetry; bore stress and growth compared with Lame), and "part": a real part from a STEP or BREP, given as from_task (a CAD lab task id: turbofan, design_assembly, rocket_cad, cad_model) with part (its name there), or path (a .step or .brep on your computer); Reality fetches the file. A part has fixed: faces held still and loads: [{on, force_N, direction:[x,y,z]}] (the force spread over the face); a face is {axis:"x"|"y"|"z", at:"min"|"max"|<mm>} (the flat face at that side of the part) or {hole_radius_mm} (every bore of that radius, e.g. bolt holes). A part is judged by the peak stress away from its fixed faces and by its displacement converging (its sharp inner corners never converge in stress: give them fillets); its check balances the reactions against the forces and recomputes its volume from the mesh. Materials: steel_s355, stainless_304, aluminium_6061_t6, aluminium_2219_t87, titanium_ti6al4v, or {E_MPa, nu, density_kg_m3, yield_MPa}. Reports max_von_mises_MPa (the peak, including the stress concentrated at a clamped support, which grows with the mesh), max_von_mises_away_from_supports_MPa, max_displacement_mm, safety_factor (yield over the peak), mass_kg, design_ok (safety_factor >= required_safety_factor and, if given, max_displacement_mm kept). Lengths in mm, forces in N, stresses in MPa. Not covered: plasticity, buckling, contact between parts (a part is one solid), pressure loads on a part, fatigue, dynamics.',
   params: FEM_PARAMS as unknown as z.ZodType<Record<string, unknown>>,
   requires: [],
   check: 'structural_fem_recomputed',
@@ -345,86 +507,131 @@ pp = P
 m = pp.get("material", "steel_s355")
 MAT = MATS[m] if isinstance(m, str) else m
 E, nu, rho, fy = num(MAT["E_MPa"]), num(MAT["nu"]), num(MAT["density_kg_m3"]), num(MAT["yield_MPa"])
-nodes = [[num(r[k]) for k in ("x_mm", "y_mm", "z_mm", "ux_mm", "uy_mm", "uz_mm", "von_mises_MPa")] for r in rows("/input/result.csv")]
+table = rows("/input/result.csv")
+nodes = [[num(r[k]) for k in ("x_mm", "y_mm", "z_mm", "ux_mm", "uy_mm", "uz_mm", "von_mises_MPa")] + [num(r.get("support", 0))] for r in table]
 if len(nodes) < 1000:
     mismatches.append({"problem": "mesh too coarse to judge", "nodes": len(nodes)})
 if len(nodes) != int(num(claim.get("nodes"))):
     mismatches.append({"problem": "node count", "listed": len(nodes), "claimed": claim.get("nodes")})
 mag = lambda n: math.sqrt(n[3] ** 2 + n[4] ** 2 + n[5] ** 2)
 vm = max(n[6] for n in nodes)
+peak_d = max(mag(n) for n in nodes)
 off("peak von Mises from the nodes", vm, claim.get("max_von_mises_MPa"))
-off("peak displacement from the nodes", max(mag(n) for n in nodes), claim.get("max_displacement_mm"))
-off("safety factor", fy / vm, claim.get("safety_factor"))
-# The textbook answers, written again here.
-G = E / (2.0 * (1.0 + nu))
-if S == "beam":
-    L, b, h, F = num(pp.get("length_mm", 200)), num(pp.get("width_mm", 20)), num(pp.get("height_mm", 30)), num(pp.get("force_N", 1000))
-    I = b * h * h * h / 12.0
-    ref_s = F * L * h / (4.0 * I)
-    ref_d = F * L ** 3 / (3.0 * E * I) + 6.0 * F * L / (5.0 * G * b * h)
-    vol = L * b * h; applied = F
-    fem_s = max(n[6] * (L / 2) / (L - n[0]) for n in nodes if abs(n[0] - L / 2) <= 0.05 * L)
-    fem_d = max(mag(n) for n in nodes if n[0] >= L * (1 - 1e-6))
-elif S == "plate_hole":
-    L, W, t, d, F = (num(pp.get(k, v)) for k, v in (("length_mm", 240), ("width_mm", 60), ("thickness_mm", 5), ("hole_diameter_mm", 20), ("force_N", 20000)))
-    r = d / W
-    ref_s = (3.0 - 3.14 * r + 3.667 * r * r - 1.527 * r ** 3) * F / ((W - d) * t)
-    ref_d = None; fem_d = None
-    vol = (L * W - math.pi * d * d / 4.0) * t; applied = F
-    fem_s = max(n[6] for n in nodes if W / 2 <= n[0] <= L - W / 2)
-else:
-    ri, ro, L, p = (num(pp.get(k, v)) for k, v in (("inner_radius_mm", 40), ("outer_radius_mm", 50), ("length_mm", 60), ("pressure_MPa", 10)))
-    hoop = p * (ro * ro + ri * ri) / (ro * ro - ri * ri)
-    ref_s = math.sqrt(hoop * hoop + p * p + hoop * p)
-    ref_d = ri / E * (hoop + nu * p)
-    vol = math.pi * (ro * ro - ri * ri) * L; applied = None
-    bore = [n for n in nodes if abs(math.hypot(n[0], n[1]) - ri) <= 1e-3 * ri]
-    fem_s = sum(n[6] for n in bore) / max(1, len(bore))
-    fem_d = sum((n[0] * n[3] + n[1] * n[4]) / math.hypot(n[0], n[1]) for n in bore) / max(1, len(bore))
-off("reference stress", ref_s, claim.get("reference_stress_MPa"))
-off("reference displacement", ref_d, claim.get("reference_displacement_mm"))
-off("compared stress from the nodes", fem_s, claim.get("fem_stress_MPa"))
-off("compared displacement from the nodes", fem_d, claim.get("fem_displacement_mm"))
-off("mass", vol * 1e-9 * rho, claim.get("mass_kg"))
-tol = TOL.get(S, 5)
-dev_s = abs(fem_s - ref_s) / ref_s * 100
-if dev_s > tol:
-    mismatches.append({"problem": "FEM stress off the textbook answer", "fem": fem_s, "theory": ref_s, "deviation_pct": dev_s, "allowed_pct": tol})
-if ref_d is not None and abs(fem_d - ref_d) / ref_d * 100 > tol:
-    mismatches.append({"problem": "FEM displacement off the textbook answer", "fem": fem_d, "theory": ref_d, "allowed_pct": tol})
+off("peak displacement from the nodes", peak_d, claim.get("max_displacement_mm"))
 if num(claim.get("convergence_pct")) > 5:
     mismatches.append({"problem": "mesh not converged", "change_pct": claim.get("convergence_pct")})
-# CalculiX's own reaction totals must balance the load.
-balance = "no support reactions (symmetry planes)"
-if applied is not None:
+
+def ccx_reactions():
+    """The support reaction totals CalculiX printed, all fixed sets added."""
     tot = None
     try:
         lines = open("/input/ccx.dat").read().splitlines()
-        for i, l in enumerate(lines):
-            if "total force" in l.lower():
-                for nxt in lines[i + 1:i + 4]:
-                    try:
-                        vals = [float(v) for v in nxt.split()[-3:]]
-                        if len(vals) == 3: tot = vals; break
-                    except ValueError:
-                        pass
     except OSError:
-        pass
+        return None
+    for i, l in enumerate(lines):
+        if "total force" in l.lower():
+            for nxt in lines[i + 1:i + 4]:
+                try:
+                    vals = [float(v) for v in nxt.split()[-3:]]
+                except ValueError:
+                    continue
+                if len(vals) == 3:
+                    tot = vals if tot is None else [a + b for a, b in zip(tot, vals)]
+                    break
+    return tot
+
+dev_s = 0.0
+if S == "part":
+    # No textbook answer: the solid's volume from the mesh's own tetrahedra, the support reactions
+    # against the forces as asked (not as claimed), and the judged stress from the nodes.
+    xyz = {int(num(r["node"])): (num(r["x_mm"]), num(r["y_mm"]), num(r["z_mm"])) for r in table}
+    vol = 0.0
+    for e in rows("/input/elements.txt"):
+        a, b, c, d = (xyz[int(num(e[k]))] for k in ("n1", "n2", "n3", "n4"))
+        u = [b[i] - a[i] for i in range(3)]; v = [c[i] - a[i] for i in range(3)]; w = [d[i] - a[i] for i in range(3)]
+        vol += abs(u[0] * (v[1] * w[2] - v[2] * w[1]) - u[1] * (v[0] * w[2] - v[2] * w[0]) + u[2] * (v[0] * w[1] - v[1] * w[0])) / 6.0
+    claimed_vol = num(claim.get("volume_mm3"))
+    if abs(vol - claimed_vol) > 0.02 * claimed_vol:
+        mismatches.append({"problem": "volume of the mesh is not the part's", "mesh_mm3": vol, "claimed_mm3": claimed_vol})
+    off("mass", claimed_vol * 1e-9 * rho, claim.get("mass_kg"))
+    applied = [0.0, 0.0, 0.0]
+    for l in pp.get("loads") or []:
+        dv = [num(x) for x in l["direction"]]; n = math.sqrt(sum(x * x for x in dv))
+        for i in range(3): applied[i] += num(l["force_N"]) * dv[i] / n
+    load = math.sqrt(sum(x * x for x in applied))
+    tot = ccx_reactions()
     if tot is None:
         mismatches.append({"problem": "no support reactions in CalculiX's output"})
         balance = "reactions missing"
     else:
-        rf = math.sqrt(sum(v * v for v in tot))
-        if abs(rf - applied) > 0.01 * applied:
-            mismatches.append({"problem": "reactions do not balance the load", "reaction_N": rf, "load_N": applied})
-        balance = "reactions %.1f N balance the load %.1f N" % (rf, applied)
-ok = fy / vm >= num(claim.get("required_safety_factor")) and (pp.get("max_displacement_mm") is None or max(mag(n) for n in nodes) <= num(pp.get("max_displacement_mm")))
+        rest = math.sqrt(sum((tot[i] + applied[i]) ** 2 for i in range(3)))
+        if rest > 0.01 * load:
+            mismatches.append({"problem": "reactions do not balance the forces", "reaction_N": tot, "forces_N": applied})
+        balance = "reactions (%.1f, %.1f, %.1f) N balance the forces %.1f N" % (tot[0], tot[1], tot[2], load)
+    free = [n for n in nodes if not n[7]]
+    judged = max(n[6] for n in free)
+    off("peak von Mises away from the fixed faces", judged, claim.get("max_von_mises_away_from_supports_MPa"))
+    note = "part: %d nodes; mesh volume %.1f mm3 (part %.1f); %s; peak %.1f MPa away from the fixed faces, safety factor %.2f" % (
+        len(nodes), vol, claimed_vol, balance, judged, fy / judged)
+else:
+    judged = vm
+    G = E / (2.0 * (1.0 + nu))
+    # The textbook answers, written again here.
+    if S == "beam":
+        L, b, h, F = num(pp.get("length_mm", 200)), num(pp.get("width_mm", 20)), num(pp.get("height_mm", 30)), num(pp.get("force_N", 1000))
+        I = b * h * h * h / 12.0
+        ref_s = F * L * h / (4.0 * I)
+        ref_d = F * L ** 3 / (3.0 * E * I) + 6.0 * F * L / (5.0 * G * b * h)
+        vol = L * b * h; applied = F
+        fem_s = max(n[6] * (L / 2) / (L - n[0]) for n in nodes if abs(n[0] - L / 2) <= 0.05 * L)
+        fem_d = max(mag(n) for n in nodes if n[0] >= L * (1 - 1e-6))
+    elif S == "plate_hole":
+        L, W, t, d, F = (num(pp.get(k, v)) for k, v in (("length_mm", 240), ("width_mm", 60), ("thickness_mm", 5), ("hole_diameter_mm", 20), ("force_N", 20000)))
+        r = d / W
+        ref_s = (3.0 - 3.14 * r + 3.667 * r * r - 1.527 * r ** 3) * F / ((W - d) * t)
+        ref_d = None; fem_d = None
+        vol = (L * W - math.pi * d * d / 4.0) * t; applied = F
+        fem_s = max(n[6] for n in nodes if W / 2 <= n[0] <= L - W / 2)
+    else:
+        ri, ro, L, p = (num(pp.get(k, v)) for k, v in (("inner_radius_mm", 40), ("outer_radius_mm", 50), ("length_mm", 60), ("pressure_MPa", 10)))
+        hoop = p * (ro * ro + ri * ri) / (ro * ro - ri * ri)
+        ref_s = math.sqrt(hoop * hoop + p * p + hoop * p)
+        ref_d = ri / E * (hoop + nu * p)
+        vol = math.pi * (ro * ro - ri * ri) * L; applied = None
+        bore = [n for n in nodes if abs(math.hypot(n[0], n[1]) - ri) <= 1e-3 * ri]
+        fem_s = sum(n[6] for n in bore) / max(1, len(bore))
+        fem_d = sum((n[0] * n[3] + n[1] * n[4]) / math.hypot(n[0], n[1]) for n in bore) / max(1, len(bore))
+    off("reference stress", ref_s, claim.get("reference_stress_MPa"))
+    off("reference displacement", ref_d, claim.get("reference_displacement_mm"))
+    off("compared stress from the nodes", fem_s, claim.get("fem_stress_MPa"))
+    off("compared displacement from the nodes", fem_d, claim.get("fem_displacement_mm"))
+    off("mass", vol * 1e-9 * rho, claim.get("mass_kg"))
+    tol = TOL.get(S, 5)
+    dev_s = abs(fem_s - ref_s) / ref_s * 100
+    if dev_s > tol:
+        mismatches.append({"problem": "FEM stress off the textbook answer", "fem": fem_s, "theory": ref_s, "deviation_pct": dev_s, "allowed_pct": tol})
+    if ref_d is not None and abs(fem_d - ref_d) / ref_d * 100 > tol:
+        mismatches.append({"problem": "FEM displacement off the textbook answer", "fem": fem_d, "theory": ref_d, "allowed_pct": tol})
+    # CalculiX's own reaction totals must balance the load.
+    balance = "no support reactions (symmetry planes)"
+    if applied is not None:
+        tot = ccx_reactions()
+        if tot is None:
+            mismatches.append({"problem": "no support reactions in CalculiX's output"})
+            balance = "reactions missing"
+        else:
+            rf = math.sqrt(sum(v * v for v in tot))
+            if abs(rf - applied) > 0.01 * applied:
+                mismatches.append({"problem": "reactions do not balance the load", "reaction_N": rf, "load_N": applied})
+            balance = "reactions %.1f N balance the load %.1f N" % (rf, applied)
+    note = "%s: %d nodes; %s; FEM %.1f MPa against theory %.1f MPa (%.1f%%, allowed %d%%)%s; peak %.1f MPa, safety factor %.2f" % (
+        S, len(nodes), balance, fem_s, ref_s, dev_s, tol,
+        "" if ref_d is None else "; displacement %.4f mm against %.4f mm" % (fem_d, ref_d), vm, fy / vm)
+off("safety factor", fy / judged, claim.get("safety_factor"))
+ok = fy / judged >= num(claim.get("required_safety_factor")) and (pp.get("max_displacement_mm") is None or peak_d <= num(pp.get("max_displacement_mm")))
 if bool(claim.get("design_ok")) != ok:
     mismatches.append({"problem": "design_ok", "expected": ok, "claimed": claim.get("design_ok")})
-verdict(not mismatches, len(nodes), dev_s, mismatches,
-        "%s: %d nodes; %s; FEM %.1f MPa against theory %.1f MPa (%.1f%%, allowed %d%%)%s; peak %.1f MPa, safety factor %.2f" % (
-            S, len(nodes), balance, fem_s, ref_s, dev_s, tol,
-            "" if ref_d is None else "; displacement %.4f mm against %.4f mm" % (fem_d, ref_d), vm, fy / vm))
+verdict(not mismatches, len(nodes), dev_s, mismatches, note)
 `,
   limits: { timeoutMs: 300_000, memoryMb: 1024 },
 };
