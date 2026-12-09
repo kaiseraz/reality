@@ -4,12 +4,19 @@ import type { BotService } from '../bots/bots.ts';
 import type { ChatEngine } from '../chat/engine.ts';
 import type { ChatStore } from '../chat/store.ts';
 import { RESULT_FIELDS } from '../verification/criteria.ts';
+import type { TeamSheet } from '../team/sheet.ts';
 import { CreateMissionRequest, type MissionService } from './missions.ts';
 
 /** Missions belong to their owner; their team must be bots the owner can use. */
 export function registerMissionRoutes(
   app: FastifyInstance,
-  deps: { missions: MissionService; engine: ChatEngine; store: ChatStore; bots: BotService },
+  deps: {
+    missions: MissionService;
+    engine: ChatEngine;
+    store: ChatStore;
+    bots: BotService;
+    sheet?: TeamSheet;
+  },
 ) {
   const owner = (req: { user?: { id: string } | null }) => req.user?.id ?? null;
   const Id = z.object({ id: z.uuid() });
@@ -55,5 +62,17 @@ export function registerMissionRoutes(
     const chat = await deps.store.get(id, owner(req));
     const mission = chat ? await deps.missions.forChat(chat.id) : undefined;
     return mission ?? reply.code(404).send({ error: 'not_found' });
+  });
+
+  /** The team sheet of a room: the numbers its parts hang on, with who shared them. */
+  app.get('/api/chats/:id/sheet', async (req, reply) => {
+    const { id } = Id.parse(req.params);
+    const chat = await deps.store.get(id, owner(req));
+    if (!chat) return reply.code(404).send({ error: 'not_found' });
+    const entries = deps.sheet ? await deps.sheet.list(chat.id) : [];
+    const names = new Map<string, string>();
+    for (const botId of new Set(entries.map((e) => e.botId)))
+      names.set(botId, (await deps.bots.get(botId))?.name ?? 'someone');
+    return entries.map((e) => ({ ...e, by: names.get(e.botId) ?? 'someone' }));
   });
 }

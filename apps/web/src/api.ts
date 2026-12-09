@@ -113,6 +113,20 @@ export interface MissionCriterionInput {
   equals?: string;
 }
 
+/** A number the parts of a team's work hang on, as one specialist shared it. */
+export interface SheetEntry {
+  key: string;
+  value: number | string | boolean;
+  unit: string;
+  note: string;
+  by: string;
+  taskId: string | null;
+  /** A checked lab result of the room reports this value. */
+  checked: boolean;
+  version: number;
+  updatedAt: string;
+}
+
 export interface Mission {
   id: string;
   chatId: string;
@@ -126,6 +140,7 @@ export interface Mission {
   autoApprove: boolean;
   /** Runs without the person: hires, installs and fetches by itself, judged by code only. */
   fullAuto?: boolean;
+  staffing?: 'decide' | 'team';
   startedAt: string;
   endsAt: string;
   finishedAt: string | null;
@@ -488,6 +503,8 @@ export const api = {
     maxTasks: number;
     autoApprove: boolean;
     fullAuto?: boolean;
+    /** decide: the lead judges whether a team is worth it; team: always specialists. */
+    staffing?: 'decide' | 'team';
     costBudget?: number;
     allowInstalls: string[];
     allowDomains: string[];
@@ -496,6 +513,8 @@ export const api = {
   /** The unit model costs are counted in (credits, €, or k tokens without prices). */
   missionPricing: () => fetch('/api/missions/pricing').then((r) => json<{ unit: string }>(r)),
   stopMission: (id: string) => post(`/api/missions/${id}/stop`).then((r) => json<Mission>(r)),
+  chatSheet: (chatId: string) =>
+    fetch(`/api/chats/${chatId}/sheet`).then((r) => json<SheetEntry[]>(r)),
   chatMission: (chatId: string) =>
     fetch(`/api/chats/${chatId}/mission`).then((r) => (r.status === 404 ? null : json<Mission>(r))),
   chats: () => fetch('/api/chats').then((r) => json<ChatSummary[]>(r)),

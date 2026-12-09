@@ -30,10 +30,14 @@ class NightLead implements AgentModel {
   /** The specialist tries to close the mission on its first turn; what it was told back. */
   specialistCloses = true;
   specialistSeen = '';
+  /** The tools the specialist was offered, and its prompt. */
+  specialistTools: string[] = [];
+  specialistSystem = '';
   async turn(req: {
     system: string;
     volatile?: string | undefined;
     messages: AgentMessage[];
+    tools?: { name: string }[];
   }): Promise<TurnResult> {
     if (this.fails > 0) {
       this.fails--;
@@ -59,6 +63,8 @@ class NightLead implements AgentModel {
     let content: Block[] = [{ type: 'text', text: '[PASS]' }];
     if (who === 'Ada') {
       this.specialistSeen += JSON.stringify(req.messages);
+      this.specialistTools = (req.tools ?? []).map((t) => t.name);
+      this.specialistSystem = req.system + (req.volatile ?? '');
       if (this.specialistCloses) {
         this.specialistCloses = false;
         content = [
@@ -181,6 +187,21 @@ describe('a mission that runs without the person (database)', () => {
     // The specialist tried to close the mission once it was at work: only the lead closes it.
     expect(model.specialistSeen).toContain('the lead closes it');
     expect((await journalOf(mission.id)).some((j) => j.includes('by Ada'))).toBe(false);
+    // A room with a team works from one sheet of numbers.
+    expect(model.specialistTools).toEqual(expect.arrayContaining(['share_values', 'read_sheet']));
+    expect(model.specialistSystem).toContain('# Team sheet');
+    // The person sees the sheet beside the mission, with who shared each value.
+    const sheetUrl = `/api/chats/${mission.chatId}/sheet`;
+    expect((await app.inject({ url: sheetUrl })).json()).toEqual([]);
+    await rt.sheet.share(
+      mission.chatId,
+      contracts[0]!.botId,
+      [{ key: 'load_kN', value: 2, unit: 'kN' }],
+      null,
+    );
+    expect((await app.inject({ url: sheetUrl })).json()).toMatchObject([
+      { key: 'load_kN', value: 2, unit: 'kN', by: 'Ada', checked: false },
+    ]);
   });
 
   it('lets the lead decide who works by default, and keeps the lead of a team mission off the work', async () => {

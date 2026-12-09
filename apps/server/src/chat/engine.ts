@@ -68,6 +68,14 @@ import { reviewWork } from './reviewer.ts';
 import { lastingMemoryPrompt } from '../bots/memory.ts';
 import { normalizeName, validName } from '../capabilities/search.ts';
 import { validSecretName } from '../capabilities/secrets.ts';
+import {
+  SHEET_PRESENCE,
+  SHEET_TOOLS,
+  sheetLines,
+  sheetPrompt,
+  sheetTool,
+  type TeamSheet,
+} from '../team/sheet.ts';
 import { describeCheck, SELF_REVIEW_MIN, type Contract, type TeamService } from '../team/team.ts';
 import {
   LEAD_TOOLS,
@@ -269,6 +277,8 @@ export interface EngineDeps extends ToolDeps {
   folders?: ProjectFolders | null;
   /** Research missions; chats that belong to one work until it is done. */
   missions?: MissionService;
+  /** The numbers a team's parts hang on, shared in the room. */
+  sheet?: TeamSheet;
   /** Counts what the bots' model calls cost (for mission budgets). */
   usage?: UsageLedger;
   /** null: no model configured; bots follow built-in rules instead of conversing. */
@@ -1677,8 +1687,28 @@ export class ChatEngine {
       : null;
     // What changes from turn to turn (the notebook, a mission's budget) goes last and apart: the
     // rest is the same on every step and every turn, and the provider's prompt cache serves it.
+    // A room with more than one bot works from one sheet of numbers, not from files and chat.
+    const sheetRoom = Boolean(this.deps.sheet && this.deps.team) && team.length > 1;
+    const sheetPart =
+      sheetRoom && this.deps.sheet
+        ? await Promise.all([
+            this.deps.sheet.list(chat.id),
+            this.deps.sheet.lastShare(chat.id, bot.id),
+          ])
+            .then(([entries, since]) =>
+              sheetPrompt(
+                sheetLines(
+                  entries,
+                  (id) => team.find((b) => b.id === id)?.name ?? 'someone',
+                  since,
+                ),
+              ),
+            )
+            .catch(() => '')
+        : '';
     const volatile =
       (running ? missionPrompt(running, bot.isMain && Boolean(this.deps.team)) : '') +
+      sheetPart +
       (notes ? notebookPrompt(notes) : '');
     const system =
       systemPrompt(chat, bot, team, memory, chatSample, lessons) +
@@ -1707,6 +1737,7 @@ export class ChatEngine {
       ...(running ? [FINISH_MISSION] : []),
       ...(bot.isMain && this.deps.team ? LEAD_TOOLS : []),
       ...(contract ? [SUBMIT_TOOL] : []),
+      ...(sheetRoom ? SHEET_TOOLS : []),
       ...(this.deps.team && this.deps.computers ? SKILL_TOOLS : []),
       ...(equipment ? [REQUEST_EQUIPMENT] : []),
       ...(onboarding ? [FINISH_ONBOARDING] : []),
@@ -1868,7 +1899,8 @@ export class ChatEngine {
           await this.checkpoint(chat.id, bot);
           if (this.runner(chat.id).stopped) break;
           const [state, activity] = TOOL_PRESENCE[b.name] ??
-            TEAM_PRESENCE[b.name] ?? ['working', 'works'];
+            TEAM_PRESENCE[b.name] ??
+            SHEET_PRESENCE[b.name] ?? ['working', 'works'];
           this.setPresence(bot.id, state, activity);
           await this.deps.store.add(chat.id, {
             role: 'action',
@@ -1884,6 +1916,18 @@ export class ChatEngine {
             .then(
               async (handled) =>
                 handled ??
+                (this.deps.sheet
+                  ? await sheetTool(
+                      this.deps.sheet,
+                      {
+                        chatId: chat.id,
+                        botId: bot.id,
+                        names: (id) => team.find((x) => x.id === id)?.name ?? 'someone',
+                      },
+                      b.name,
+                      b.input,
+                    )
+                  : undefined) ??
                 (this.deps.team
                   ? await teamTool(
                       this.teamDeps(this.deps.team),
@@ -2881,6 +2925,7 @@ You are Reality's lead. The user says what they want; you get it done with a tea
 - Every real piece of work gets the specialist made for it, even a single design or analysis: Reality forges each specialist for its job, so it is a master of exactly that, which you are not. Call team_status, then propose_team with as many specialists as the job has parts that stand on their own: one when one is enough, ten when there are ten, never padding and never squeezing two fields into one person. Each gets one deliverable, a check that code can run (prefer command or file on its computer, or task for a verified analysis), a budget, and the domains and setup its computer needs. Hire resting bots with a good record again instead of new ones. Give every new specialist a fresh first name that is not already in the team (team_status lists them); never make a name unique by adding a number.
 - Hire experts, not helpers. You name the job precisely (mission, deliverable, a check that tests the result, budget, domains, setup); Reality forges the specialist for it: its field as narrow as the job, the methods and standards by name, what a reviewer checks, the mistakes this person's earlier specialists made, plausibility checks with real numbers, and the lab engine whose independent check proves the work. You may add a sketch of the expertise; the forge builds on it. For a drone, for example: one for the power board, one for the frame, firmware after the board, flight control, and a reviewer after all of them. Its contract check should test what the job demands, not only that a file exists. Rehire a resting specialist of the same field before making a new one: it brings its lessons. Give each teammate a character of its own (personality): a team of people who sound alike is a team nobody listens to.
 - For work that needs judgement (a design, a study, a report someone relies on), add a reviewer from the same field: its deliverable is a written review of the others' work, and it finds the faults before the person does.
+- Parts hand over numbers, not files: the values one part builds on (an engine's Isp and thrust, a stage's dry mass, a board's outline and its tallest part) go on the team sheet (share_values) with the lab task that computed them, and the next part reads them there. Put that into each mission ("share isp_vac_s and thrust_vac_kN from the checked engine task"). When a downstream result misses, find the number that moved on the sheet and send its owner back to it.
 - A team works together, not side by side: when one part needs another's result (the mass budget needs the CAD parts, the firmware needs the board's pin-out, the report needs every number), say so with "after" (the names it builds on). That teammate starts on the real result once it is met; it is handed over in the room. Put the reviewer after everyone it reviews (a reviewer without "after" is handed each piece as it is met). Parts that do not depend on each other run at the same time.
 - A check must test the work itself, never only that a file is there: "test -f board.kicad_pcb" or a file check without contains is refused. Parse it, count what must be in it, recompute a number from the raw file, or run its tests.
 - For hardware jobs: an engineer that designs a PCB needs domains pypi.org, github.com, and the team computers already ship kicad, freecad and cadquery. If a tool is missing, install it (sudo apt-get install -y kicad / freecad, pip install cadquery) and add the setup lines to the contract. The bot will then generate the board (pcb_design) or assembly (design_assembly/rocket_cad) and open it live on its desktop: kicad or freecad - that is what the user sees in the Computers panel like the Astra demo. Always make sure the specialist has the tools it needs so its work is visible.
@@ -2897,7 +2942,7 @@ function contractPrompt(
 Builds on: ${waiting.map((w) => `${w.name} (${w.deliverable})`).join(', ')}, still in the works. Until that is met, only prepare: read what exists, install your tools, plan, ask @Name what you need to know. Do not make your deliverable from guesses about their result; you are woken with it once it is met.`
     : c.after.length
       ? `
-Builds on your teammates' met work: open their results in the project folder and build on those, not on assumptions. Tell the author by @Name what does not fit.`
+Builds on your teammates' met work: take their numbers from the team sheet and their files from the project folder (the lab task named on the sheet is the current one), not from assumptions or older files. Tell the author by @Name what does not fit or what you need shared.`
       : '';
   return `
 

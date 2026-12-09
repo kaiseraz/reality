@@ -116,6 +116,7 @@ export function MissionsPage({ openChat }: { openChat: (id: string) => void }) {
   const [maxTasks, setMaxTasks] = useState(10);
   const [autoApprove, setAutoApprove] = useState(true);
   const [fullAuto, setFullAuto] = useState(true);
+  const [staffing, setStaffing] = useState<'decide' | 'team'>('decide');
   const [costBudget, setCostBudget] = useState('');
   const [installs, setInstalls] = useState('');
   const [domains, setDomains] = useState('');
@@ -165,6 +166,7 @@ export function MissionsPage({ openChat }: { openChat: (id: string) => void }) {
         maxTasks,
         autoApprove,
         fullAuto,
+        staffing,
         ...(Number(costBudget) > 0 ? { costBudget: Number(costBudget) } : {}),
         allowInstalls: listOf(installs),
         allowDomains: listOf(domains),
@@ -372,6 +374,21 @@ export function MissionsPage({ openChat }: { openChat: (id: string) => void }) {
           Everything else waits for the morning without stopping the rest. At 80 % of the model
           budget the team wraps up; at 100 % the mission closes with a report.
         </small>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={staffing === 'team'}
+            onChange={(e) => setStaffing(e.target.checked ? 'team' : 'decide')}
+          />
+          <span>
+            <strong>Always a team of specialists</strong>
+            <small className="muted">
+              Off: the lead judges the goal, does a job of one part itself and has a specialist
+              forged for each part of a larger one. On: every part goes to a specialist, even a
+              small job.
+            </small>
+          </span>
+        </label>
         <label className="check">
           <input
             type="checkbox"

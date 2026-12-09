@@ -100,6 +100,7 @@ export function buildApp(
       engine: runtime.chats.engine,
       store: runtime.chats.store,
       bots: runtime.bots,
+      sheet: runtime.sheet,
     });
     registerRoutineRoutes(app, {
       routines: runtime.routines,

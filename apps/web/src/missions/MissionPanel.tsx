@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { api, type Mission } from '../api.ts';
+import { useEffect, useState } from 'react';
+import { api, type Mission, type SheetEntry } from '../api.ts';
 import { Icon } from '../ui/Icon.tsx';
 import { relativeTime } from '../ui/status.ts';
 import { money, STATUS, VERDICT } from './MissionsPage.tsx';
@@ -24,6 +24,18 @@ const MARK: Record<
 /** A mission at a glance: verdict so far, budget, criteria with their evidence, journal. */
 export function MissionPanel({ mission, onChange }: { mission: Mission; onChange: () => void }) {
   const [busy, setBusy] = useState(false);
+  const [sheet, setSheet] = useState<SheetEntry[]>([]);
+  // The sheet moves with the mission: read it again whenever the mission view refreshes.
+  useEffect(() => {
+    let live = true;
+    void api
+      .chatSheet(mission.chatId)
+      .then((s) => live && setSheet(s))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [mission]);
   const running = mission.status === 'running';
   const verdict =
     VERDICT[running ? mission.liveVerdict : (mission.verdict ?? '')] ?? VERDICT.no_criteria;
@@ -132,6 +144,33 @@ export function MissionPanel({ mission, onChange }: { mission: Mission; onChange
             </li>
           ))}
         </ul>
+      )}
+      {sheet.length > 0 && (
+        <>
+          <div className="board-h">Team sheet (numbers handed over)</div>
+          <ul className="plain mission-sheet">
+            {sheet.map((e) => (
+              <li key={e.key} className={e.checked ? 'good' : 'muted'}>
+                <Icon name={e.checked ? 'check' : 'info'} size={13} />
+                <span>
+                  <strong>{e.key}</strong> = {shown(e.value)}
+                  {e.unit ? ` ${e.unit}` : ''}
+                  {e.version > 1 && <small className="muted"> · v{e.version}</small>}
+                  <br />
+                  <small className="muted">
+                    {e.by},{' '}
+                    {e.checked
+                      ? `checked in lab task ${e.taskId?.slice(0, 8) ?? '?'}`
+                      : e.taskId
+                        ? `not in the checked result of ${e.taskId.slice(0, 8)}`
+                        : 'claimed, no lab task'}
+                    {e.note ? ` · ${e.note}` : ''}
+                  </small>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
       )}
       {mission.reportPageId && (
         <a className="btn-primary mission-report" href={`#/page/${mission.reportPageId}`}>

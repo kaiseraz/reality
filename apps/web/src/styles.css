@@ -3295,7 +3295,8 @@ details.chat-card.slim[open] > summary.chat-card-head {
   grid-template-columns: 1fr 1fr;
   gap: 10px;
 }
-.mission-criteria li {
+.mission-criteria li,
+.mission-sheet li {
   display: flex;
   gap: 6px;
   align-items: flex-start;

@@ -836,6 +836,24 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
     id: '0035_mission_staffing',
     sql: `ALTER TABLE missions ADD COLUMN staffing text NOT NULL DEFAULT 'decide';`,
   },
+  {
+    id: '0036_team_sheet',
+    sql: `
+      CREATE TABLE team_sheet (
+        chat_id    text NOT NULL,
+        key        text NOT NULL,
+        value      jsonb NOT NULL,
+        unit       text NOT NULL DEFAULT '',
+        note       text NOT NULL DEFAULT '',
+        bot_id     text NOT NULL,
+        task_id    text,
+        checked    boolean NOT NULL DEFAULT false,
+        version    integer NOT NULL DEFAULT 1,
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (chat_id, key)
+      );
+    `,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {

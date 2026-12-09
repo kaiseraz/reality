@@ -32,6 +32,7 @@ import { CheckLessons } from './lab/check-lessons.ts';
 import { ChipPacks } from './lab/chip-packs.ts';
 import { LabAwarePlanner, LabPresets } from './lab/plan.ts';
 import { MissionService } from './missions/missions.ts';
+import { TeamSheet } from './team/sheet.ts';
 import { ModelSynthesizer, type Synthesizer } from './research/research-step.ts';
 import { findSample, readSample } from './samples.ts';
 import { BotComputers } from './computer/computers.ts';
@@ -96,6 +97,8 @@ export interface Runtime {
   folders: ProjectFolders | null;
   /** Research missions worked on by a team in a chat, judged by code. */
   missions: MissionService;
+  /** The numbers each team room's parts hang on. */
+  sheet: TeamSheet;
   /** Projects and their scheduler (call projects.start() to run it in the background). */
   projects: ProjectService;
   /** What each bot fetched for its work and the tools it built. */
@@ -477,6 +480,10 @@ export async function createRuntime(
   const notebook = new Notebook(pool);
   const library = new Library(pool);
   const teamMemory = new TeamMemory(pool);
+  const sheet = new TeamSheet({
+    pool,
+    evidence: async (chatId) => (await missions.evidence(chatId)).evidence,
+  });
   const forgeModel = overrides.chatModel === null ? undefined : metered(modelConfig(config));
   const chatEngine = new ChatEngine({
     ...(forgeModel ? { forge: new ModelForge(new StructuredModel(forgeModel)) } : {}),
@@ -496,6 +503,7 @@ export async function createRuntime(
     computers,
     folders,
     missions,
+    sheet,
     store: chatStore,
     files,
     tasks,
@@ -548,6 +556,7 @@ export async function createRuntime(
     chats: { store: chatStore, engine: chatEngine },
     folders,
     missions,
+    sheet,
     projects,
     pages,
     routines,
