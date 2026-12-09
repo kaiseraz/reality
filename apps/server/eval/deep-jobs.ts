@@ -144,4 +144,24 @@ export const DEEP_JOBS: DeepJob[] = [
       return q === 5 && Math.abs(s - Math.log2(5)) < 0.05;
     },
   },
+  {
+    id: 'subwoofer',
+    goal: 'Design an active low-pass filter for a subwoofer, in front of its power amplifier: corner frequency (-3 dB) at 120 Hz within 5 %, at least 24 dB down at 500 Hz, with an op-amp on +-12 V, resistors from the E24 series and capacitors from the E12 series. Simulate the real circuit with these part values (an ideal op-amp model is fine) and report its corner as cutoff_hz and its attenuation at 500 Hz as attenuation_500hz_db (positive dB). More attenuation at 500 Hz is better.',
+    criteria: [
+      { field: 'cutoff_hz', target: 120, tolerancePercent: 5 },
+      { field: 'attenuation_500hz_db', min: 24 },
+    ],
+    quality: (v) => {
+      const a = num(v, 'attenuation_500hz_db');
+      return a === null ? 0 : clamp((a - 24) / 24);
+    },
+    consistent: (v) => {
+      const fc = num(v, 'cutoff_hz');
+      const a = num(v, 'attenuation_500hz_db');
+      if (fc === null || a === null) return null;
+      // A filter of order n falls about 20 n dB per decade: 500 Hz is log10(500/fc) decades above.
+      const decades = Math.log10(500 / fc);
+      return a > 3 && a < 20 * 6 * decades + 6;
+    },
+  },
 ];

@@ -46,6 +46,12 @@ const GRACE_MS = 5 * 60_000;
 const jobs = only ? DEEP_JOBS.filter((j) => only.includes(j.id)) : DEEP_JOBS;
 const ARMS = ['solo', 'team', 'decide'] as const;
 type Arm = (typeof ARMS)[number];
+// --arms=solo,decide runs only those arms.
+const armsWanted = process.argv
+  .find((a) => a.startsWith('--arms='))
+  ?.slice(7)
+  .split(',');
+const arms = ARMS.filter((a) => !armsWanted || armsWanted.includes(a));
 
 await resetTestDatabase();
 const dir = await mkdtemp(join(tmpdir(), 'reality-deep-ab-'));
@@ -79,6 +85,8 @@ interface Run {
   fields: string[];
   minutes: number;
   cost: number;
+  /** Instruments the person has after the run (id and status): fetched and calibrated by bots. */
+  instruments?: string[];
 }
 
 const cost = async () =>
@@ -197,11 +205,17 @@ async function run(arm: Arm, job: DeepJob, rep: number): Promise<Run> {
     fields: hired.map((h) => h.field ?? '(no profile)'),
     minutes: Math.round((Date.now() - t0) / 6000) / 10,
     cost: Math.round(((await cost()) - spent) * 100) / 100,
+    instruments: (
+      await pool.query<{ id: string; status: string; runs: number }>(
+        'SELECT id, status, runs FROM instruments ORDER BY id',
+      )
+    ).rows.map((i) => `${i.id}:${i.status}:${i.runs} runs`),
   };
   console.log(
     `  ${arm.padEnd(6)} ${job.id.padEnd(12)} #${rep} score ${r.score} (${met}/${crit.length} met, quality ${r.quality}, consistent ${String(consistent)}) ${r.status}, ${r.tasks} tasks, team ${r.team}, ${r.minutes} min, ${r.cost} usage`,
   );
   for (const f of r.fields) console.log(`        forged: ${f}`);
+  if (r.instruments?.length) console.log(`        instruments: ${r.instruments.join(', ')}`);
   if (r.missed.length) console.log(`        missed: ${r.missed.join('; ')}`);
   return r;
 }
@@ -233,7 +247,7 @@ const totals = () =>
 // Round by round, so an early stop still compares the arms on the same jobs.
 for (let rep = 1; rep <= reps; rep++) {
   for (const job of jobs) {
-    for (const arm of ARMS) {
+    for (const arm of arms) {
       if (runs.some((r) => r.arm === arm && r.job === job.id && r.rep === rep)) continue;
       runs.push(await run(arm, job, rep));
       await writeFile(out, JSON.stringify({ runs, totals: totals() }, null, 2));
