@@ -20,6 +20,10 @@ describe('team sheet (pure)', () => {
     expect(sameValue('30', 30)).toBe(true);
     expect(sameValue(30.1, 30)).toBe(false);
     expect(sameValue('KiCad', 'kicad')).toBe(true);
+    expect(sameValue(270.68, 270.7)).toBe(true);
+    expect(sameValue(270.8, 270.7)).toBe(false);
+    expect(sameValue(8000.4, 8000)).toBe(true);
+    expect(sameValue(0.6, 1)).toBe(false);
   });
 
   it('counts a value as checked only when that lab task reports it', () => {

@@ -1798,6 +1798,8 @@ export class ChatEngine {
       let heldToWord = 0;
       let cuts = 0;
       let startedWork = false;
+      const labStarted = new Set<string>();
+      const labTold = new Set<string>();
       // Made something on its computer, and whether code has checked it since. Lab work is
       // checked by its engine and a contract by its own check; this is for everything else.
       let made = false;
@@ -1980,6 +1982,33 @@ export class ChatEngine {
         // Only the newest screen picture stays in the conversation: each costs tokens on every
         // later call, and an old screen is out of date anyway.
         if (results.some((r) => Array.isArray(r.content))) forgetOldScreens(convo);
+        // Bots kept waiting on their computers for lab results that were already in: a result
+        // posts to the chat, not into the turn. One that came in during the turn is told here.
+        for (const t of evidence.slice(-results.length)) {
+          for (const m of t.matchAll(/Started lab task ([0-9a-f-]{36})/g)) {
+            if (m[1]) labStarted.add(m[1]);
+          }
+        }
+        const pending = [...labStarted].filter((id) => !labTold.has(id));
+        if (pending.length) {
+          const arrived: Extract<ChatCard, { kind: 'result' }>[] = [];
+          for (const id of pending) {
+            const task = await this.deps.tasks.get(id).catch(() => undefined);
+            if (!task || !TERMINAL_STATUSES.includes(task.status as never)) continue;
+            const card = await this.resultCard(id).catch(() => undefined);
+            if (card?.kind === 'result') arrived.push(card);
+          }
+          for (const c of arrived) labTold.add(c.taskId);
+          const last = results.at(-1);
+          if (arrived.length && last && typeof last.content === 'string') {
+            last.content += `\n\n${arrived
+              .map(
+                (c) =>
+                  `Lab task ${c.taskId.slice(0, 8)} is in (${c.status}, checks ${c.verified.passed}/${c.verified.total}): ${c.lines.join(' ')}`,
+              )
+              .join('\n')}`;
+          }
+        }
         convo.push({ role: 'user', content: results });
         this.setPresence(bot.id, 'thinking', 'thinks');
       }
@@ -2957,7 +2986,7 @@ function contractPrompt(
 Builds on: ${waiting.map((w) => `${w.name} (${w.deliverable})`).join(', ')}, still in the works. Until that is met, only prepare: read what exists, install your tools, plan, ask @Name what you need to know. Do not make your deliverable from guesses about their result; you are woken with it once it is met.`
     : c.after.length
       ? `
-Builds on your teammates' met work: take their numbers from the team sheet and their files from the project folder (the lab task named on the sheet is the current one), not from assumptions or older files. Tell the author by @Name what does not fit or what you need shared.`
+Builds on your teammates' met work: take their numbers from the team sheet and their files from the project folder (the lab task named on the sheet is the current one), not from assumptions or older files. A checked lab value beats a rule of thumb: when one looks too good, rerun it or ask its author to, and use what that run gives instead of a guess of your own. Tell the author by @Name what does not fit or what you need shared.`
       : '';
   return `
 

@@ -40,7 +40,13 @@ export const MAX_ENTRIES = 200;
 export function sameValue(a: unknown, b: SheetValue): boolean {
   if (typeof b === 'number') {
     const x = typeof a === 'number' ? a : Number(a);
-    return Number.isFinite(x) && Math.abs(x - b) <= 1e-6 * Math.max(1, Math.abs(b));
+    if (!Number.isFinite(x)) return false;
+    // A teammate shares 270.7 for a lab's 270.68: a value rounded to its last digit is the same
+    // value, once it has three significant digits (so a bare 1 does not stand for 0.6).
+    const [whole = '', frac = ''] = String(Math.abs(b)).split('.');
+    const digits = (whole.replace(/^0+/, '') + frac).replace(/^0+/, '').length;
+    const rounding = digits >= 3 && !String(b).includes('e') ? 0.5 * 10 ** -frac.length : 0;
+    return Math.abs(x - b) <= Math.max(1e-6 * Math.max(1, Math.abs(b)), rounding * (1 + 1e-9));
   }
   return String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
 }

@@ -49,6 +49,29 @@ import type { Chat, ChatStore } from './store.ts';
 const OPENS_A_DIALOG =
   /(?:^|[\s;&|/])(?:kicad|pcbnew|eeschema|gerbview|freecad|FreeCAD)(?:\s+[^;&|\n]*)?\s--?(?:help|version|h|v)\b/;
 
+/**
+ * A command that only waits: sleeps of more than 15 s, with at most echo, ls, date or true around
+ * them. A specialist once slept on its computer for 25 minutes "waiting for the lab results",
+ * which come as a message when its turn ends; the turn held the room and its teammate never
+ * got one.
+ */
+export function onlyWaits(command: string): boolean {
+  const parts = command
+    .split(/;|&&|\|\||\n/)
+    .map((p) => p.replace(/\s2>(?:&1|\/dev\/null)/g, '').trim())
+    .filter(Boolean);
+  let slept = 0;
+  for (const p of parts) {
+    const sleep = /^sleep\s+(\d+(?:\.\d+)?)s?$/.exec(p);
+    if (sleep) slept += Number(sleep[1]);
+    else if (!/^(echo\b.*|ls\b[^|>]*(\|\s*head\b.*)?|date\b.*|true)$/.test(p)) return false;
+  }
+  return slept > 15;
+}
+
+const WAITS_IN_TURN =
+  'Not run: this only waits. Lab results, contract checks and teammates come to you as messages when your turn ends, not while you wait in it, and a turn spent waiting holds the room for the others. End your turn now (reply with where you stand); you are woken with the result.';
+
 /** The start of a document for its card in the chat: whole lines, so a table is not cut mid-row. */
 export function pagePreview(content: string, max = 1500): string {
   if (content.length <= max) return content;
@@ -1570,6 +1593,7 @@ export async function runTool(
           const command = str(input.command, 20_000);
           const purpose = str(input.purpose, 200) || 'Command';
           const timeout = Math.max(1, Math.min(600, Number(input.timeout) || 120));
+          if (onlyWaits(command)) return { text: WAITS_IN_TURN, isError: true };
           if (OPENS_A_DIALOG.test(command)) {
             return {
               text: 'Not run: on this desktop that opens an error dialog in front of the person. For a version use `kicad-cli version`, or `dpkg -s kicad` or `dpkg -s freecad`.',
