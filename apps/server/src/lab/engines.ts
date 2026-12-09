@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { CAD_EPILOGUE, CAD_HELPERS, TURBOFAN } from './cad.ts';
 import { DESIGN_ENGINE } from './design.ts';
+import { FEM_ENGINE } from './fem.ts';
 import { PHYSICS_ENGINES } from './physics.ts';
 import { PCB_ENGINE, PCB_RECHECK_ENGINE } from './pcb.ts';
 import { PCB_KICAD_ENGINE } from './pcb-kicad.ts';
@@ -605,6 +606,7 @@ const CAD_LIMITS = {
   PCB_ENGINE,
   PCB_RECHECK_ENGINE,
   ...PHYSICS_ENGINES,
+  FEM_ENGINE,
 );
 
 export const getLabEngine = (name: string): LabEngine | undefined =>
