@@ -238,6 +238,40 @@ describe('a mission that runs without the person (database)', () => {
     expect(model.system).toContain('decide who does the work');
   });
 
+  it('keeps a mission open while a criterion has no checked result, unless the lead gives up', async () => {
+    model.step = 99;
+    const start = async (summary: string, giveUp?: boolean) => {
+      model.next = [
+        {
+          type: 'tool_use',
+          id: `fin-${summary.length}`,
+          name: 'finish_mission',
+          input: { summary, ...(giveUp ? { giveUp } : {}) },
+        },
+      ];
+      const m = (
+        await app.inject({
+          method: 'POST',
+          url: '/api/missions',
+          payload: {
+            goal: 'Find a stiff alloy',
+            botIds: [(await lead()).id],
+            criteria: [{ field: 'bulk_modulus_GPa', min: 150 }],
+          },
+        })
+      ).json<MissionView>();
+      await settle(m.chatId);
+      return journalOf(m.id);
+    };
+    // Claimed done with nothing checked: refused, the lead's call does not close it.
+    const refused = await start('Done.');
+    expect(model.seen).toContain('has no checked result');
+    expect(refused.some((j) => j.startsWith('Closed (done) by Reality'))).toBe(false);
+    // Giving up, with the reason: it closes, and the verdict says nothing was verified.
+    const gaveUp = await start('No engine computes this alloy.', true);
+    expect(gaveUp.some((j) => j.startsWith('Closed (done) by Reality'))).toBe(true);
+  });
+
   /** A fresh mission whose model fails for its first turns; the lead has nothing to propose. */
   const missionWithErrors = async (goal: string, fails: number) => {
     model.step = 99;

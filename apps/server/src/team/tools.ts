@@ -275,6 +275,18 @@ export interface TeamToolDeps {
   lessons?: (ownerId: string | null) => Promise<string[]>;
 }
 
+/** Whether a mission or deliverable names work, not a placeholder ("none", "not needed", "-"). */
+export const realJob = (text: string) => {
+  const t = text
+    .trim()
+    .toLowerCase()
+    .replace(/[.!]+$/, '');
+  return (
+    t.length >= 4 &&
+    !/^(none|n\/a|na|tbd|nothing|not needed|not required|unused|placeholder|-+)$/.test(t)
+  );
+};
+
 const str = (v: unknown, max = 4000) => (typeof v === 'string' ? v.slice(0, max) : '');
 
 /**
@@ -336,6 +348,17 @@ export async function teamTool(
           .safeParse(withExperts(input));
         if (!parsed.success) {
           return { text: `Invalid team: ${parsed.error.message}`, isError: true };
+        }
+        // A lead once hired a member with the mission "Not needed" and the deliverable "none":
+        // a seat in the team that costs a forge, a computer and turns, and does nothing.
+        const idle = parsed.data.members.filter(
+          (m) => !realJob(m.mission) || !realJob(m.deliverable),
+        );
+        if (idle.length) {
+          return {
+            text: `${idle.map((m) => m.name).join(', ')} ${idle.length === 1 ? 'has' : 'have'} no real job (mission and deliverable must say what is made). Leave out who is not needed; the team is as large as the job has parts.`,
+            isError: true,
+          };
         }
         // Nobody's work counts on its word alone: a person may judge taste, but after code.
         // Without computers there is nowhere to run a command, and the person is all there is.

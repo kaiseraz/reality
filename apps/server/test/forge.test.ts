@@ -8,7 +8,7 @@ import {
   type ExpertForge,
   type ForgeInput,
 } from '../src/team/forge.ts';
-import { forgeTeam, type TeamToolDeps } from '../src/team/tools.ts';
+import { forgeTeam, realJob, type TeamToolDeps } from '../src/team/tools.ts';
 import type { TeamService } from '../src/team/team.ts';
 
 const profile = (field: string, pitfalls: string[] = []): Expertise => ({
@@ -114,5 +114,14 @@ describe('the expert forge', () => {
     expect(out[2]?.expertise).toBeUndefined();
     // Without a forge, the proposal goes through as the lead wrote it.
     expect(await forgeTeam({ ...deps, forge: null }, null, 'A laser', members, [])).toBe(members);
+  });
+});
+
+describe('a seat in the team', () => {
+  it('is for real work: a placeholder job is no job', () => {
+    for (const t of ['Not needed', 'none', 'N/A', '-', 'tbd.', 'n/a'])
+      expect(realJob(t), t).toBe(false);
+    for (const t of ['Size the tanks', 'tanks.json', 'A checked board'])
+      expect(realJob(t), t).toBe(true);
   });
 });
