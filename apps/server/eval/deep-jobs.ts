@@ -51,7 +51,7 @@ export const DEEP_JOBS: DeepJob[] = [
     goal: 'Design a 30 x 20 mm two-layer single-cell Li-ion charger board (MCP73831 in SOT23-5 charging at 500 mA, a 2-pin 5 V input header, a status LED with its resistor, the input and battery capacitors the datasheet asks for, a 2-pin JST PH battery connector), routed with no design-rule violations, and an enclosure for that board as an assembly (design_assembly): a base and a lid with walls at least 1.5 mm thick, the board as a 30 x 20 x 1.6 mm part resting on standoffs inside, held by screws, nothing intersecting, the outside at most 40 x 30 x 16 mm and the whole assembly under 25 g. Lighter is better.',
     criteria: [
       { field: 'drc_violations', max: 0 },
-      { field: 'unrouted', max: 0 },
+      { field: 'unconnected_items', max: 0 },
       { field: 'board_width_mm', min: 29.5, max: 30.5 },
       { field: 'board_height_mm', min: 19.5, max: 20.5 },
       { field: 'interference_count', max: 0 },

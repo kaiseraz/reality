@@ -18,7 +18,7 @@ const { loadConfig, modelConfig } = await import('../src/config.ts');
 const { buildApp } = await import('../src/app.ts');
 const { createRuntime } = await import('../src/runtime.ts');
 const { resetTestDatabase, TEST_DATABASE_URL } = await import('../test/db.ts');
-const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+const { mkdtemp, readFile, rm, writeFile } = await import('node:fs/promises');
 const { tmpdir } = await import('node:os');
 const { join } = await import('node:path');
 const { DEEP_JOBS } = await import('./deep-jobs.ts');
@@ -29,10 +29,20 @@ if (!modelConfig(config)) {
   console.log('\n  No model configured: put a model key into .env first (npm run check:model).\n');
   process.exit(2);
 }
-const out = process.argv[2] ?? 'deep-ab-results.json';
-const minutes = Number(process.argv[3] ?? 40);
-const reps = Number(process.argv[4] ?? 3);
-const only = process.argv[5]?.split(',');
+// --resume keeps the runs already in the results file and does the rest; --redo=a,b runs those jobs again.
+const args = process.argv.slice(2).filter((a) => !a.startsWith('--'));
+const resume = process.argv.includes('--resume');
+const redo =
+  process.argv
+    .find((a) => a.startsWith('--redo='))
+    ?.slice(7)
+    .split(',') ?? [];
+const out = args[0] ?? 'deep-ab-results.json';
+const minutes = Number(args[1] ?? 40);
+const reps = Number(args[2] ?? 3);
+const only = args[3]?.split(',');
+/** Once every criterion is met, the run gets this long to improve the design, then it ends. */
+const GRACE_MS = 5 * 60_000;
 const jobs = only ? DEEP_JOBS.filter((j) => only.includes(j.id)) : DEEP_JOBS;
 const ARMS = ['solo', 'team', 'decide'] as const;
 type Arm = (typeof ARMS)[number];
@@ -89,7 +99,12 @@ async function values(chatId: string): Promise<Record<string, unknown>> {
   return v;
 }
 
+/** A timestamped progress line, so slow phases between runs show up in the log. */
+const say = (what: string) =>
+  console.log(`    [${new Date().toISOString().slice(11, 19)}] ${what}`);
+
 async function run(arm: Arm, job: DeepJob, rep: number): Promise<Run> {
+  say(`${arm} ${job.id} #${rep}: start`);
   // Nothing carries over from the run before but what Reality keeps by design.
   await pool.query('DELETE FROM team_memory');
   await pool.query('DELETE FROM check_lessons');
@@ -121,19 +136,30 @@ async function run(arm: Arm, job: DeepJob, rep: number): Promise<Run> {
     })
   ).json<{ id: string; chatId: string }>();
   if (!mission.id) throw new Error(`mission not created: ${JSON.stringify(mission)}`);
+  say(`mission ${mission.id.slice(0, 8)} created`);
   const until = Date.now() + minutes * 60_000;
   let m: Record<string, unknown> = {};
+  let allMetAt = 0;
   while (Date.now() < until) {
     await new Promise((r) => setTimeout(r, 5000));
     m = (await app.inject({ url: `/api/missions/${mission.id}` })).json();
     if (m.status !== 'running') break;
+    // A bot that has met every goal and does not close the mission should not idle away the
+    // budget: it gets a while to make the design better, then the run ends.
+    const now = (m.criteria as { status: string }[] | undefined) ?? [];
+    if (now.length && now.every((c) => c.status === 'met')) {
+      allMetAt ||= Date.now();
+      if (Date.now() - allMetAt > GRACE_MS) break;
+    } else allMetAt = 0;
   }
+  say(`watch ended: ${String(m.status)}${allMetAt ? ', all goals met' : ''}`);
   if (m.status === 'running')
     await app
       .inject({ method: 'POST', url: `/api/missions/${mission.id}/stop` })
       .catch(() => undefined);
   await new Promise((r) => setTimeout(r, 5000));
   m = (await app.inject({ url: `/api/missions/${mission.id}` })).json();
+  say('stopped');
   const hired = (
     await pool.query<{ field: string | null }>(
       `SELECT b.expertise->>'field' AS field FROM bot_contracts c JOIN bots b ON b.id = c.bot_id
@@ -151,6 +177,7 @@ async function run(arm: Arm, job: DeepJob, rep: number): Promise<Run> {
     Math.round(
       (60 * (crit.length ? met / crit.length : 0) + 25 * quality + (consistent ? 15 : 0)) * 10,
     ) / 10;
+  say('results read');
   const r: Run = {
     arm,
     job: job.id,
@@ -179,7 +206,11 @@ async function run(arm: Arm, job: DeepJob, rep: number): Promise<Run> {
   return r;
 }
 
-const runs: Run[] = [];
+const kept: Run[] = resume
+  ? ((JSON.parse(await readFile(out, 'utf8').catch(() => '{}')) as { runs?: Run[] }).runs ?? [])
+  : [];
+const runs: Run[] = kept.filter((r) => !redo.includes(r.job));
+if (resume) console.log(`  resuming: ${runs.length} runs kept`);
 const totals = () =>
   Object.fromEntries(
     ARMS.map((arm) => {
@@ -203,6 +234,7 @@ const totals = () =>
 for (let rep = 1; rep <= reps; rep++) {
   for (const job of jobs) {
     for (const arm of ARMS) {
+      if (runs.some((r) => r.arm === arm && r.job === job.id && r.rep === rep)) continue;
       runs.push(await run(arm, job, rep));
       await writeFile(out, JSON.stringify({ runs, totals: totals() }, null, 2));
     }

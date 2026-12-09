@@ -115,8 +115,9 @@ export function checkCriterion(c: Criterion, id: string, evidence: Evidence[]): 
   }
   if (typeof actual !== 'number') return { ...hit, status: 'not_checkable' };
   let ok = true;
-  // A bound is met up to the last digits of a float: 4.000000000000001 g is 4 g, not a miss.
-  const eps = (bound: number) => 1e-9 * Math.max(1, Math.abs(bound));
+  // A bound is met up to the last digits of a float or a CAD kernel: 4.000000000000001 g is 4 g
+  // and a box of 40.0000002 mm is 40 mm, not a miss.
+  const eps = (bound: number) => 1e-6 * Math.max(1, Math.abs(bound));
   if (c.min !== undefined && actual < c.min - eps(c.min)) ok = false;
   if (c.max !== undefined && actual > c.max + eps(c.max)) ok = false;
   if (c.target !== undefined) {

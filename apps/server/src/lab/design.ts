@@ -237,10 +237,12 @@ for c in P.get("constraints", []):
 req = P.get("requirements") or {}
 reqs = []
 def need(key, actual, ok): reqs.append([key, float(req[key]), round(actual, 5), bool(ok)])
-if "max_mass_kg" in req: need("max_mass_kg", total_mass, total_mass <= req["max_mass_kg"])
-if "min_mass_kg" in req: need("min_mass_kg", total_mass, total_mass >= req["min_mass_kg"])
+# A limit holds up to the kernel's rounding: its bounding box of a 40 mm part reads 40.0000002.
+def eps(limit): return 1e-6 * max(1.0, abs(float(limit)))
+if "max_mass_kg" in req: need("max_mass_kg", total_mass, total_mass <= req["max_mass_kg"] + eps(req["max_mass_kg"]))
+if "min_mass_kg" in req: need("min_mass_kg", total_mass, total_mass >= req["min_mass_kg"] - eps(req["min_mass_kg"]))
 for ax, i in (("x", 0), ("y", 1), ("z", 2)):
-    if "max_%s_mm" % ax in req: need("max_%s_mm" % ax, ext[i], ext[i] <= req["max_%s_mm" % ax])
+    if "max_%s_mm" % ax in req: need("max_%s_mm" % ax, ext[i], ext[i] <= req["max_%s_mm" % ax] + eps(req["max_%s_mm" % ax]))
 if "max_parts" in req: need("max_parts", len(PARTS), len(PARTS) <= req["max_parts"])
 req_met = all(r[3] for r in reqs) and all(c[6] for c in cons) and not interferences
 
@@ -326,7 +328,8 @@ for key, limit, actual, ok in claim.get("requirements") or []:
     value = {"max_mass_kg": total, "min_mass_kg": total, "max_parts": float(len(data)),
              "max_x_mm": hi[0] - lo[0], "max_y_mm": hi[1] - lo[1], "max_z_mm": hi[2] - lo[2]}.get(key)
     if value is None: mismatches.append({"problem": "unknown requirement", "key": key}); continue
-    verdict_ = value >= limit - 1e-9 if key.startswith("min_") else value <= limit + 1e-9
+    tol = 1e-6 * max(1.0, abs(limit))  # the same rounding allowance as the design
+    verdict_ = value >= limit - tol if key.startswith("min_") else value <= limit + tol
     if bool(ok) != verdict_: mismatches.append({"problem": "requirement verdict", "key": key, "actual": value, "limit": limit})
     req_ok = req_ok and verdict_
 all_met = req_ok and met == len(claim.get("constraints") or []) and int(num(claim.get("interference_count"))) == 0
