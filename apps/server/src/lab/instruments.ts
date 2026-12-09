@@ -1,0 +1,745 @@
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import type pg from 'pg';
+import { z } from 'zod';
+import type { SandboxService } from '../analysis/sandbox-service.ts';
+import type { Check } from '../verification/checks.ts';
+import type { LabEngine } from './engines.ts';
+
+/**
+ * Instruments: programs Reality fetches for itself when a task needs one nobody built in (a
+ * circuit simulator, a quantum chemistry code), and that earn trust before anything they compute
+ * counts.
+ *
+ *   fetch      A bot names Debian packages. Reality builds them into a lab image of their own,
+ *              from Debian's main archive only (free software, signed by Debian), and records
+ *              the exact version of each so the image can be rebuilt the same. It then runs under
+ *              the lab's lockdown: no network, read-only, no privileges, limits.
+ *   calibrate  The bot gives at least three cases with a known answer, each computed by the
+ *              instrument and, separately, by a reference that runs without it (a formula, a
+ *              published value). The instrument must hit every reference within the tolerance,
+ *              and each case must really use the instrument: run without it, it must not get
+ *              the answer. Only then is it calibrated.
+ *   run        A run names a calibrated instrument, the program that drives it and a check of
+ *              its result. Reality proves the check before the result counts: it must pass the
+ *              real result, reject an empty one and one with other numbers, and not copy the
+ *              result's own numbers. The check runs in the plain lab image, without the
+ *              instrument.
+ *
+ * An image nobody used for a while is dropped; the next run rebuilds it from the recorded
+ * versions and calibrates it again, so a rebuilt instrument is never trusted on its old record.
+ */
+
+export const INSTRUMENT_BASE = process.env.INSTRUMENT_BASE ?? 'debian:bookworm-slim';
+export const INSTRUMENT_ID = /^[a-z][a-z0-9_]{1,30}$/;
+/** A Debian package name (policy 5.6.7). */
+export const DEBIAN_PACKAGE = /^[a-z0-9][a-z0-9+.-]{1,60}$/;
+/** An instrument image larger than this is not kept. */
+export const MAX_IMAGE_BYTES = 3_000_000_000;
+export const MIN_CASES = 3;
+/** Unused for this long, an instrument's image is removed (its record and versions stay). */
+export const FORGET_AFTER_DAYS = 30;
+
+export const InstrumentFetch = z.object({
+  id: z.string().regex(INSTRUMENT_ID, 'a short name like ngspice or quantum_espresso'),
+  packages: z
+    .array(z.string().regex(DEBIAN_PACKAGE, 'a Debian package name like ngspice'))
+    .min(1)
+    .max(8),
+  purpose: z.string().trim().min(10).max(500),
+  howto: z.string().trim().max(3000).default(''),
+});
+export type InstrumentFetch = z.input<typeof InstrumentFetch>;
+
+export const CalibrationCase = z.object({
+  name: z.string().trim().min(3).max(80),
+  /** Runs in the instrument's image: drives it and calls summary({...}) with numbers. */
+  program: z.string().min(20).max(40_000),
+  /** Runs in the plain lab image, without the instrument: summary({...}) with the same keys. */
+  reference: z.string().min(10).max(20_000),
+  tolerance_pct: z.number().min(0.001).max(10),
+  /** Where the reference answer comes from: the formula, the table, the paper. */
+  source: z.string().trim().min(5).max(300),
+});
+export type CalibrationCase = z.infer<typeof CalibrationCase>;
+
+export const CalibrationInput = z
+  .object({
+    id: z.string().regex(INSTRUMENT_ID),
+    cases: z.array(CalibrationCase).min(MIN_CASES).max(8),
+  })
+  .superRefine((c, ctx) => {
+    const programs = new Set(c.cases.map((x) => x.program.replace(/\s+/g, ' ').trim()));
+    if (programs.size < c.cases.length)
+      ctx.addIssue({ code: 'custom', message: 'Each case must be a different program.' });
+    const names = new Set(c.cases.map((x) => x.name.toLowerCase()));
+    if (names.size < c.cases.length)
+      ctx.addIssue({ code: 'custom', message: 'Each case needs its own name.' });
+  });
+
+export type InstrumentStatus = 'fetched' | 'calibrated' | 'failed';
+
+export interface CaseResult {
+  name: string;
+  ok: boolean;
+  source: string;
+  keys: { key: string; instrument: number | null; reference: number; dev_pct: number | null }[];
+  problem?: string;
+}
+
+export interface Instrument {
+  id: string;
+  authorBot: string;
+  packages: string[];
+  /** package=version, as built. */
+  pins: string[];
+  image: string;
+  imageId: string;
+  bytes: number;
+  purpose: string;
+  howto: string;
+  status: InstrumentStatus;
+  calibration: CaseResult[];
+  calibratedAt: string | null;
+  runs: number;
+  note: string;
+}
+
+/** What a run and its check learn about the instrument (written into its result by Reality). */
+export interface InstrumentStamp {
+  id: string;
+  status: InstrumentStatus;
+  pins: string[];
+  image_id: string;
+  calibrated_at: string | null;
+  cases: number;
+}
+
+/** The image an instrument is built into: Debian main, its packages, Python with numpy. */
+export function dockerfile(packages: readonly string[], base = INSTRUMENT_BASE): string {
+  for (const p of packages) {
+    // Pinned versions (name=version) come from dpkg; anything else would reach the shell.
+    if (!/^[a-z0-9][a-z0-9+.-]{1,60}(=[A-Za-z0-9.+~:-]{1,80})?$/.test(p))
+      throw new Error(`Not a Debian package: ${p}`);
+  }
+  return [
+    `FROM ${base}`,
+    'ENV DEBIAN_FRONTEND=noninteractive',
+    'RUN apt-get update \\',
+    ` && apt-get install -y --no-install-recommends python3 python3-numpy ${packages.join(' ')} \\`,
+    ' && rm -rf /var/lib/apt/lists/* \\',
+    ' && ln -sf /usr/bin/python3 /usr/local/bin/python',
+    'RUN useradd --uid 10001 --no-create-home --home-dir /tmp sandbox || true',
+    'USER sandbox',
+    'WORKDIR /tmp',
+    '',
+  ].join('\n');
+}
+
+export const imageTag = (id: string, packages: readonly string[]) =>
+  `reality-instrument-${id.replace(/_/g, '-')}:${createHash('sha256')
+    .update([...packages].sort().join(' '))
+    .digest('hex')
+    .slice(0, 12)}`;
+
+/** The numbers of a summary, by key (what calibration compares). */
+export function numbersOf(summary: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!summary || typeof summary !== 'object') return out;
+  for (const [k, v] of Object.entries(summary as Record<string, unknown>)) {
+    if (k === 'instrument') continue;
+    if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+  }
+  return out;
+}
+
+/** How far the instrument is from the reference, in percent of the reference. */
+export const deviationPct = (got: number, ref: number) =>
+  (Math.abs(got - ref) / Math.max(Math.abs(ref), 1e-12)) * 100;
+
+/** A case judged from its three runs: the instrument, the reference, the program without it. */
+export function judgeCase(
+  c: CalibrationCase,
+  runs: {
+    instrument: { ok: boolean; summary: unknown; error: string };
+    reference: { ok: boolean; summary: unknown; error: string };
+    without: { ok: boolean; summary: unknown };
+  },
+): CaseResult {
+  const base = { name: c.name, source: c.source, keys: [] as CaseResult['keys'] };
+  if (!runs.reference.ok)
+    return { ...base, ok: false, problem: `The reference did not run: ${runs.reference.error}` };
+  const ref = numbersOf(runs.reference.summary);
+  if (Object.keys(ref).length === 0)
+    return { ...base, ok: false, problem: 'The reference gave no numbers: summary({...}).' };
+  if (!runs.instrument.ok)
+    return { ...base, ok: false, problem: `The instrument did not run: ${runs.instrument.error}` };
+  const got = numbersOf(runs.instrument.summary);
+  const keys = Object.entries(ref).map(([key, reference]) => {
+    const v = got[key];
+    return {
+      key,
+      instrument: v ?? null,
+      reference,
+      dev_pct: v === undefined ? null : deviationPct(v, reference),
+    };
+  });
+  const missing = keys.filter((k) => k.instrument === null).map((k) => k.key);
+  if (missing.length)
+    return {
+      ...base,
+      keys,
+      ok: false,
+      problem: `The instrument's result has no ${missing.join(', ')}.`,
+    };
+  const off = keys.filter((k) => (k.dev_pct ?? Infinity) > c.tolerance_pct);
+  if (off.length)
+    return {
+      ...base,
+      keys,
+      ok: false,
+      problem: off
+        .map(
+          (k) =>
+            `${k.key}: ${fmt(k.instrument)} vs ${fmt(k.reference)} (${fmt(k.dev_pct)}% > ${c.tolerance_pct}%)`,
+        )
+        .join('; '),
+    };
+  // The same answer without the instrument means the program computed it itself.
+  const alone = numbersOf(runs.without.summary);
+  if (
+    runs.without.ok &&
+    keys.every(
+      (k) =>
+        alone[k.key] !== undefined &&
+        deviationPct(alone[k.key] ?? NaN, k.reference) <= c.tolerance_pct,
+    )
+  )
+    return {
+      ...base,
+      keys,
+      ok: false,
+      problem:
+        'The program gets the same answer without the instrument: it computes it itself, so it calibrates nothing. Let the instrument compute it.',
+    };
+  return { ...base, keys, ok: true };
+}
+
+const fmt = (v: number | null | undefined) =>
+  v === null || v === undefined ? '-' : Number(v.toPrecision(6)).toString();
+
+/** The program a run executes: after the lab prelude, so P, summary() and write_csv() exist. */
+export const INSTRUMENT_BODY = String.raw`
+import os, subprocess
+os.chdir("/tmp")
+_ns = {"__name__": "__main__", "P": P, "INPUTS": P.get("inputs") or {}, "summary": summary,
+       "write_csv": write_csv, "subprocess": subprocess, "np": np, "math": math, "json": json, "csv": csv}
+exec(compile(P["program"], "program.py", "exec"), _ns)
+if not os.path.exists("/output/summary.json"):
+    raise SystemExit("The program wrote no result: call summary({...}) with its numbers.")
+with open("/output/summary.json") as _f:
+    _s = json.load(_f)
+if not isinstance(_s, dict):
+    raise SystemExit("summary(...) takes a dict of results.")
+_s["instrument"] = P.get("_instrument") or {}
+summary(_s)
+if not os.path.exists("/output/result.csv"):
+    _flat = [(k, v) for k, v in _s.items() if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    write_csv("result.csv", ["quantity", "value"], _flat or [("none", 0)])
+`;
+
+export const INSTRUMENT_PARAMS = z.object({
+  instrument: z.string().regex(INSTRUMENT_ID),
+  /** Python that drives the instrument (subprocess) and calls summary({...}) with numbers. */
+  program: z.string().min(20).max(60_000),
+  /** Python defining check(result) -> (ok, why), run without the instrument. */
+  check: z.string().min(20).max(20_000),
+  inputs: z.record(z.string(), z.unknown()).optional(),
+  /** Set by Reality from the instrument's record; what a bot writes here is replaced. */
+  _instrument: z.unknown().optional(),
+});
+
+export const INSTRUMENT_ENGINE: LabEngine = {
+  name: 'instrument',
+  domain: 'instruments',
+  title: 'A calibrated instrument',
+  description:
+    'Runs a program Reality fetched for this person (fetch_instrument) and that passed its calibration (calibrate_instrument): a circuit simulator, a chemistry code, anything in Debian. params: instrument (its id), program (Python that writes its input files to /tmp, runs the program with subprocess, e.g. subprocess.run(["ngspice", "-b", "c.cir"], capture_output=True, text=True), parses its output and calls summary({...}) with the numbers; INPUTS holds params.inputs), check (Python defining check(result) that returns (ok, why): it gets the summary dict and must decide whether the numbers are right from an independent computation, e.g. a formula, a bound, a conservation law; it runs without the instrument). The check is proven before the result counts: it must pass the real result and reject an empty one and one with other numbers, it must reject the result with any single number of it changed (so every top-level number is checked; put numbers the check does not judge into a dict under "info": kept, but they count for nothing), and it must not copy the result\x27s numbers. Top-level numbers are evidence a mission criterion names by key, so name them as the criteria do (e.g. cutoff_hz). Only a calibrated instrument runs; list_instruments shows them.',
+  params: INSTRUMENT_PARAMS as unknown as z.ZodType<Record<string, unknown>>,
+  requires: [],
+  check: 'instrument_checked',
+  checkDescription:
+    "Runs the run's own check without the instrument and proves it first: it must pass the result, reject an empty result, one with other numbers and one with any single number changed, and not copy the result's numbers. The instrument must have been calibrated.",
+  body: INSTRUMENT_BODY,
+  instrument: true,
+  limits: { cpus: 2, pids: 256, timeoutMs: 600_000, memoryMb: 2048, tmpMb: 1024 },
+};
+
+export const INSTRUMENT_CHECK: Check = {
+  name: 'instrument_checked',
+  description: INSTRUMENT_ENGINE.checkDescription,
+  params: z.object({ step: z.string() }).passthrough() as unknown as z.ZodType<
+    Record<string, unknown>
+  >,
+  needsResult: true,
+  needsData: false,
+  body: String.raw`
+import copy, re
+claim = CLAIM if isinstance(CLAIM, dict) else {}
+inst = claim.get("instrument") or {}
+data = {k: v for k, v in claim.items() if k != "instrument"}
+mismatches = []
+if inst.get("status") != "calibrated":
+    mismatches.append({"problem": "the instrument was not calibrated when it ran", "expected": "calibrated", "claimed": inst.get("status")})
+code = P.get("check") or ""
+fn = None
+try:
+    ns = {"__name__": "check", "math": math, "json": json}
+    exec(compile(code, "check.py", "exec"), ns)
+    fn = ns.get("check")
+    if not callable(fn):
+        raise ValueError("no function check(result)")
+except Exception as e:
+    fn = None
+    mismatches.append({"problem": "the check does not run", "expected": "check(result) -> (ok, why)", "claimed": (type(e).__name__ + ": " + str(e))[:200]})
+def judge(s):
+    try:
+        r = fn(copy.deepcopy(s))
+    except Exception as e:
+        return False, ("raised " + type(e).__name__ + ": " + str(e))[:160]
+    if isinstance(r, tuple):
+        return bool(r[0]), str(r[1] if len(r) > 1 else "")[:200]
+    return bool(r), ""
+def moved(x):
+    if isinstance(x, bool):
+        return x
+    if isinstance(x, (int, float)):
+        return 7 if x == 0 else x * 1.37 + 1
+    if isinstance(x, dict):
+        return {k: moved(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [moved(v) for v in x]
+    return x
+def sig_digits(v):
+    m = ("%.10g" % abs(v)).split("e")[0].replace(".", "").strip("0")
+    return len(m)
+literals = [float(t) for t in re.findall(r"(?<![A-Za-z_0-9.])\d+\.\d+(?:[eE][-+]?\d+)?|(?<![A-Za-z_0-9.])\d+[eE][-+]?\d+", code)]
+copied = []
+for k, v in data.items():
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and v != 0 and sig_digits(v) >= 4:
+        if any(abs(abs(v) - t) <= 5e-4 * abs(v) for t in literals):
+            copied.append(k)
+if copied:
+    mismatches.append({"problem": "the check copies the result's own numbers instead of computing them", "expected": "an independent computation", "claimed": ", ".join(copied)})
+numbers = [k for k, v in data.items() if isinstance(v, (int, float)) and not isinstance(v, bool)]
+if not numbers:
+    mismatches.append({"problem": "the result has no numbers to check", "expected": "summary({...}) with numbers", "claimed": list(data)[:6]})
+why_real = ""
+if fn is not None:
+    ok, why_real = judge(data)
+    if not ok:
+        mismatches.append({"problem": "the check rejects the result", "expected": "pass", "claimed": why_real or "failed"})
+    for what, s in (("an empty result", {}), ("the result with other numbers", moved(data))):
+        if judge(s)[0]:
+            mismatches.append({"problem": "the check passes " + what + ", so it tells nothing", "expected": "reject", "claimed": "passed"})
+    # Every number of the result is evidence a mission may count: the check must see each one move.
+    if ok:
+        blind = [k for k in numbers if judge(dict(data, **{k: moved(data[k])}))[0]]
+        if blind:
+            mismatches.append({"problem": "the check does not look at " + ", ".join(blind[:6]) + " (put numbers it does not judge under info)", "expected": "reject", "claimed": "passed"})
+note =(("instrument %s (%s), " % (inst.get("id"), ", ".join(inst.get("pins") or []))) +
+        ("%d numbers checked" % len(numbers)) + ((": " + why_real) if why_real else ""))
+if mismatches:
+    note = "; ".join(m["problem"] + (" (" + str(m["claimed"]) + ")" if m.get("claimed") not in (None, "passed") else "") for m in mismatches[:4])
+verdict(not mismatches, len(numbers), 0.0, mismatches, note)
+`,
+  limits: { timeoutMs: 120_000, memoryMb: 1024 },
+};
+
+interface Row {
+  owner_key: string;
+  id: string;
+  author_bot: string;
+  packages: string[];
+  pins: string[];
+  image: string;
+  image_id: string;
+  bytes: string | number;
+  purpose: string;
+  howto: string;
+  cases: CalibrationCase[];
+  calibration: CaseResult[];
+  status: InstrumentStatus;
+  calibrated_at: Date | null;
+  runs: number;
+  note: string;
+}
+
+const view = (r: Row): Instrument => ({
+  id: r.id,
+  authorBot: r.author_bot,
+  packages: r.packages,
+  pins: r.pins,
+  image: r.image,
+  imageId: r.image_id,
+  bytes: Number(r.bytes),
+  purpose: r.purpose,
+  howto: r.howto,
+  status: r.status,
+  calibration: r.calibration,
+  calibratedAt: r.calibrated_at ? r.calibrated_at.toISOString() : null,
+  runs: r.runs,
+  note: r.note,
+});
+
+const stamp = (i: Instrument): InstrumentStamp => ({
+  id: i.id,
+  status: i.status,
+  pins: i.pins,
+  image_id: i.imageId,
+  calibrated_at: i.calibratedAt,
+  cases: i.calibration.length,
+});
+
+type Docker = (
+  args: string[],
+  opts?: { stdin?: string; timeoutMs?: number },
+) => Promise<{ code: number | null; stdout: string; stderr: string }>;
+
+/** Docker, called without a shell (arguments are passed as they are). */
+export function dockerCli(bin: string): Docker {
+  return (args, opts = {}) =>
+    new Promise((resolve, reject) => {
+      const child = spawn(bin, args, { shell: false, windowsHide: true });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on(
+        'data',
+        (c: Buffer) => (stdout = (stdout + c.toString('utf8')).slice(-200_000)),
+      );
+      child.stderr.on(
+        'data',
+        (c: Buffer) => (stderr = (stderr + c.toString('utf8')).slice(-200_000)),
+      );
+      const timer = setTimeout(() => child.kill('SIGKILL'), opts.timeoutMs ?? 120_000);
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr });
+      });
+      if (opts.stdin !== undefined) child.stdin.end(opts.stdin);
+      else child.stdin.end();
+    });
+}
+
+const must = <T>(v: T | undefined): T => {
+  if (v === undefined) throw new Error('The instrument record is gone.');
+  return v;
+};
+
+const tail = (s: string, n = 700) => (s.length > n ? `…${s.slice(-n)}` : s).trim();
+
+export class Instruments {
+  private readonly docker: Docker;
+  private readonly busy = new Map<string, Promise<unknown>>();
+
+  constructor(
+    private readonly deps: {
+      pool: pg.Pool;
+      sandbox: SandboxService | null;
+      dockerBin: string;
+      docker?: Docker;
+    },
+  ) {
+    this.docker = deps.docker ?? dockerCli(deps.dockerBin);
+  }
+
+  /** One build or calibration per instrument at a time. */
+  private once<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const prev = this.busy.get(key) ?? Promise.resolve();
+    const next = prev.then(work, work);
+    this.busy.set(
+      key,
+      next.catch(() => undefined),
+    );
+    return next;
+  }
+
+  async get(ownerId: string | null, id: string): Promise<Instrument | undefined> {
+    const { rows } = await this.deps.pool.query<Row>(
+      'SELECT * FROM instruments WHERE owner_key = $1 AND id = $2',
+      [ownerId ?? '', id],
+    );
+    return rows[0] ? view(rows[0]) : undefined;
+  }
+
+  async list(ownerId: string | null): Promise<Instrument[]> {
+    const { rows } = await this.deps.pool.query<Row>(
+      "SELECT * FROM instruments WHERE owner_key = $1 ORDER BY status = 'calibrated' DESC, runs DESC, id",
+      [ownerId ?? ''],
+    );
+    return rows.map(view);
+  }
+
+  private async build(
+    packages: readonly string[],
+    tag: string,
+  ): Promise<
+    { ok: true; pins: string[]; imageId: string; bytes: number } | { ok: false; reason: string }
+  > {
+    const built = await this.docker(['build', '--pull=false', '-t', tag, '-'], {
+      stdin: dockerfile(packages),
+      timeoutMs: 900_000,
+    });
+    if (built.code !== 0) {
+      const why =
+        built.stderr
+          .split('\n')
+          .filter((l) => /E: |Unable to locate|has no installation candidate|error/i.test(l))
+          .slice(-4)
+          .join(' ') || tail(built.stderr);
+      return { ok: false, reason: `Debian could not install it: ${why}` };
+    }
+    const names = packages.map((p) => p.split('=')[0] ?? p);
+    const q = await this.docker(
+      [
+        'run',
+        '--rm',
+        '--network',
+        'none',
+        tag,
+        'dpkg-query',
+        '-W',
+        '-f',
+        '$' + '{Package}=$' + '{Version}\\n',
+        ...names,
+      ],
+      { timeoutMs: 60_000 },
+    );
+    const pins = q.stdout
+      .replace(/\\n/g, '\n')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => /^[a-z0-9][a-z0-9+.-]+=\S+$/.test(l));
+    const info = await this.docker(['image', 'inspect', '-f', '{{.Id}} {{.Size}}', tag]);
+    const [imageId = '', size = '0'] = info.stdout.trim().split(' ');
+    const bytes = Number(size);
+    if (bytes > MAX_IMAGE_BYTES) {
+      await this.docker(['image', 'rm', '-f', tag]);
+      return {
+        ok: false,
+        reason: `It is ${(bytes / 1e9).toFixed(1)} GB; an instrument may take ${MAX_IMAGE_BYTES / 1e9} GB. Name fewer or smaller packages.`,
+      };
+    }
+    return { ok: true, pins: pins.length ? pins : [...packages], imageId, bytes };
+  }
+
+  /** Fetches packages from Debian into an instrument image (minutes the first time). */
+  async fetch(
+    ownerId: string | null,
+    bot: string,
+    input: InstrumentFetch,
+  ): Promise<{ ok: true; instrument: Instrument } | { ok: false; reason: string }> {
+    if (!this.deps.sandbox) return { ok: false, reason: 'The lab has no sandbox here.' };
+    const packages = [...new Set(input.packages)].sort();
+    const tag = imageTag(input.id, packages);
+    return this.once(`${ownerId ?? ''}/${input.id}`, async () => {
+      await this.forget().catch(() => undefined);
+      const built = await this.build(packages, tag);
+      if (!built.ok) return built;
+      const { rows } = await this.deps.pool.query<Row>(
+        `INSERT INTO instruments (owner_key, id, author_bot, packages, pins, image, image_id, bytes, purpose, howto, status, last_used)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'fetched', now())
+         ON CONFLICT (owner_key, id) DO UPDATE SET author_bot = $3, packages = $4, pins = $5, image = $6,
+           image_id = $7, bytes = $8, purpose = $9, howto = $10, last_used = now(), updated_at = now(),
+           status = CASE WHEN instruments.image_id = $7 THEN instruments.status ELSE 'fetched' END,
+           note = CASE WHEN instruments.image_id = $7 THEN instruments.note ELSE 'Fetched anew: calibrate it.' END
+         RETURNING *`,
+        [
+          ownerId ?? '',
+          input.id,
+          bot,
+          packages,
+          built.pins,
+          tag,
+          built.imageId,
+          built.bytes,
+          input.purpose,
+          input.howto ?? '',
+        ],
+      );
+      return { ok: true as const, instrument: view(must(rows[0])) };
+    });
+  }
+
+  private async runIn(
+    image: string | undefined,
+    program: string,
+    label: string,
+    taskId: string | null,
+  ): Promise<{ ok: boolean; summary: unknown; error: string }> {
+    const sandbox = this.deps.sandbox;
+    if (!sandbox) return { ok: false, summary: undefined, error: 'no sandbox' };
+    // Loaded here: engines.ts lists this module's engine, so a top-level import would be a cycle.
+    const { labPrelude } = await import('./engines.ts');
+    const exec = await sandbox.execute({
+      taskId,
+      kind: 'capability-test',
+      label,
+      code: labPrelude({ program, _instrument: { calibrating: true } }) + INSTRUMENT_BODY,
+      ...(image ? { image } : {}),
+      limits: { timeoutMs: 300_000, memoryMb: 2048, cpus: 2, pids: 256, tmpMb: 1024 },
+    });
+    await exec.result.cleanup();
+    const ok = exec.result.status === 'succeeded';
+    return {
+      ok,
+      summary: exec.summary,
+      error: ok
+        ? ''
+        : tail(
+            exec.result.stderr.trim() || `${exec.result.status}, exit code ${exec.result.exitCode}`,
+            500,
+          ),
+    };
+  }
+
+  /** Runs every case three ways and keeps the instrument's status to what they show. */
+  async calibrate(
+    ownerId: string | null,
+    id: string,
+    cases: CalibrationCase[],
+    taskId: string | null = null,
+  ): Promise<{ ok: true; instrument: Instrument } | { ok: false; reason: string }> {
+    return this.once(`${ownerId ?? ''}/${id}`, () => this.calibrateNow(ownerId, id, cases, taskId));
+  }
+
+  private async calibrateNow(
+    ownerId: string | null,
+    id: string,
+    cases: CalibrationCase[],
+    taskId: string | null,
+  ): Promise<{ ok: true; instrument: Instrument } | { ok: false; reason: string }> {
+    const inst = await this.get(ownerId, id);
+    if (!inst) return { ok: false, reason: `No instrument ${id}: fetch_instrument first.` };
+    const results = await Promise.all(
+      cases.map(async (c) => {
+        const [instrument, reference, without] = await Promise.all([
+          this.runIn(inst.image, c.program, `calibrate ${id}: ${c.name}`, taskId),
+          this.runIn(undefined, c.reference, `reference for ${id}: ${c.name}`, taskId),
+          this.runIn(undefined, c.program, `${id}: ${c.name} without the instrument`, taskId),
+        ]);
+        return judgeCase(c, { instrument, reference, without });
+      }),
+    );
+    const passed = results.every((r) => r.ok);
+    const { rows } = await this.deps.pool.query<Row>(
+      `UPDATE instruments SET cases = $3, calibration = $4, status = $5, updated_at = now(), last_used = now(),
+         calibrated_at = CASE WHEN $5 = 'calibrated' THEN now() ELSE calibrated_at END, note = $6
+       WHERE owner_key = $1 AND id = $2 RETURNING *`,
+      [
+        ownerId ?? '',
+        id,
+        JSON.stringify(cases),
+        JSON.stringify(results),
+        passed ? 'calibrated' : 'failed',
+        passed
+          ? ''
+          : results
+              .filter((r) => !r.ok)
+              .map((r) => `${r.name}: ${r.problem}`)
+              .join(' | ')
+              .slice(0, 2000),
+      ],
+    );
+    return { ok: true, instrument: view(must(rows[0])) };
+  }
+
+  /**
+   * What a lab run needs: the image of a calibrated instrument of the task's person. An image
+   * that was dropped is rebuilt from the recorded versions and calibrated again first.
+   */
+  async forRun(
+    taskId: string,
+    id: string,
+  ): Promise<{ ok: true; image: string; stamp: InstrumentStamp } | { ok: false; reason: string }> {
+    const { rows } = await this.deps.pool.query<Row>(
+      `SELECT i.* FROM instruments i JOIN tasks t ON t.id = $1
+        WHERE i.owner_key = coalesce(t.owner_id, '') AND i.id = $2`,
+      [taskId, id],
+    );
+    const row = rows[0];
+    if (!row)
+      return {
+        ok: false,
+        reason: `No instrument ${id}: fetch_instrument, then calibrate_instrument.`,
+      };
+    let inst = view(row);
+    if (inst.status !== 'calibrated')
+      return {
+        ok: false,
+        reason: `Instrument ${id} is ${inst.status}${inst.note ? ` (${inst.note.slice(0, 300)})` : ''}: calibrate_instrument first; nothing it computes counts before.`,
+      };
+    const owner = row.owner_key || null;
+    const present = await this.docker(['image', 'inspect', '-f', '{{.Id}}', inst.image]);
+    if (present.code !== 0 || present.stdout.trim() !== inst.imageId) {
+      const rebuilt = await this.once(`${row.owner_key}/${id}`, async () => {
+        const b = await this.build(inst.pins, inst.image);
+        if (!b.ok) return b;
+        await this.deps.pool.query(
+          `UPDATE instruments SET image_id = $3, bytes = $4, updated_at = now() WHERE owner_key = $1 AND id = $2`,
+          [row.owner_key, id, b.imageId, b.bytes],
+        );
+        return b;
+      });
+      if (!rebuilt.ok) {
+        await this.deps.pool.query(
+          `UPDATE instruments SET status = 'failed', note = $3 WHERE owner_key = $1 AND id = $2`,
+          [row.owner_key, id, `Could not be rebuilt: ${rebuilt.reason}`.slice(0, 2000)],
+        );
+        return { ok: false, reason: `Instrument ${id} could not be rebuilt: ${rebuilt.reason}` };
+      }
+      const again = await this.calibrate(owner, id, row.cases, taskId);
+      if (!again.ok) return again;
+      inst = again.instrument;
+      if (inst.status !== 'calibrated')
+        return {
+          ok: false,
+          reason: `Instrument ${id} was rebuilt and no longer passes its calibration: ${inst.note.slice(0, 400)}`,
+        };
+    }
+    await this.deps.pool.query(
+      `UPDATE instruments SET runs = runs + 1, last_used = now() WHERE owner_key = $1 AND id = $2`,
+      [row.owner_key, id],
+    );
+    return { ok: true, image: inst.image, stamp: stamp(inst) };
+  }
+
+  /** The person takes an instrument back: it runs again only after a new calibration. */
+  async withdraw(ownerId: string | null, id: string): Promise<boolean> {
+    const { rowCount } = await this.deps.pool.query(
+      `UPDATE instruments SET status = 'failed', note = 'Withdrawn by the person: calibrate it again to use it.',
+         updated_at = now() WHERE owner_key = $1 AND id = $2 AND status <> 'failed'`,
+      [ownerId ?? '', id],
+    );
+    return (rowCount ?? 0) > 0;
+  }
+
+  /** Drops the images nobody used for a while; their records stay, to be rebuilt on use. */
+  async forget(days = FORGET_AFTER_DAYS): Promise<string[]> {
+    const { rows } = await this.deps.pool.query<{ image: string }>(
+      `SELECT DISTINCT image FROM instruments WHERE image <> ''
+        GROUP BY image HAVING max(last_used) < now() - make_interval(days => $1)`,
+      [days],
+    );
+    const dropped: string[] = [];
+    for (const r of rows) {
+      const out = await this.docker(['image', 'rm', r.image]);
+      if (out.code === 0) dropped.push(r.image);
+    }
+    return dropped;
+  }
+}

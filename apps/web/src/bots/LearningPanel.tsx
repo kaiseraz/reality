@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, type CheckLesson, type SharedToolView } from '../api.ts';
+import { api, type CheckLesson, type InstrumentView, type SharedToolView } from '../api.ts';
 import { Icon } from '../ui/Icon.tsx';
 
 /**
@@ -8,15 +8,17 @@ import { Icon } from '../ui/Icon.tsx';
  * read, and to take back what should not keep steering the team.
  */
 export function LearningPanel() {
-  const [data, setData] = useState<{ lessons: CheckLesson[]; tools: SharedToolView[] } | null>(
-    null,
-  );
+  const [data, setData] = useState<{
+    lessons: CheckLesson[];
+    tools: SharedToolView[];
+    instruments?: InstrumentView[];
+  } | null>(null);
 
   const load = useCallback(() => {
     api
       .learning()
       .then(setData)
-      .catch(() => setData({ lessons: [], tools: [] }));
+      .catch(() => setData({ lessons: [], tools: [], instruments: [] }));
   }, []);
   useEffect(load, [load]);
 
@@ -115,6 +117,98 @@ export function LearningPanel() {
           </details>
         )}
       </div>
+
+      <InstrumentList instruments={data.instruments ?? []} reload={load} />
+    </div>
+  );
+}
+
+const num = (v: number | null) => (v === null ? '–' : Number(v.toPrecision(6)).toString());
+
+/**
+ * Programs Reality fetched for itself (a circuit simulator, a chemistry code) and how each did
+ * on its calibration: what it computed against the answer known without it.
+ */
+function InstrumentList({
+  instruments,
+  reload,
+}: {
+  instruments: InstrumentView[];
+  reload: () => void;
+}) {
+  return (
+    <div>
+      <strong className="small">Instruments</strong>
+      {instruments.length === 0 ? (
+        <p className="muted small">
+          None yet. When a task needs a program no lab engine has, a bot fetches it from Debian; it
+          counts once it hit three known answers.
+        </p>
+      ) : (
+        <ul className="plain memory-list small">
+          {instruments.map((i) => (
+            <li key={i.id}>
+              <span>
+                <code>{i.id}</code>{' '}
+                <span className={`instrument-status instrument-${i.status}`}>
+                  {i.status === 'calibrated'
+                    ? 'calibrated'
+                    : i.status === 'failed'
+                      ? 'not calibrated'
+                      : 'fetched, not calibrated'}
+                </span>{' '}
+                <span className="muted">
+                  by {i.author} · {i.pins.join(', ')} · {i.megabytes} MB · run {i.runs}×
+                </span>
+                <br />
+                {i.purpose}
+                {i.cases.length > 0 && (
+                  <table className="instrument-cases">
+                    <tbody>
+                      {i.cases.map((c) => (
+                        <tr key={c.name} title={c.problem || c.source}>
+                          <td>{c.ok ? '✓' : '✗'}</td>
+                          <td>{c.name}</td>
+                          <td className="muted">
+                            {c.values
+                              .map(
+                                (v) =>
+                                  `${v.key} ${num(v.instrument)} vs ${num(v.reference)}${v.devPct === null ? '' : ` (${v.devPct.toPrecision(2)} %)`}`,
+                              )
+                              .join(', ')}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+                {i.note && <span className="muted">{i.note}</span>}
+              </span>
+              {i.status !== 'failed' && (
+                <button
+                  className="btn-ghost btn-icon"
+                  aria-label={`Withdraw ${i.id}`}
+                  title="Withdraw: it runs again only after a new calibration"
+                  onClick={() => {
+                    if (
+                      !window.confirm(
+                        `Withdraw ${i.id}? It runs again only after a new calibration.`,
+                      )
+                    )
+                      return;
+                    void api
+                      .withdrawInstrument(i.id)
+                      .catch(() => undefined)
+                      .then(reload);
+                  }}
+                >
+                  <Icon name="x" size={12} />
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

@@ -1,5 +1,6 @@
 ﻿import { createHash } from 'node:crypto';
 import { ChipPackInput, type ChipPacks } from '../lab/chip-packs.ts';
+import { CalibrationInput, InstrumentFetch, type Instruments } from '../lab/instruments.ts';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -525,6 +526,59 @@ export const TOOLS: ToolSpec[] = [
     ),
   },
   {
+    name: 'fetch_instrument',
+    description:
+      "Fetches a program the lab does not have (a circuit simulator, a quantum chemistry or molecular dynamics code, a solver) from Debian's main archive into a lab image of its own: no network, read-only, under the lab's limits. Name its Debian packages (e.g. ngspice; quantum-espresso; psi4; gromacs; openmpi-bin as a helper). Takes a minute or a few. It counts for nothing yet: next, calibrate_instrument with at least three cases whose answers you know independently; then run it with run_simulation engine instrument. Only for a program the built-in engines do not cover (list_engines).",
+    input_schema: obj(
+      {
+        id: { type: 'string', description: 'Short name, e.g. ngspice.' },
+        packages: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Debian package names.',
+        },
+        purpose: { type: 'string', description: 'What it is for in this work.' },
+        howto: {
+          type: 'string',
+          description:
+            'How it is driven: the command line, its input and output files (for the bots after you).',
+        },
+      },
+      ['id', 'packages', 'purpose'],
+    ),
+  },
+  {
+    name: 'calibrate_instrument',
+    description:
+      'Calibrates a fetched instrument against answers known without it. Give 3 to 8 cases, each: name; program (Python run in the instrument\'s image: write its input to /tmp, run it with subprocess, parse its output, call summary({...}) with the numbers, e.g. summary({"fc_hz": 159.2})); reference (Python run WITHOUT the instrument that computes the same keys from a formula or a published value and calls summary({...})); tolerance_pct; source (the formula, table or paper). Pick cases a master of the field would trust: textbook circuits for a circuit simulator (RC corner 1/(2πRC), RLC resonance, a divider), a lattice constant or bond length for a materials code, a pendulum period for a physics engine. Every case must hit its reference, and must not get the answer without the instrument (then the program computes it itself). Calibrated, its results count once each run\'s check is proven; failed, it says which case was off.',
+    input_schema: obj(
+      {
+        id: { type: 'string' },
+        cases: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              program: { type: 'string' },
+              reference: { type: 'string' },
+              tolerance_pct: { type: 'number' },
+              source: { type: 'string' },
+            },
+            required: ['name', 'program', 'reference', 'tolerance_pct', 'source'],
+          },
+        },
+      },
+      ['id', 'cases'],
+    ),
+  },
+  {
+    name: 'list_instruments',
+    description:
+      "The instruments fetched for this person: packages and versions, status (fetched, calibrated, failed), each calibration case with the instrument's value against its reference, how to drive it.",
+    input_schema: obj({}, []),
+  },
+  {
     name: 'review_chip_rules',
     description:
       "Reviews a teammate's chip rule pack against the datasheet it cites: open the datasheet yourself, compare every pin number and every rule. Approve only if all are right; otherwise reject and say which pin or rule is wrong and what the datasheet says. You cannot review your own pack.",
@@ -804,6 +858,8 @@ export interface ToolDeps extends AttachDeps {
   bots?: BotService;
   /** Chip rule packs bots write from datasheets for the electrical check. */
   chipPacks?: ChipPacks;
+  /** Programs fetched from Debian into lab images, calibrated before they count. */
+  instruments?: Instruments;
   /** Tools a bot built and proved, for every bot of the same person. */
   sharedTools?: SharedTools;
 }
@@ -1806,6 +1862,60 @@ ${page.text.slice(0, 20_000)}${
       const pack = await deps.chipPacks.propose(chat.ownerId, bot.id, parsed.data);
       return {
         text: `Draft rule pack ${pack.id.slice(0, 8)} for ${pack.part} (${pack.package}): ${Object.keys(pack.pins).length} pins, ${pack.rules.length} rules. It judges only your own boards for now. Next: build a board with this chip (its datasheet's typical application is the best trial); when that board holds all the rules, and a teammate has approved it with review_chip_rules ${pack.id.slice(0, 8)}, it judges everyone's boards.`,
+      };
+    }
+
+    case 'fetch_instrument': {
+      if (!deps.instruments) return { text: 'Instruments are not available here.', isError: true };
+      const parsed = InstrumentFetch.safeParse(input);
+      if (!parsed.success)
+        return {
+          text: `Not a valid request: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ')}`,
+          isError: true,
+        };
+      const out = await deps.instruments.fetch(chat.ownerId, bot.id, parsed.data);
+      if (!out.ok) return { text: out.reason, isError: true };
+      const i = out.instrument;
+      return {
+        text: `Fetched ${i.id}: ${i.pins.join(', ')} from Debian main, ${(i.bytes / 1e6).toFixed(0)} MB, in a locked lab image. Status ${i.status}${i.status === 'calibrated' ? ' (the same build as before, still calibrated)' : ': it counts for nothing yet. Next: calibrate_instrument with at least three cases whose answers you know without it'}.`,
+      };
+    }
+
+    case 'calibrate_instrument': {
+      if (!deps.instruments) return { text: 'Instruments are not available here.', isError: true };
+      const parsed = CalibrationInput.safeParse(input);
+      if (!parsed.success)
+        return {
+          text: `Not a valid calibration: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ')}`,
+          isError: true,
+        };
+      const out = await deps.instruments.calibrate(chat.ownerId, parsed.data.id, parsed.data.cases);
+      if (!out.ok) return { text: out.reason, isError: true };
+      const i = out.instrument;
+      const lines = i.calibration.map(
+        (c) =>
+          `${c.ok ? 'hit' : 'MISSED'} ${c.name}: ${c.keys.map((k) => `${k.key} ${k.instrument ?? '-'} vs ${k.reference}${k.dev_pct === null ? '' : ` (${k.dev_pct.toPrecision(2)}%)`}`).join(', ')}${c.problem ? ` — ${c.problem}` : ''}`,
+      );
+      return {
+        text:
+          i.status === 'calibrated'
+            ? `${i.id} is calibrated:\n${lines.join('\n')}\nRun it with run_simulation engine "instrument", params {instrument: "${i.id}", program, check}.`
+            : `${i.id} failed its calibration, so it does not run:\n${lines.join('\n')}\nFix what was off (the program, its parsing, its settings) and calibrate again.`,
+        ...(i.status === 'calibrated' ? {} : { isError: true }),
+      };
+    }
+
+    case 'list_instruments': {
+      if (!deps.instruments) return { text: 'Instruments are not available here.', isError: true };
+      const all = await deps.instruments.list(chat.ownerId);
+      if (all.length === 0) return { text: 'No instruments yet: fetch_instrument fetches one.' };
+      return {
+        text: all
+          .map(
+            (i) =>
+              `${i.id} ${i.status} (${i.pins.join(', ')}; ${i.runs} runs): ${i.purpose}${i.howto ? `\n  how: ${i.howto.slice(0, 600)}` : ''}${i.calibration.map((c) => `\n  ${c.ok ? 'hit' : 'missed'} ${c.name} [${c.source}]: ${c.keys.map((k) => `${k.key} ${k.instrument ?? '-'} vs ${k.reference}`).join(', ')}`).join('')}${i.note ? `\n  note: ${i.note.slice(0, 400)}` : ''}`,
+          )
+          .join('\n'),
       };
     }
 

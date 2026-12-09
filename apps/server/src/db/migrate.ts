@@ -854,6 +854,35 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
       );
     `,
   },
+  {
+    // Programs Reality fetched from Debian into a lab image of their own, and their calibration:
+    // nothing an instrument computes counts before it hit known answers it did not compute itself.
+    id: '0037_instruments',
+    sql: `
+      CREATE TABLE instruments (
+        owner_key     text NOT NULL,
+        id            text NOT NULL,
+        author_bot    text NOT NULL,
+        packages      text[] NOT NULL,
+        pins          text[] NOT NULL DEFAULT '{}',
+        image         text NOT NULL,
+        image_id      text NOT NULL DEFAULT '',
+        bytes         bigint NOT NULL DEFAULT 0,
+        purpose       text NOT NULL,
+        howto         text NOT NULL DEFAULT '',
+        cases         jsonb NOT NULL DEFAULT '[]',
+        calibration   jsonb NOT NULL DEFAULT '[]',
+        status        text NOT NULL CHECK (status IN ('fetched', 'calibrated', 'failed')),
+        calibrated_at timestamptz,
+        runs          integer NOT NULL DEFAULT 0,
+        note          text NOT NULL DEFAULT '',
+        last_used     timestamptz NOT NULL DEFAULT now(),
+        created_at    timestamptz NOT NULL DEFAULT now(),
+        updated_at    timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (owner_key, id)
+      );
+    `,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {

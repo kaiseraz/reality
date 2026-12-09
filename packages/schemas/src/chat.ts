@@ -317,7 +317,8 @@ export type ChatCard =
         | 'electronics'
         | 'mechanics'
         | 'thermal'
-        | 'fluids';
+        | 'fluids'
+        | 'instruments';
       /** Downloadable results (STEP assembly, meshes). */
       files?: { id: string; name: string; sizeBytes: number }[];
       title: string;

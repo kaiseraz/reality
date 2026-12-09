@@ -30,6 +30,7 @@ import { SdkAgentModel, type AgentModel } from './chat/model.ts';
 import { ChatStore } from './chat/store.ts';
 import { CheckLessons } from './lab/check-lessons.ts';
 import { ChipPacks } from './lab/chip-packs.ts';
+import { Instruments } from './lab/instruments.ts';
 import { LabAwarePlanner, LabPresets } from './lab/plan.ts';
 import { MissionService } from './missions/missions.ts';
 import { TeamSheet } from './team/sheet.ts';
@@ -94,6 +95,8 @@ export interface Runtime {
   routines: RoutineService;
   /** Chats with bots (call chats.engine.start() to report task results in the background). */
   chats: { store: ChatStore; engine: ChatEngine };
+  /** Programs fetched from Debian into lab images and calibrated before they count. */
+  instruments: Instruments;
   folders: ProjectFolders | null;
   /** Research missions worked on by a team in a chat, judged by code. */
   missions: MissionService;
@@ -108,7 +111,7 @@ export interface Runtime {
   /** What goes with the team into every chat: about the person, team knowledge, bots' notes. */
   teamMemory: TeamMemory;
   /** What the team learned by itself: lessons from the checks and the tools bots shared. */
-  learning: { lessons: CheckLessons; tools: SharedTools };
+  learning: { lessons: CheckLessons; tools: SharedTools; instruments: Instruments };
   /** The models a bot can be put on (id and label), from the configured keys. */
   models: { id: string; label: string }[];
   /** The lead's team: hiring, contracts judged by code, resting bots, skills. */
@@ -219,6 +222,11 @@ export async function createRuntime(
     sandboxProblem = err.message;
   }
   const sandbox = new SandboxService(runner, runs, events);
+  const instruments = new Instruments({
+    pool,
+    sandbox: sandboxProblem ? null : sandbox,
+    dockerBin: runner.bin,
+  });
   const capabilityStore = new CapabilityStore(pool);
   const parts: Parts = {
     pool,
@@ -301,6 +309,7 @@ export async function createRuntime(
         }
       : {}),
     chipPacks: new ChipPacks(pool),
+    instruments,
     onArtifact: async (taskId, meta) => {
       await events.append(taskId, 'artifact.added', 'analysis-agent', {
         artifactId: meta.ref.id,
@@ -515,6 +524,7 @@ export async function createRuntime(
     sandbox: sandboxProblem ? null : sandbox,
     presets: labPresets,
     chipPacks: new ChipPacks(pool),
+    instruments,
     sharedTools,
     libraries: capabilityEngine,
     skills: new SkillService(pool, {
@@ -554,6 +564,7 @@ export async function createRuntime(
     files,
     bots,
     chats: { store: chatStore, engine: chatEngine },
+    instruments,
     folders,
     missions,
     sheet,
@@ -565,7 +576,7 @@ export async function createRuntime(
     library,
     models: choices.map(({ id, label }) => ({ id, label })),
     teamMemory,
-    learning: { lessons: checkLessons, tools: sharedTools },
+    learning: { lessons: checkLessons, tools: sharedTools, instruments },
     computers,
     team,
     async close() {

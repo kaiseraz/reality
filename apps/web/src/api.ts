@@ -66,6 +66,26 @@ export interface SharedToolView {
   lastFailure: string;
 }
 
+/** A program Reality fetched from Debian for this person, and how it did on its calibration. */
+export interface InstrumentView {
+  id: string;
+  status: 'fetched' | 'calibrated' | 'failed';
+  pins: string[];
+  purpose: string;
+  author: string;
+  runs: number;
+  megabytes: number;
+  calibratedAt: string | null;
+  note: string;
+  cases: {
+    name: string;
+    ok: boolean;
+    source: string;
+    problem: string;
+    values: { key: string; instrument: number | null; reference: number; devPct: number | null }[];
+  }[];
+}
+
 export interface Health {
   status: 'ok';
   configured: { database: boolean; llm: boolean };
@@ -473,7 +493,11 @@ export const api = {
   /** What the team learned by itself: lessons from the checks, tools bots shared. */
   learning: () =>
     fetch('/api/learning').then((r) =>
-      json<{ lessons: CheckLesson[]; tools: SharedToolView[] }>(r),
+      json<{ lessons: CheckLesson[]; tools: SharedToolView[]; instruments?: InstrumentView[] }>(r),
+    ),
+  withdrawInstrument: (id: string) =>
+    fetch(`/api/learning/instruments/${encodeURIComponent(id)}`, { method: 'DELETE' }).then((r) =>
+      json<unknown>(r),
     ),
   forgetLesson: (domain: string, key: string) =>
     fetch(`/api/learning/lessons?${new URLSearchParams({ domain, key }).toString()}`, {

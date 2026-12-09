@@ -5217,6 +5217,27 @@ body.resizing iframe {
 .learning code {
   font-size: 0.95em;
 }
+/* An instrument: its status, and each calibration case against its known answer. */
+.instrument-status {
+  font-size: 0.85em;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--warn-soft);
+  color: var(--warn-fg);
+}
+.instrument-calibrated {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.instrument-cases {
+  margin: 4px 0;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.instrument-cases td {
+  padding: 1px 8px 1px 0;
+  vertical-align: top;
+}
 /* The team page: every bot as a card with its figure, the way you meet a team. */
 .team-head {
   display: flex;

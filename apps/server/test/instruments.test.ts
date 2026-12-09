@@ -1,0 +1,442 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { loadConfig } from '../src/config.ts';
+import { getLabEngine } from '../src/lab/engines.ts';
+import {
+  CalibrationInput,
+  dockerfile,
+  imageTag,
+  InstrumentFetch,
+  judgeCase,
+  type CalibrationCase,
+} from '../src/lab/instruments.ts';
+import { LabPresets } from '../src/lab/plan.ts';
+import type { CheckResult, StepResult } from '../src/orchestrator/graph.ts';
+import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
+import { createRuntime, type Runtime } from '../src/runtime.ts';
+import { getCheck } from '../src/verification/checks.ts';
+import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
+
+const hasDocker = (() => {
+  try {
+    execFileSync('docker', ['version', '--format', '{{.Server.Version}}'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+const kase = (over: Partial<CalibrationCase> = {}): CalibrationCase => ({
+  name: 'rc corner',
+  program: 'summary({"fc_hz": run_the_instrument()})',
+  reference: 'summary({"fc_hz": 159.15})',
+  tolerance_pct: 0.5,
+  source: 'fc = 1/(2 pi R C)',
+  ...over,
+});
+const ran = (summary: unknown, ok = true) => ({ ok, summary, error: ok ? '' : 'Traceback' });
+
+describe('instruments (spec)', () => {
+  it('builds from Debian main only, and refuses anything that is not a package name', () => {
+    expect(dockerfile(['ngspice'])).toMatch(/FROM debian:bookworm-slim/);
+    expect(dockerfile(['ngspice'])).toMatch(
+      /install -y --no-install-recommends python3 python3-numpy ngspice/,
+    );
+    expect(dockerfile(['ngspice=39.3+ds-1'])).toMatch(/ngspice=39\.3\+ds-1/);
+    for (const bad of ['ngspice; rm -rf /', 'ngspice && curl x', '$(id)', 'NGSPICE', '-o', 'a b'])
+      expect(() => dockerfile([bad]), bad).toThrow(/Not a Debian package/);
+    expect(
+      InstrumentFetch.safeParse({ id: 'x', packages: ['ngspice'], purpose: 'circuits here' })
+        .success,
+    ).toBe(false);
+    expect(
+      InstrumentFetch.safeParse({
+        id: 'ngspice',
+        packages: ['ngspice|sh'],
+        purpose: 'circuits here',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('names an image by its packages, in any order', () => {
+    expect(imageTag('quantum_espresso', ['b', 'a'])).toBe(imageTag('quantum_espresso', ['a', 'b']));
+    expect(imageTag('quantum_espresso', ['a'])).toMatch(
+      /^reality-instrument-quantum-espresso:[0-9a-f]{12}$/,
+    );
+  });
+
+  it('asks for three different cases before it calibrates', () => {
+    const two = {
+      id: 'ngspice',
+      cases: [kase(), kase({ name: 'case b', program: 'x'.repeat(30) })],
+    };
+    expect(CalibrationInput.safeParse(two).success).toBe(false);
+    const same = { id: 'ngspice', cases: [kase(), kase({ name: 'b' }), kase({ name: 'c' })] };
+    expect(CalibrationInput.safeParse(same).error?.message).toMatch(/different program/);
+    const ok = {
+      id: 'ngspice',
+      cases: [
+        kase(),
+        kase({ name: 'case b', program: 'p'.repeat(30) }),
+        kase({ name: 'case c', program: 'q'.repeat(30) }),
+      ],
+    };
+    expect(CalibrationInput.safeParse(ok).success).toBe(true);
+  });
+
+  it('judges a case: a hit, a miss, a program that does not use the instrument, a broken reference', () => {
+    const none = ran(undefined, false);
+    expect(
+      judgeCase(kase(), {
+        instrument: ran({ fc_hz: 159.2 }),
+        reference: ran({ fc_hz: 159.15 }),
+        without: none,
+      }),
+    ).toMatchObject({ ok: true, keys: [{ key: 'fc_hz', instrument: 159.2, reference: 159.15 }] });
+    expect(
+      judgeCase(kase(), {
+        instrument: ran({ fc_hz: 1000 }),
+        reference: ran({ fc_hz: 159.15 }),
+        without: none,
+      }).problem,
+    ).toMatch(/fc_hz: 1000 vs 159\.15/);
+    expect(
+      judgeCase(kase(), {
+        instrument: ran({ fc_hz: 159.15 }),
+        reference: ran({ fc_hz: 159.15 }),
+        without: ran({ fc_hz: 159.15 }),
+      }).problem,
+    ).toMatch(/without the instrument/);
+    expect(
+      judgeCase(kase(), {
+        instrument: ran({ f: 1 }),
+        reference: ran({ fc_hz: 159.15 }),
+        without: none,
+      }).problem,
+    ).toMatch(/has no fc_hz/);
+    expect(
+      judgeCase(kase(), {
+        instrument: ran({ fc_hz: 1 }),
+        reference: ran(undefined, false),
+        without: none,
+      }).problem,
+    ).toMatch(/reference did not run/);
+    expect(
+      judgeCase(kase(), {
+        instrument: ran({ fc_hz: 1 }),
+        reference: ran({ label: 'x' }),
+        without: none,
+      }).problem,
+    ).toMatch(/no numbers/);
+  });
+
+  it('is a lab engine with its own check, in the instrument domain', () => {
+    const e = getLabEngine('instrument');
+    expect(e?.instrument).toBe(true);
+    expect(e?.check).toBe('instrument_checked');
+    expect(getCheck('instrument_checked')?.needsResult).toBe(true);
+    expect(e?.params.safeParse({ instrument: 'ngspice', program: 'x'.repeat(30) }).success).toBe(
+      false,
+    );
+  });
+});
+
+/** The circuits ngspice is calibrated on: answers a circuit textbook gives without it. */
+const spice = (netlist: string, measures: string[], keys: string[]) => `
+import re
+open("/tmp/c.cir", "w").write("""* calibration
+${netlist}
+.control
+${measures.join('\n')}
+.endc
+.end
+""")
+out = subprocess.run(["ngspice", "-b", "/tmp/c.cir"], capture_output=True, text=True).stdout
+got = {}
+for k in ${JSON.stringify(keys)}:
+    m = re.search(r"^" + k + r"\\s*=\\s*([-+0-9.eE]+)", out, re.M)
+    got[k] = float(m.group(1)) if m else None
+summary({k: v for k, v in got.items() if v is not None})
+`;
+
+/** One SCF energy from psi4, the way a calibration case or a run asks for it. */
+const psi4 = (geometry: string, basis: string, reference: string, key: string) => `
+import os, re
+open("/tmp/m.in", "w").write("""
+memory 500 mb
+molecule {
+${geometry}
+}
+set basis ${basis}
+set reference ${reference}
+set scf_type pk
+energy('scf')
+""")
+subprocess.run(["psi4", "/tmp/m.in", "/tmp/m.out"], capture_output=True, text=True, env=dict(os.environ, HOME="/tmp"))
+e = re.findall(r"Total Energy =\\s*(-?\\d+\\.\\d+)", open("/tmp/m.out").read())
+summary({"${key}": float(e[-1])})
+`;
+
+const CASES: CalibrationCase[] = [
+  {
+    name: 'RC low-pass corner',
+    program: spice(
+      'V1 in 0 DC 0 AC 1\nR1 in out 1k\nC1 out 0 1u',
+      ['ac dec 1000 10 100k', 'meas ac fc WHEN vdb(out)=-3.0103'],
+      ['fc'],
+    ),
+    reference: 'summary({"fc": 1 / (2 * math.pi * 1e3 * 1e-6)})',
+    tolerance_pct: 0.2,
+    source: 'first-order low-pass: fc = 1/(2 pi R C)',
+  },
+  {
+    name: 'series RLC resonance',
+    program: spice(
+      'V1 in 0 DC 0 AC 1\nL1 in a 10m\nC1 a b 1u\nR1 b 0 100',
+      ['ac dec 1000 100 100k', 'meas ac f0 WHEN vp(b)=0'],
+      ['f0'],
+    ),
+    reference: 'summary({"f0": 1 / (2 * math.pi * math.sqrt(10e-3 * 1e-6))})',
+    tolerance_pct: 0.2,
+    source: 'series resonance: f0 = 1/(2 pi sqrt(L C))',
+  },
+  {
+    name: 'loaded divider',
+    program: spice(
+      'V1 in 0 DC 12\nR1 in out 4.7k\nR2 out 0 10k\nR3 out 0 22k',
+      ['op', 'let vo = v(out)', 'print vo'],
+      ['vo'],
+    ),
+    reference: 'rp = 1 / (1 / 10e3 + 1 / 22e3)\nsummary({"vo": 12 * rp / (4.7e3 + rp)})',
+    tolerance_pct: 0.01,
+    source: 'voltage divider with the load in parallel: Vo = V R2||R3 / (R1 + R2||R3)',
+  },
+];
+
+describe.skipIf(!hasDocker)('instruments (database, Debian, sandbox)', () => {
+  let runtime: Runtime;
+  let presets: LabPresets;
+  let pool: pg.Pool;
+  let dir: string;
+  beforeAll(async () => {
+    await resetTestDatabase();
+    dir = await mkdtemp(join(tmpdir(), 'reality-inst-'));
+    runtime = await createRuntime(
+      loadConfig({ AUTH: 'off', DATABASE_URL: TEST_DATABASE_URL, ARTIFACT_DIR: dir }),
+      { planner: new RuleBasedPlanner(), analyst: null, chatModel: null, log: { error: () => {} } },
+    );
+    pool = new pg.Pool({ connectionString: TEST_DATABASE_URL });
+    presets = new LabPresets(pool);
+  }, 60_000);
+  afterAll(async () => {
+    await pool?.end();
+    await runtime?.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const run = async (params: Record<string, unknown>) => {
+    const task = await runtime.tasks.create('Simulate a circuit', { start: false });
+    await presets.set(task.id, 'instrument', params);
+    await runtime.tasks.start(task.id);
+    await runtime.tasks.settled(task.id);
+    await runtime.tasks.decide(task.id, { approved: true, by: 'user' });
+    await runtime.tasks.settled(task.id);
+    const detail = await runtime.tasks.get(task.id);
+    const sim = ((detail?.state?.stepResults ?? []) as StepResult[]).find(
+      (r) => r.stepId === 'simulate',
+    );
+    return {
+      s: (sim?.summary ?? {}) as Record<string, unknown>,
+      sim,
+      checks: (detail?.state?.verification ?? []) as CheckResult[],
+    };
+  };
+
+  const filter = {
+    instrument: 'ngspice',
+    program: spice(
+      'V1 in 0 DC 0 AC 1\nR1 in out 3.3k\nC1 out 0 47n',
+      ['ac dec 1000 10 1meg', 'meas ac fc WHEN vdb(out)=-3.0103', 'meas ac att WHEN vdb(out)=-20'],
+      ['fc', 'att'],
+    ),
+    check: `
+def check(r):
+    fc = 1 / (2 * math.pi * 3.3e3 * 47e-9)
+    if abs(r.get("fc", 0) - fc) > 0.005 * fc:
+        return False, "corner %.1f Hz, the formula says %.1f Hz" % (r.get("fc", 0), fc)
+    # A first-order filter is 20 dB down about a decade above its corner (sqrt(99) times).
+    if abs(r.get("att", 0) - fc * math.sqrt(99)) > 0.01 * fc * math.sqrt(99):
+        return False, "-20 dB at %.0f Hz, expected %.0f Hz" % (r.get("att", 0), fc * math.sqrt(99))
+    return True, "corner %.1f Hz and -20 dB at %.0f Hz as a first-order filter has them" % (fc, fc * math.sqrt(99))
+`,
+  };
+
+  it('refuses to run an instrument nobody fetched', async () => {
+    const { sim } = await run(filter);
+    expect(sim?.status).toBe('failed');
+    expect(sim?.detail).toMatch(/No instrument ngspice: fetch_instrument/);
+  }, 120_000);
+
+  it('fetches ngspice from Debian and pins its version, but it counts for nothing yet', async () => {
+    const got = await runtime.instruments.fetch(null, 'bot-a', {
+      id: 'ngspice',
+      packages: ['ngspice'],
+      purpose: 'circuit simulation for filters',
+      howto: 'ngspice -b c.cir with a .control block; meas prints name = value',
+    });
+    expect(got.ok, got.ok ? '' : got.reason).toBe(true);
+    if (!got.ok) return;
+    expect(got.instrument.pins[0]).toMatch(/^ngspice=\d+/);
+    expect(got.instrument.status).toBe('fetched');
+    const { sim } = await run(filter);
+    expect(sim?.detail).toMatch(/is fetched.*calibrate_instrument first/);
+    const bad = await runtime.instruments.fetch(null, 'bot-a', {
+      id: 'nothing',
+      packages: ['no-such-package-in-debian'],
+      purpose: 'shows what Debian says',
+    });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.reason).toMatch(/Debian could not install it/);
+  }, 900_000);
+
+  it('fails a calibration whose answer is wrong or computed without the instrument', async () => {
+    const wrong = {
+      ...CASES[0]!,
+      reference: 'summary({"fc": 1 / (1e3 * 1e-6)})',
+      source: 'a wrong formula',
+    };
+    const itself = {
+      ...CASES[1]!,
+      program: 'summary({"f0": 1 / (2 * math.pi * math.sqrt(10e-3 * 1e-6))})  # no ngspice at all',
+    };
+    const out = await runtime.instruments.calibrate(null, 'ngspice', [wrong, itself, CASES[2]!]);
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.instrument.status).toBe('failed');
+    const [a, b, c] = out.instrument.calibration;
+    expect(a?.problem).toMatch(/fc: 159\.155 vs 1000/);
+    expect(b?.problem).toMatch(/without the instrument/);
+    expect(c?.ok).toBe(true);
+  }, 600_000);
+
+  it('calibrates on textbook circuits, then a filter design counts once its check is proven', async () => {
+    const out = await runtime.instruments.calibrate(null, 'ngspice', CASES);
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.instrument.calibration.map((c) => [c.name, c.ok, c.problem ?? ''])).toEqual(
+      CASES.map((c) => [c.name, true, '']),
+    );
+    expect(out.instrument.status).toBe('calibrated');
+    for (const c of out.instrument.calibration)
+      for (const k of c.keys) expect(k.dev_pct ?? 1).toBeLessThan(0.2);
+
+    const { s, sim, checks } = await run(filter);
+    expect(sim?.status, sim?.detail).toBe('done');
+    expect(Number(s.fc)).toBeCloseTo(1 / (2 * Math.PI * 3.3e3 * 47e-9), 0);
+    expect(s.instrument).toMatchObject({ id: 'ngspice', status: 'calibrated' });
+    expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
+    expect(checks[0]?.detail).toMatch(/corner 1026\.\d Hz/);
+  }, 600_000);
+
+  it('does not count a run whose check passes anything, copies the result, or rejects it', async () => {
+    const anything = await run({
+      ...filter,
+      check: 'def check(r):\n    return True, "looks fine"',
+    });
+    expect(anything.checks[0]?.status).toBe('failed');
+    expect(anything.checks[0]?.detail).toMatch(/passes an empty result/);
+
+    const copied = await run({
+      ...filter,
+      check: 'def check(r):\n    return abs(r.get("fc", 0) - 1026.13) < 1, "same as before"',
+    });
+    expect(copied.checks[0]?.status).toBe('failed');
+    expect(copied.checks[0]?.detail).toMatch(/copies the result/);
+
+    const rejects = await run({
+      ...filter,
+      check: 'def check(r):\n    return abs(r.get("fc", 0) - 2000) < 1, "expected 2 kHz"',
+    });
+    expect(rejects.checks[0]?.status).toBe('failed');
+    expect(rejects.checks[0]?.detail).toMatch(/rejects the result \(expected 2 kHz\)/);
+
+    // Only the corner is judged: the -20 dB point would count for a mission unchecked.
+    const half = await run({
+      ...filter,
+      check:
+        'def check(r):\n    fc = 1 / (2 * math.pi * 3.3e3 * 47e-9)\n    return abs(r.get("fc", 0) - fc) < 0.005 * fc, "corner"',
+    });
+    expect(half.checks[0]?.status).toBe('failed');
+    expect(half.checks[0]?.detail).toMatch(/does not look at att/);
+  }, 600_000);
+
+  it('rebuilds a dropped image from its pinned versions and calibrates it again before a run', async () => {
+    const inst = await runtime.instruments.get(null, 'ngspice');
+    if (!inst) throw new Error('no instrument');
+    execFileSync('docker', ['image', 'rm', '-f', inst.image], { stdio: 'ignore' });
+    const before = inst.calibratedAt;
+    const { sim, checks } = await run(filter);
+    expect(sim?.status, sim?.detail).toBe('done');
+    expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
+    const after = await runtime.instruments.get(null, 'ngspice');
+    expect(after?.calibratedAt).not.toBe(before);
+    expect(after?.status).toBe('calibrated');
+  }, 900_000);
+
+  it('works for another field the same way: psi4 hits exact and textbook energies, then a bond counts', async () => {
+    const got = await runtime.instruments.fetch(null, 'bot-b', {
+      id: 'psi4',
+      packages: ['psi4'],
+      purpose: 'quantum chemistry: SCF energies of small molecules',
+    });
+    expect(got.ok, got.ok ? '' : got.reason).toBe(true);
+    const cases: CalibrationCase[] = [
+      {
+        name: 'hydrogen atom',
+        program: psi4('0 2\nH 0 0 0', 'aug-cc-pv5z', 'uhf', 'e_h'),
+        reference: 'summary({"e_h": -0.5})',
+        tolerance_pct: 0.01,
+        source: 'exact: -1/2 hartree for one electron around a proton',
+      },
+      {
+        name: 'helium cation',
+        program: psi4('1 2\nHe 0 0 0', 'aug-cc-pv5z', 'uhf', 'e_hep'),
+        reference: 'summary({"e_hep": -2.0})',
+        tolerance_pct: 0.01,
+        source: 'exact: -Z^2/2 hartree for one electron, Z = 2',
+      },
+      {
+        name: 'H2 minimal basis',
+        program: psi4('units bohr\nH 0 0 0\nH 0 0 1.4', 'sto-3g', 'rhf', 'e_h2'),
+        reference: 'summary({"e_h2": -1.1167})',
+        tolerance_pct: 0.01,
+        source:
+          'Szabo and Ostlund, Modern Quantum Chemistry, table 3.11: RHF/STO-3G at R = 1.4 bohr',
+      },
+    ];
+    const out = await runtime.instruments.calibrate(null, 'psi4', cases);
+    expect(out.ok && out.instrument.status, out.ok ? out.instrument.note : out.reason).toBe(
+      'calibrated',
+    );
+
+    const bond = await run({
+      instrument: 'psi4',
+      program: psi4('units bohr\nH 0 0 0\nH 0 0 1.4', 'cc-pvqz', 'rhf', 'e_h2_hartree'),
+      check: `
+def check(r):
+    e = r.get("e_h2_hartree", 0)
+    # Variational: above the exact energy of H2 (Kolos and Wolniewicz), and bound: below two H atoms.
+    if not (-1.17447 < e < -1.0):
+        return False, "E = %s hartree is outside (-1.17447, -1.0)" % e
+    return True, "bound, and above the exact energy"
+`,
+    });
+    expect(bond.sim?.status, bond.sim?.detail).toBe('done');
+    expect(Number(bond.s.e_h2_hartree)).toBeCloseTo(-1.1335, 2);
+    expect(bond.checks[0]?.status, bond.checks[0]?.detail).toBe('passed');
+  }, 900_000);
+});

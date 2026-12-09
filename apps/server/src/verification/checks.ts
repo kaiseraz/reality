@@ -3,6 +3,7 @@ import { LAB_CHECKS } from '../lab/checks.ts';
 import { CAD_CHECK } from '../lab/cad-check.ts';
 import { DESIGN_CHECK } from '../lab/design.ts';
 import { FEM_CHECK } from '../lab/fem.ts';
+import { INSTRUMENT_CHECK } from '../lab/instruments.ts';
 import { PCB_CHECK_DEF } from '../lab/pcb.ts';
 import { PCB_KICAD_CHECK_DEF } from '../lab/pcb-kicad.ts';
 import { ROCKET_CHECKS } from '../lab/rocket-checks.ts';
@@ -368,6 +369,7 @@ verdict(passed, len(claims), 0.0, mismatches,
   PCB_CHECK_DEF,
   PCB_KICAD_CHECK_DEF,
   FEM_CHECK,
+  INSTRUMENT_CHECK,
 ];
 
 export function getCheck(name: string): Check | undefined {

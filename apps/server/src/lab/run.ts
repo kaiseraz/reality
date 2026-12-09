@@ -51,7 +51,19 @@ export async function runLab(
       detail: `Missing capability: ${resolved.missing.join(', ')} is not enabled.`,
     };
   }
-  const built = buildLabCode(engine, step.recipe?.params, resolved.paths);
+  // An instrument run takes the image of the calibrated instrument it names, and its record.
+  let params: unknown = step.recipe?.params;
+  let image = engine.image;
+  if (engine.instrument) {
+    const wanted = String((params as { instrument?: unknown } | undefined)?.instrument ?? '');
+    const got = deps.instruments
+      ? await deps.instruments.forRun(taskId, wanted)
+      : { ok: false as const, reason: 'Instruments are not available here.' };
+    if (!got.ok) return { stepId: step.id, status: 'failed', detail: got.reason };
+    params = { ...(params as object), _instrument: got.stamp };
+    image = got.image;
+  }
+  const built = buildLabCode(engine, params, resolved.paths);
   if ('error' in built) return { stepId: step.id, status: 'failed', detail: built.error };
 
   const exec = await deps.sandbox.execute({
@@ -61,7 +73,7 @@ export async function runLab(
     label: `lab:${engine.name}`,
     code: built.code,
     readOnlyMounts: resolved.mounts,
-    ...(engine.image ? { image: engine.image } : {}),
+    ...(image ? { image } : {}),
     limits: { timeoutMs: 180_000, memoryMb: 1024, ...engine.limits },
     // A board takes minutes: a server restart meanwhile picks it up where it is, not anew.
     durable: `${taskId}:${step.id}`,
