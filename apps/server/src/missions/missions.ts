@@ -64,6 +64,20 @@ export type MissionStatus =
   'running' | 'finished' | 'failed' | 'stopped' | 'timeout' | 'out_of_budget';
 
 /** Why a mission closes. */
+/**
+ * Whether giving up is too early: less than a third of the mission's tasks and of its time is
+ * spent. A lead once gave up after 4 of 20 tasks and 3 of 30 minutes, each failure already
+ * saying how to fix it.
+ */
+export function tooEarlyToGiveUp(
+  m: { maxTasks: number; startedAt: string; endsAt: string },
+  used: number,
+  now = Date.now(),
+): boolean {
+  const start = Date.parse(m.startedAt);
+  return used * 3 < m.maxTasks && (now - start) * 3 < Date.parse(m.endsAt) - start;
+}
+
 export type CloseKind = 'done' | 'timeout' | 'stopped' | 'stalled' | 'budget';
 
 /** Share of the cost budget after which the team is told to wrap up. */

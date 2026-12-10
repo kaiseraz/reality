@@ -32,6 +32,7 @@ import { normalizeDomain } from '../computer/computers.ts';
 import { withUsageScope, type UsageLedger } from '../llm/usage.ts';
 import {
   money,
+  tooEarlyToGiveUp,
   WARN_AT,
   type CloseKind,
   type MissionService,
@@ -2783,6 +2784,18 @@ export class ChatEngine {
           text: `Not yet: ${open.map((c) => `${c.id} ${c.field}`).join(', ')} ${open.length === 1 ? 'has' : 'have'} no checked result. Only lab tasks whose independent checks pass count (run_simulation, analyze_data); numbers from a script on a computer do not. Run the result as a lab task (or have the specialist do it) and judge it then. If it truly cannot be done within the budget, call finish_mission with giveUp: true and say why.`,
           isError: true,
         };
+      }
+      // A lead gave up a water mission after 4 of 20 tasks and 3 of 30 minutes, each failure
+      // already saying how to fix it. Giving up counts once a third of the time or the tasks is
+      // spent; before that the mission goes on.
+      if (open.length && input.giveUp === true) {
+        const used = (await this.deps.missions?.tasksUsed(mission.chatId)) ?? 0;
+        if (tooEarlyToGiveUp(mission, used)) {
+          return {
+            text: `Not yet: ${mission.maxTasks - used} of ${mission.maxTasks} tasks and ${Math.round((Date.parse(mission.endsAt) - Date.now()) / 60_000)} minutes are left, and ${open.map((c) => c.field).join(', ')} ${open.length === 1 ? 'is' : 'are'} still open. Read what the last failed run says (it names the files, the names this version has, and what is set) and run again; giving up counts once a third of the time or the tasks is spent.`,
+            isError: true,
+          };
+        }
       }
       const closed = await this.closeMission(mission, {
         by: bot.name,

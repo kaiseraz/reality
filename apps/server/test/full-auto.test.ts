@@ -261,15 +261,16 @@ describe('a mission that runs without the person (database)', () => {
         })
       ).json<MissionView>();
       await settle(m.chatId);
-      return journalOf(m.id);
+      return m;
     };
     // Claimed done with nothing checked: refused, the lead's call does not close it.
-    const refused = await start('Done.');
+    const refused = await journalOf((await start('Done.')).id);
     expect(model.seen).toContain('has no checked result');
     expect(refused.some((j) => j.startsWith('Closed (done) by Reality'))).toBe(false);
-    // Giving up, with the reason: it closes, and the verdict says nothing was verified.
-    const gaveUp = await start('No engine computes this alloy.', true);
-    expect(gaveUp.some((j) => j.startsWith('Closed (done) by Reality'))).toBe(true);
+    // Giving up in the first third of the time and the tasks: refused, the mission goes on.
+    const early = await start('No engine computes this alloy.', true);
+    expect(model.seen).toContain('giving up counts once a third of the time or the tasks is spent');
+    expect((await journalOf(early.id)).some((j) => j.startsWith('Closed (done)'))).toBe(false);
   });
 
   /** A fresh mission whose model fails for its first turns; the lead has nothing to propose. */
