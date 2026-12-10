@@ -261,8 +261,8 @@ export function judgeCase(
 const fmt = (v: number | null | undefined) =>
   v === null || v === undefined ? '-' : Number(v.toPrecision(6)).toString();
 
-/** The program a run executes: after the lab prelude, so P, summary() and write_csv() exist. */
-export const INSTRUMENT_BODY = String.raw`
+/** What every program in an instrument starts with: its paths, its files and run(). */
+const INSTRUMENT_SETUP = String.raw`
 import os, subprocess, glob, traceback
 os.chdir("/tmp")
 _I = P.get("_instrument") or {}
@@ -291,6 +291,23 @@ def run(cmd, timeout=1500, **kw):
 _ns = {"__name__": "__main__", "P": P, "INPUTS": P.get("inputs") or {}, "summary": summary,
        "write_csv": write_csv, "subprocess": subprocess, "run": run, "np": np, "math": math,
        "json": json, "csv": csv, "os": os, "re": __import__("re")}
+`;
+
+/**
+ * A look into an instrument, for the bot that drives it: the program runs as a run would, and
+ * what it prints comes back. Nothing it computes counts.
+ */
+export const INSTRUMENT_PROBE = `${INSTRUMENT_SETUP}
+try:
+    exec(compile(P["program"], "probe.py", "exec"), _ns)
+except BaseException:
+    print(traceback.format_exc()[-1500:])
+`;
+
+/** The program a run executes: after the lab prelude, so P, summary() and write_csv() exist. */
+export const INSTRUMENT_BODY =
+  INSTRUMENT_SETUP +
+  String.raw`
 try:
     exec(compile(P["program"], "program.py", "exec"), _ns)
 except BaseException:
@@ -305,7 +322,7 @@ except BaseException:
         with open(_logs[-1], errors="replace") as _f:
             _say.append("end of " + _logs[-1] + ":\n" + _tail(_f.read(), 8)[-400:])
     if _I.get("pins"):
-        _say.append("this is " + ", ".join(_I["pins"]) + ": interfaces differ between versions, so print what this one offers (dir(module), help(x), --help) instead of guessing; list_instruments shows programs that worked with it")
+        _say.append("this is " + ", ".join(_I["pins"]) + ": interfaces differ between versions, so look at what this one offers with probe_instrument (dir(module), help(x), --help) instead of guessing; list_instruments shows programs that worked with it")
     _tb = traceback.format_exc().strip().split("\n")
     # The frames of this wrapper are noise: keep the program's own lines and the error.
     _tb = [l for l in _tb if "/input/main.py" not in l and "exec(compile(P[" not in l and set(l.strip()) != {"^"}]
@@ -712,9 +729,10 @@ export class Instruments {
     pythonPaths: string[],
     label: string,
     taskId: string | null,
-  ): Promise<{ ok: boolean; summary: unknown; error: string }> {
+    body = INSTRUMENT_BODY,
+  ): Promise<{ ok: boolean; summary: unknown; error: string; stdout: string }> {
     const sandbox = this.deps.sandbox;
-    if (!sandbox) return { ok: false, summary: undefined, error: 'no sandbox' };
+    if (!sandbox) return { ok: false, summary: undefined, error: 'no sandbox', stdout: '' };
     // Loaded here: engines.ts lists this module's engine, so a top-level import would be a cycle.
     const { labPrelude } = await import('./engines.ts');
     const exec = await sandbox.execute({
@@ -726,7 +744,7 @@ export class Instruments {
           program,
           files: files ?? {},
           _instrument: { calibrating: true, python_paths: pythonPaths },
-        }) + INSTRUMENT_BODY,
+        }) + body,
       ...(image ? { image } : {}),
       limits: { timeoutMs: 300_000, memoryMb: 2048, cpus: 2, pids: 256, tmpMb: 1024 },
     });
@@ -735,12 +753,49 @@ export class Instruments {
     return {
       ok,
       summary: exec.summary,
+      stdout: exec.result.stdout,
       error: ok
         ? ''
         : tail(
             exec.result.stderr.trim() || `${exec.result.status}, exit code ${exec.result.exitCode}`,
             500,
           ),
+    };
+  }
+
+  /**
+   * Runs a short program in the instrument and returns what it printed: how a bot learns the
+   * interface of the exact version it has (dir(), help(), --help, a tiny input) before it writes
+   * a run. Works before calibration; nothing it prints counts as a result.
+   */
+  async probe(
+    ownerId: string | null,
+    id: string,
+    program: string,
+    files?: Record<string, string>,
+  ): Promise<{ ok: true; printed: string } | { ok: false; reason: string }> {
+    const inst = await this.get(ownerId, id);
+    if (!inst) return { ok: false, reason: `No instrument ${id}: fetch_instrument first.` };
+    const out = await this.runIn(
+      inst.image,
+      program,
+      files,
+      inst.pythonPaths,
+      `probe ${id}`,
+      null,
+      INSTRUMENT_PROBE,
+    );
+    const printed = (
+      out.stdout +
+      (out.ok
+        ? ''
+        : `
+${out.error}`)
+    ).trim();
+    return {
+      ok: true,
+      printed:
+        printed.length > 6000 ? `…${printed.slice(-6000)}` : printed || '(it printed nothing)',
     };
   }
 

@@ -1,6 +1,11 @@
 ﻿import { createHash } from 'node:crypto';
 import { ChipPackInput, type ChipPacks } from '../lab/chip-packs.ts';
-import { CalibrationInput, InstrumentFetch, type Instruments } from '../lab/instruments.ts';
+import {
+  CalibrationInput,
+  FILE_NAME,
+  InstrumentFetch,
+  type Instruments,
+} from '../lab/instruments.ts';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -571,6 +576,26 @@ export const TOOLS: ToolSpec[] = [
         },
       },
       ['id', 'cases'],
+    ),
+  },
+  {
+    name: 'probe_instrument',
+    description:
+      "Runs a short Python program inside a fetched instrument and returns what it printed. Use it to learn the interface of the exact version Reality has (it may be older than the one you know): print(dir(module)), help(...), run(['prog', '--help']).stdout, or a tiny input, before you write calibration cases or runs. Works before calibration; nothing it prints counts as a result.",
+    input_schema: obj(
+      {
+        id: { type: 'string' },
+        program: {
+          type: 'string',
+          description: 'Python; print what you want to see. run(cmd) starts programs in /tmp.',
+        },
+        files: {
+          type: 'object',
+          additionalProperties: { type: 'string' },
+          description: 'Input files written to /tmp first.',
+        },
+      },
+      ['id', 'program'],
     ),
   },
   {
@@ -1904,6 +1929,28 @@ ${page.text.slice(0, 20_000)}${
             : `${i.id} failed its calibration, so it does not run:\n${lines.join('\n')}\nFix what was off (the program, its parsing, its settings) and calibrate again.`,
         ...(i.status === 'calibrated' ? {} : { isError: true }),
       };
+    }
+
+    case 'probe_instrument': {
+      if (!deps.instruments) return { text: 'Instruments are not available here.', isError: true };
+      const program = str(input.program, 20_000);
+      if (program.trim().length < 5)
+        return { text: 'Give a program that prints something.', isError: true };
+      const files =
+        input.files && typeof input.files === 'object'
+          ? Object.fromEntries(
+              Object.entries(input.files as Record<string, unknown>)
+                .filter(([k, v]) => FILE_NAME.test(k) && typeof v === 'string')
+                .map(([k, v]) => [k, (v as string).slice(0, 200_000)]),
+            )
+          : undefined;
+      const out = await deps.instruments.probe(
+        chat.ownerId,
+        str(input.id, 40).trim(),
+        program,
+        files,
+      );
+      return out.ok ? { text: out.printed } : { text: out.reason, isError: true };
     }
 
     case 'list_instruments': {

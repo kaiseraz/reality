@@ -466,6 +466,16 @@ def check(r):
     expect(bond.sim?.status, bond.sim?.detail).toBe('done');
     expect(Number(bond.s.e_h2_hartree)).toBeCloseTo(-1.1335, 2);
     expect(bond.checks[0]?.status, bond.checks[0]?.detail).toBe('passed');
+
+    // A bot looks at the interface of the version it has instead of guessing it.
+    const look = await runtime.instruments.probe(
+      null,
+      'psi4',
+      'import psi4\nprint(psi4.__version__)\nprint([n for n in dir(psi4.core) if "variable" in n.lower()][:8])\nraise ValueError("seen")',
+    );
+    expect(look.ok && look.printed).toMatch(/^1\.3/);
+    expect(look.ok && look.printed).toMatch(/variable/);
+    expect(look.ok && look.printed).toMatch(/ValueError: seen/);
   }, 900_000);
 
   it('takes input files as given, and says why the program failed', async () => {
