@@ -354,6 +354,10 @@ def check(r):
     expect(s.instrument).toMatchObject({ id: 'ngspice', status: 'calibrated' });
     expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
     expect(checks[0]?.detail).toMatch(/corner 1026\.\d Hz/);
+    // What worked is kept for the bots after it: this version's interface, as it ran.
+    const worked = await runtime.instruments.worked(null, 'ngspice');
+    expect(worked).toHaveLength(1);
+    expect(worked[0]?.program).toMatch(/ngspice", "-b"/);
   }, 600_000);
 
   it('does not count a run whose check passes anything, copies the result, or rejects it', async () => {
@@ -488,6 +492,7 @@ def check(r):
     expect(broken.sim?.status).toBe('failed');
     expect(broken.sim?.detail).toMatch(/exit code 3/);
     expect(broken.sim?.detail).toMatch(/boom/);
+    expect(broken.sim?.detail).toMatch(/this is ngspice=\S+: interfaces differ between versions/);
     expect(broken.sim?.detail).toMatch(/could not convert string to float/);
     expect(broken.sim?.detail).not.toMatch(/main\.py/);
 

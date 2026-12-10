@@ -304,6 +304,8 @@ except BaseException:
     elif _logs:
         with open(_logs[-1], errors="replace") as _f:
             _say.append("end of " + _logs[-1] + ":\n" + _tail(_f.read(), 8)[-400:])
+    if _I.get("pins"):
+        _say.append("this is " + ", ".join(_I["pins"]) + ": interfaces differ between versions, so print what this one offers (dir(module), help(x), --help) instead of guessing; list_instruments shows programs that worked with it")
     _tb = traceback.format_exc().strip().split("\n")
     # The frames of this wrapper are noise: keep the program's own lines and the error.
     _tb = [l for l in _tb if "/input/main.py" not in l and "exec(compile(P[" not in l and set(l.strip()) != {"^"}]
@@ -562,6 +564,40 @@ export class Instruments {
       [ownerId ?? ''],
     );
     return rows.map(view);
+  }
+
+  /**
+   * Programs that drove this instrument to a result whose check passed, newest first: what a bot
+   * learned about this version's interface, for the bots after it (and for itself next time).
+   */
+  async worked(
+    ownerId: string | null,
+    id: string,
+    limit = 2,
+  ): Promise<{ taskId: string; program: string; files: string[] }[]> {
+    const { rows } = await this.deps.pool.query<{
+      task_id: string;
+      program: string;
+      files: Record<string, string> | null;
+    }>(
+      `SELECT task_id, program, files FROM (
+         SELECT DISTINCT ON (p.task_id) p.task_id, p.params->>'program' AS program,
+                p.params->'files' AS files, e.id AS event_id
+           FROM task_presets p
+           JOIN tasks t ON t.id = p.task_id
+           JOIN events e ON e.task_id = p.task_id AND e.type = 'check.completed'
+                        AND e.payload->>'status' = 'passed'
+          WHERE p.engine = 'instrument' AND p.params->>'instrument' = $2
+            AND coalesce(t.owner_id, '') = $1
+          ORDER BY p.task_id, e.id DESC
+       ) x ORDER BY event_id DESC LIMIT $3`,
+      [ownerId ?? '', id, limit],
+    );
+    return rows.map((r) => ({
+      taskId: r.task_id,
+      program: r.program,
+      files: Object.keys(r.files ?? {}),
+    }));
   }
 
   private async build(

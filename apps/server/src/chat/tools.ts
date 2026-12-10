@@ -1910,14 +1910,15 @@ ${page.text.slice(0, 20_000)}${
       if (!deps.instruments) return { text: 'Instruments are not available here.', isError: true };
       const all = await deps.instruments.list(chat.ownerId);
       if (all.length === 0) return { text: 'No instruments yet: fetch_instrument fetches one.' };
-      return {
-        text: all
-          .map(
-            (i) =>
-              `${i.id} ${i.status} (${i.pins.join(', ')}; ${i.runs} runs): ${i.purpose}${i.howto ? `\n  how: ${i.howto.slice(0, 600)}` : ''}${i.calibration.map((c) => `\n  ${c.ok ? 'hit' : 'missed'} ${c.name} [${c.source}]: ${c.keys.map((k) => `${k.key} ${k.instrument ?? '-'} vs ${k.reference}`).join(', ')}`).join('')}${i.note ? `\n  note: ${i.note.slice(0, 400)}` : ''}`,
-          )
-          .join('\n'),
-      };
+      const lines: string[] = [];
+      for (const i of all) {
+        // Programs whose results passed their check: this version's interface, as it worked.
+        const worked = await deps.instruments.worked(chat.ownerId, i.id, all.length > 3 ? 1 : 2);
+        lines.push(
+          `${i.id} ${i.status} (${i.pins.join(', ')}; ${i.runs} runs): ${i.purpose}${i.howto ? `\n  how: ${i.howto.slice(0, 600)}` : ''}${i.calibration.map((c) => `\n  ${c.ok ? 'hit' : 'missed'} ${c.name} [${c.source}]: ${c.keys.map((k) => `${k.key} ${k.instrument ?? '-'} vs ${k.reference}`).join(', ')}`).join('')}${i.note ? `\n  note: ${i.note.slice(0, 400)}` : ''}${worked.map((w) => `\n  a program whose result passed its check (task ${w.taskId.slice(0, 8)}${w.files.length ? `, files ${w.files.join(', ')}` : ''}):\n${w.program.slice(0, 2500)}`).join('')}`,
+        );
+      }
+      return { text: lines.join('\n') };
     }
 
     case 'review_chip_rules': {
