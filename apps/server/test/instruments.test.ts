@@ -195,6 +195,33 @@ e = re.findall(r"Total Energy =\\s*(-?\\d+\\.\\d+)", open("/tmp/m.out").read())
 summary({"${key}": float(e[-1])})
 `;
 
+/** A LAMMPS input in reduced Lennard-Jones units, run in batch; each key is printed as "key = v". */
+const lammps = (setup: string, keys: Record<string, string>) => ({
+  files: {
+    'in.lj': [
+      'units lj',
+      'atom_style atomic',
+      'atom_modify map array',
+      setup,
+      'mass 1 1.0',
+      'pair_style lj/cut 2.5',
+      'pair_coeff 1 1 1.0 1.0',
+      'thermo_modify norm no',
+      'run 0',
+      ...Object.entries(keys).flatMap(([k, v]) => [
+        `variable ${k} equal ${v}`,
+        `print "${k} = \${${k}}"`,
+      ]),
+    ].join('\n'),
+  },
+  program: [
+    'out = run(["lmp", "-in", "in.lj", "-log", "none"]).stdout',
+    `summary({k: float(re.search(r"^" + k + r" = ([-+0-9.eE]+)", out, re.M).group(1)) for k in ${JSON.stringify(Object.keys(keys))}})`,
+  ].join('\n'),
+});
+const dimer = (r: number) =>
+  `boundary f f f\nregion box block -5 5 -5 5 -5 5\ncreate_box 1 box\ncreate_atoms 1 single 0 0 0\ncreate_atoms 1 single ${r} 0 0`;
+
 const CASES: CalibrationCase[] = [
   {
     name: 'RC low-pass corner',
@@ -520,6 +547,76 @@ def check(r):
     expect(look.ok && look.printed).toMatch(/^1\.3/);
     expect(look.ok && look.printed).toMatch(/variable/);
     expect(look.ok && look.printed).toMatch(/ValueError: seen/);
+  }, 900_000);
+
+  it('works for molecular dynamics too: LAMMPS hits the Lennard-Jones law, then a crystal counts', async () => {
+    const got = await runtime.instruments.fetch(null, 'bot-c', {
+      id: 'lammps',
+      packages: ['lammps'],
+      purpose: 'molecular dynamics: energies and forces of particle systems',
+    });
+    expect(got.ok, got.ok ? '' : got.reason).toBe(true);
+    const law =
+      'the Lennard-Jones law U = 4(r^-12 - r^-6), F = 24(2 r^-13 - r^-7), in reduced units';
+    const cases: CalibrationCase[] = [
+      {
+        name: 'pair energy at r = 1.5',
+        ...lammps(dimer(1.5), { e_15: 'pe' }),
+        reference: 'r = 1.5\nsummary({"e_15": 4 * (r**-12 - r**-6)})',
+        tolerance_pct: 0.001,
+        source: law,
+      },
+      {
+        name: 'pair energy at the minimum',
+        ...lammps(dimer(2 ** (1 / 6)), { e_min: 'pe' }),
+        reference: 'summary({"e_min": -1.0})',
+        tolerance_pct: 0.001,
+        source: `${law}: the well depth is exactly one at r = 2^(1/6)`,
+      },
+      {
+        name: 'repulsion at r = 1',
+        ...lammps(dimer(1), { f_1: 'fx[2]' }),
+        reference: 'r = 1.0\nsummary({"f_1": 24 * (2 * r**-13 - r**-7)})',
+        tolerance_pct: 0.001,
+        source: law,
+      },
+    ];
+    const out = await runtime.instruments.calibrate(null, 'lammps', cases);
+    expect(out.ok && out.instrument.status, out.ok ? out.instrument.note : out.reason).toBe(
+      'calibrated',
+    );
+
+    // A crystal: the check sums the same law over the lattice itself, without LAMMPS.
+    const crystal = lammps(
+      'boundary p p p\nlattice fcc 1.0\nregion box block 0 4 0 4 0 4\ncreate_box 1 box\ncreate_atoms 1 box',
+      { e_atom: 'pe/atoms' },
+    );
+    const fcc = await run({
+      instrument: 'lammps',
+      ...crystal,
+      // What the check needs to recompute it, kept under info so it counts for nothing itself.
+      program: `${crystal.program}\nsummary(dict(json.load(open("/output/summary.json")), info={"density": 1, "cutoff": 2.5}))`,
+      check: `
+def check(r):
+    a = (4 / r["info"]["density"]) ** (1 / 3)
+    rc = r["info"]["cutoff"]
+    basis = [(0, 0, 0), (0.5, 0.5, 0), (0.5, 0, 0.5), (0, 0.5, 0.5)]
+    e = 0.0
+    for i in range(-3, 4):
+        for j in range(-3, 4):
+            for k in range(-3, 4):
+                for b in basis:
+                    d = math.sqrt(((i + b[0]) * a) ** 2 + ((j + b[1]) * a) ** 2 + ((k + b[2]) * a) ** 2)
+                    if 0 < d < rc:
+                        e += 0.5 * 4 * (d ** -12 - d ** -6)
+    if abs(r.get("e_atom", 0) - e) > 1e-6 * abs(e):
+        return False, "E/atom %s, the lattice sum gives %s" % (r.get("e_atom"), e)
+    return True, "E/atom %.6f is the lattice sum of the Lennard-Jones law" % e
+`,
+    });
+    expect(fcc.sim?.status, fcc.sim?.detail).toBe('done');
+    expect(Number(fcc.s.e_atom)).toBeLessThan(-6);
+    expect(fcc.checks[0]?.status, fcc.checks[0]?.detail).toBe('passed');
   }, 900_000);
 
   it('takes input files as given, and says why the program failed', async () => {

@@ -179,4 +179,22 @@ export const DEEP_JOBS: DeepJob[] = [
       return e === null ? null : Math.abs(e - -76.0268) < 0.01;
     },
   },
+  {
+    // Needs a molecular dynamics program (LAMMPS is in Debian); no lab engine covers one. The
+    // targets are the lattice sum of the law as stated, minimised by hand: a = 1.54960 sigma,
+    // E = -8.09962 epsilon per atom.
+    id: 'argon',
+    goal: 'Model solid argon as an FCC crystal at 0 K with the Lennard-Jones potential, epsilon = 0.0104 eV and sigma = 3.40 Angstrom, cut off at 2.5 sigma (plain truncation: no shift, no tail correction), with a real molecular dynamics program. Find the lattice constant that minimises the energy and report it as lattice_constant_angstrom, the energy per atom there as energy_ev_per_atom, and the nearest-neighbour distance as nearest_neighbour_angstrom.',
+    criteria: [
+      { field: 'lattice_constant_angstrom', target: 5.2686, tolerancePercent: 0.3 },
+      { field: 'energy_ev_per_atom', target: -0.08424, tolerancePercent: 1 },
+    ],
+    quality: (v) => (num(v, 'nearest_neighbour_angstrom') === null ? 0.5 : 1),
+    consistent: (v) => {
+      const a = num(v, 'lattice_constant_angstrom');
+      const d = num(v, 'nearest_neighbour_angstrom');
+      // In an FCC crystal the nearest neighbours sit at a / sqrt(2).
+      return a === null || d === null ? null : Math.abs(d - a / Math.SQRT2) < 0.002 * a;
+    },
+  },
 ];
