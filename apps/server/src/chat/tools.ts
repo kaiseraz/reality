@@ -1544,7 +1544,9 @@ export async function runTool(
         await deps.libraries?.recordUse?.(libs).catch(() => undefined);
       }
       return {
-        text: `Status ${exec.result.status}.\nstdout:\n${stdout || '(empty)'}${stderr ? `\nstderr:\n${stderr}` : ''}`,
+        // A lead ran the same brute-force search four times into the same wall, told only
+        // "timed_out" with nothing printed: say where the wall is and what gets past it.
+        text: `Status ${exec.result.status}.${exec.result.status === 'timed_out' ? ' It ran out of its 60 seconds and was stopped, so it printed nothing it had not flushed. Do not run it again as it is: make the search smaller (fewer candidates, a formula instead of a sweep, numpy instead of loops), print progress with flush=True, or run the real computation as a lab task (run_simulation), which has minutes.' : ''}\nstdout:\n${stdout || '(empty)'}${stderr ? `\nstderr:\n${stderr}` : ''}`,
         isError: exec.result.status !== 'succeeded',
       };
     }
