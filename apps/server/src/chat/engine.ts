@@ -1405,6 +1405,7 @@ export class ChatEngine {
           passed: false,
           error: true,
           fatal: !(err instanceof ModelCallError && err.retryable),
+          account: accountProblem(err instanceof Error ? err.message : String(err)),
         };
       });
       r.errors = res.error ? r.errors + 1 : 0;
@@ -1412,7 +1413,22 @@ export class ChatEngine {
       // tried again, and only a row of them ends the mission, with a report of what it reached.
       const night = res.error ? await this.deps.missions?.forChat(chat.id) : undefined;
       if (night?.status === 'running') {
-        if (r.errors >= MISSION_ERRORS) {
+        // An empty credit balance or a refused key answers every call the same: retrying only
+        // turned a mission into "failed" after five tries. It stops at once and says what the
+        // person must do.
+        const account = 'account' in res ? res.account : null;
+        if (account) {
+          r.stopped = true;
+          await this.closeMission(night, {
+            by: 'Reality',
+            summary: `Stopped: the model provider refuses every call (${account}). Nothing more can happen until the person fixes that; this is the state reached so far.`,
+            kind: 'stopped',
+          });
+          await this.deps.store.add(chat.id, {
+            role: 'system',
+            text: `The mission stopped: the model provider refuses every call (${account}). Fix that, then start the mission again.`,
+          });
+        } else if (r.errors >= MISSION_ERRORS) {
           r.stopped = true;
           await this.closeMission(night, {
             by: 'Reality',
@@ -3003,6 +3019,15 @@ export function endsInLabRun(input: Record<string, unknown>): boolean {
       m !== null &&
       (m as { check?: { type?: unknown } }).check?.type === 'task',
   );
+}
+
+/** An error no retry fixes because the account behind the model refuses: what it is, or null. */
+export function accountProblem(message: string): string | null {
+  if (/credit balance is too low|insufficient[_ ]credit|billing/i.test(message))
+    return 'its credit balance is used up';
+  if (/error 40[13]|invalid x-api-key|authentication_error|permission_error/i.test(message))
+    return 'it does not accept the API key';
+  return null;
 }
 
 /** Work the lead of a mission hands to its specialists instead of doing it. */

@@ -5,6 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { BotView, ChatState } from '@reality/schemas';
+import { accountProblem } from '../src/chat/engine.ts';
 import { buildApp } from '../src/app.ts';
 import type { AgentMessage, AgentModel, Block, TurnResult } from '../src/chat/model.ts';
 import { loadConfig } from '../src/config.ts';
@@ -23,6 +24,7 @@ class NightLead implements AgentModel {
   readonly name = 'night-lead';
   step = 0;
   fails = 0;
+  failWith = 'endpoint overloaded';
   seen = '';
   /** The lead's last system prompt, and blocks it sends once before its script. */
   system = '';
@@ -41,7 +43,7 @@ class NightLead implements AgentModel {
   }): Promise<TurnResult> {
     if (this.fails > 0) {
       this.fails--;
-      throw new Error('endpoint overloaded');
+      throw new Error(this.failWith);
     }
     const who = /^You are (\w+),/.exec(req.system)?.[1] ?? '';
     const member = (check: Record<string, unknown>) => ({
@@ -328,6 +330,27 @@ describe('a mission that runs without the person (database)', () => {
     model.fails = 0;
     return m;
   };
+
+  it('stops at once, not failed, when the account behind the model refuses every call', async () => {
+    model.failWith =
+      'Claude API error 400: 400 {"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}';
+    const m = await missionWithErrors('Size a bracket on an empty balance', 50);
+    model.failWith = 'endpoint overloaded';
+    model.fails = 0;
+    const closed = await rt.missions.forChat(m.chatId);
+    expect(closed?.status).toBe('stopped');
+    expect(closed?.summary).toMatch(/credit balance is used up/);
+    // One try, not five: retrying an empty balance only turned missions into "failed".
+    expect((await journalOf(m.id)).filter((j) => j.includes('hit an error')).length).toBe(0);
+  });
+
+  it('knows the errors no retry fixes', () => {
+    expect(accountProblem('Your credit balance is too low to access the Anthropic API')).toMatch(
+      /credit/,
+    );
+    expect(accountProblem('Claude API error 401: invalid x-api-key')).toMatch(/API key/);
+    expect(accountProblem('Claude API temporarily unavailable: overloaded')).toBeNull();
+  });
 
   it('waits an error out and tries again instead of stopping until someone writes', async () => {
     const m = await missionWithErrors('Size a bracket through two outages', 2);
