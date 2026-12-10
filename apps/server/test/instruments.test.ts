@@ -687,5 +687,11 @@ def check(r):
     });
     expect(diverged.sim?.detail).toMatch(/diverged at step 12/);
     expect(diverged.sim?.detail).toMatch(/ValueError: no result/);
+
+    // A name from another version: the error says which names this one has that look like it.
+    const renamed = await run({ ...filter, program: 'summary({"fc": json.dumpz({})})' });
+    expect(renamed.sim?.detail, renamed.sim?.detail).toMatch(
+      /this version has no dumpz; its nearest names: dump, dumps/,
+    );
   }, 600_000);
 });

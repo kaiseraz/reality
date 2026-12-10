@@ -373,6 +373,12 @@ except BaseException:
     elif _logs:
         with open(_logs[-1], errors="replace") as _f:
             _say.append("end of " + _logs[-1] + ":\n" + _tail(_f.read(), 8)[-400:])
+    _e = sys.exc_info()[1]
+    if isinstance(_e, AttributeError) and getattr(_e, "obj", None) is not None and getattr(_e, "name", None):
+        # The names this version does have that look like the one asked for.
+        import difflib
+        _near = difflib.get_close_matches(_e.name, [n for n in dir(_e.obj) if not n.startswith("_")], 6, 0.45)
+        _say.append("this version has no %s%s" % (_e.name, ("; its nearest names: " + ", ".join(_near)) if _near else ""))
     if _I.get("pins"):
         _say.append("this is " + ", ".join(_I["pins"]) + ": interfaces differ between versions, so look at what this one offers with probe_instrument (dir(module), help(x), --help) instead of guessing; list_instruments shows programs that worked with it")
     _tb = traceback.format_exc().strip().split("\n")
@@ -855,6 +861,10 @@ export class Instruments {
     const printed = (out.stdout + (out.ok ? '' : `\n${out.error}`)).trim();
     // A number seen in a probe is the instrument's own: it cannot come back as a reference.
     await this.remember(ownerId, id, preciseNumbers(printed));
+    await this.deps.pool.query(
+      'UPDATE instruments SET probes = probes + 1 WHERE owner_key = $1 AND id = $2',
+      [ownerId ?? '', id],
+    );
     return {
       ok: true,
       printed:

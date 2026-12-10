@@ -206,10 +206,10 @@ async function run(arm: Arm, job: DeepJob, rep: number): Promise<Run> {
     minutes: Math.round((Date.now() - t0) / 6000) / 10,
     cost: Math.round(((await cost()) - spent) * 100) / 100,
     instruments: (
-      await pool.query<{ id: string; status: string; runs: number }>(
-        'SELECT id, status, runs FROM instruments ORDER BY id',
+      await pool.query<{ id: string; status: string; runs: number; probes: number }>(
+        'SELECT id, status, runs, probes FROM instruments ORDER BY id',
       )
-    ).rows.map((i) => `${i.id}:${i.status}:${i.runs} runs`),
+    ).rows.map((i) => `${i.id}:${i.status}:${i.runs} runs:${i.probes} probes`),
   };
   console.log(
     `  ${arm.padEnd(6)} ${job.id.padEnd(12)} #${rep} score ${r.score} (${met}/${crit.length} met, quality ${r.quality}, consistent ${String(consistent)}) ${r.status}, ${r.tasks} tasks, team ${r.team}, ${r.minutes} min, ${r.cost} usage`,

@@ -893,6 +893,11 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
     id: '0039_instrument_seen',
     sql: `ALTER TABLE instruments ADD COLUMN seen float8[] NOT NULL DEFAULT '{}';`,
   },
+  {
+    // How often bots looked into an instrument before driving it.
+    id: '0040_instrument_probes',
+    sql: `ALTER TABLE instruments ADD COLUMN probes integer NOT NULL DEFAULT 0;`,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {
