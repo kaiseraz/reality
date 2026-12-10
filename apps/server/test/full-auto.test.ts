@@ -273,6 +273,47 @@ describe('a mission that runs without the person (database)', () => {
     expect((await journalOf(early.id)).some((j) => j.startsWith('Closed (done)'))).toBe(false);
   });
 
+  it('hires a team for a mission with criteria only when someone ends in a checked lab run', async () => {
+    model.step = 99;
+    const team = (check: Record<string, unknown>) => [
+      {
+        type: 'tool_use' as const,
+        id: `pt-${String(check.type)}`,
+        name: 'propose_team',
+        input: {
+          goal: 'Optimise water',
+          members: [
+            {
+              name: 'Hanna',
+              role: 'engineer',
+              mission: 'Optimise water with psi4.',
+              deliverable: 'water.json',
+              check,
+              budgetMinutes: 30,
+            },
+          ],
+        },
+      },
+    ];
+    model.next = team({ type: 'file', path: 'water.json' });
+    const m = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/missions',
+        payload: {
+          goal: 'Optimise water',
+          botIds: [(await lead()).id],
+          staffing: 'team',
+          criteria: [{ field: 'oh_bond_angstrom', target: 0.9463, tolerancePercent: 0.3 }],
+        },
+      })
+    ).json<MissionView>();
+    await settle(m.chatId);
+    // A file on a computer would be right and count for nothing: refused, nobody is hired.
+    expect(model.seen).toContain('no contract here ends in one');
+    expect(await journalOf(m.id)).not.toContain('The lead hired its team itself (full auto).');
+  });
+
   /** A fresh mission whose model fails for its first turns; the lead has nothing to propose. */
   const missionWithErrors = async (goal: string, fails: number) => {
     model.step = 99;
