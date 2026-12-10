@@ -137,6 +137,8 @@ export interface Instrument {
   pythonPaths: string[];
   /** Precise numbers it printed (probes, calibrations, runs): never a reference for it. */
   seen: number[];
+  /** How often bots looked into it with probe_instrument. */
+  probes: number;
 }
 
 /** What a run and its check learn about the instrument (written into its result by Reality). */
@@ -379,6 +381,29 @@ except BaseException:
         import difflib
         _near = difflib.get_close_matches(_e.name, [n for n in dir(_e.obj) if not n.startswith("_")], 6, 0.45)
         _say.append("this version has no %s%s" % (_e.name, ("; its nearest names: " + ", ".join(_near)) if _near else ""))
+    elif isinstance(_e, KeyError) and _e.args and isinstance(_e.args[0], str):
+        # A key this version does not set: the keys it does hold, from the program's dicts and
+        # from a variables() its modules offer (where programs keep computed results by name).
+        import difflib, types
+        _m = re.search(r"variable (.+?) was not set", _e.args[0])
+        _want = _m.group(1) if _m else _e.args[0]
+        _keys = set()
+        _tbk = _e.__traceback__
+        while _tbk is not None:
+            if _tbk.tb_frame.f_code.co_filename == "program.py":
+                _keys.update(k for v in _tbk.tb_frame.f_locals.values() if isinstance(v, dict) for k in v if isinstance(k, str))
+            _tbk = _tbk.tb_next
+        for _v in list(_ns.values()):
+            for _o in (_v, getattr(_v, "core", None)) if isinstance(_v, types.ModuleType) else ():
+                _fv = getattr(_o, "variables", None)
+                if callable(_fv):
+                    try:
+                        _keys.update(k for k in _fv() if isinstance(k, str))
+                    except Exception:
+                        pass
+        _near = difflib.get_close_matches(_want, sorted(_keys), 8, 0.4) or [k for k in sorted(_keys) if any(w in k for w in _want.split())][:8]
+        if _near:
+            _say.append("%s is not set here; what is set and looks like it: %s" % (_want, ", ".join(_near)))
     if _I.get("pins"):
         _say.append("this is " + ", ".join(_I["pins"]) + ": interfaces differ between versions, so look at what this one offers with probe_instrument (dir(module), help(x), --help) instead of guessing; list_instruments shows programs that worked with it")
     _tb = traceback.format_exc().strip().split("\n")
@@ -406,7 +431,14 @@ export const INSTRUMENT_PARAMS = z.object({
   /** Python that drives the instrument (subprocess) and calls summary({...}) with numbers. */
   program: z.string().min(20).max(60_000),
   /** Python defining check(result) -> (ok, why), run without the instrument. */
-  check: z.string().min(20).max(20_000),
+  check: z
+    .string()
+    .min(20)
+    .max(20_000)
+    .refine((s) => /^\s*def\s+check\s*\(/m.test(s), {
+      message:
+        'check is Python code, not a description: def check(result): ... return ok, why, computing what each number must be without the instrument',
+    }),
   inputs: z.record(z.string(), z.unknown()).optional(),
   files: z.record(z.string().regex(FILE_NAME), z.string().max(200_000)).optional(),
   /** Set by Reality from the instrument's record; what a bot writes here is replaced. */
@@ -541,6 +573,7 @@ interface Row {
   note: string;
   python_paths: string[] | null;
   seen: number[] | null;
+  probes: number | null;
 }
 
 const view = (r: Row): Instrument => ({
@@ -560,6 +593,7 @@ const view = (r: Row): Instrument => ({
   note: r.note,
   pythonPaths: r.python_paths ?? [],
   seen: (r.seen ?? []).map(Number),
+  probes: r.probes ?? 0,
 });
 
 const stamp = (i: Instrument): InstrumentStamp => ({

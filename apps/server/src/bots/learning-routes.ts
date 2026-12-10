@@ -46,6 +46,7 @@ export function registerLearningRoutes(
         purpose: i.purpose,
         author: names.get(i.authorBot) ?? 'a removed bot',
         runs: i.runs,
+        probes: i.probes,
         megabytes: Math.round(i.bytes / 1e6),
         calibratedAt: i.calibratedAt,
         note: i.note,

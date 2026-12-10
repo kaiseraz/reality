@@ -74,6 +74,7 @@ export interface InstrumentView {
   purpose: string;
   author: string;
   runs: number;
+  probes?: number;
   megabytes: number;
   calibratedAt: string | null;
   note: string;

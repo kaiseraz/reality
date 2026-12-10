@@ -159,6 +159,7 @@ function InstrumentList({
                 </span>{' '}
                 <span className="muted">
                   by {i.author} · {i.pins.join(', ')} · {i.megabytes} MB · run {i.runs}×
+                  {i.probes ? ` · looked into ${i.probes}×` : ''}
                 </span>
                 <br />
                 {i.purpose}
