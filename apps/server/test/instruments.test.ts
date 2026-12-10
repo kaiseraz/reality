@@ -318,6 +318,7 @@ describe.skipIf(!hasDocker)('instruments (database, Debian, sandbox)', () => {
       (r) => r.stepId === 'simulate',
     );
     return {
+      taskId: task.id,
       s: (sim?.summary ?? {}) as Record<string, unknown>,
       sim,
       checks: (detail?.state?.verification ?? []) as CheckResult[],
@@ -479,6 +480,11 @@ def check(r):
     });
     expect(rejects.checks[0]?.status).toBe('failed');
     expect(rejects.checks[0]?.detail).toMatch(/rejects the result \(expected 2 kHz\)/);
+    // The bot reading the result reads why its check failed, not only that it did.
+    const card = await (
+      runtime.chats.engine as unknown as { resultCard(id: string): Promise<{ lines: string[] }> }
+    ).resultCard(rejects.taskId);
+    expect(card.lines.join(' ')).toMatch(/Check failed \(\w+\): .*expected 2 kHz/);
 
     // Only the corner is judged: the -20 dB point would count for a mission unchecked.
     const half = await run({

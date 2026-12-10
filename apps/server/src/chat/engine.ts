@@ -1235,6 +1235,13 @@ export class ChatEngine {
     const failed = results
       .filter((r) => r.status === 'failed')
       .map((r) => `Failed (${r.stepId}): ${r.detail.split('\n')[0]?.slice(0, 300) ?? ''}`);
+    // Why a check failed: a team lost a mission's 20 tasks reading only "0 of 1 machine checks
+    // passed", the reason each check gave never reaching it.
+    const rejected = checks
+      .filter((c) => c.status === 'failed')
+      .map(
+        (c) => `Check failed (${c.criterionId}): ${c.detail.replace(/\s+/g, ' ').slice(0, 500)}`,
+      );
     const answer = results
       .map((r) => (r.summary as { answer?: unknown } | undefined)?.answer)
       .find((a): a is string => typeof a === 'string');
@@ -1245,7 +1252,7 @@ export class ChatEngine {
       status: task?.status ?? 'unknown',
       lines:
         task?.status === 'completed'
-          ? [...failed, ...lines]
+          ? [...failed, ...rejected, ...lines]
           : [task?.state?.error ?? `Ended: ${task?.status}`],
       ...(answer ? { answer } : {}),
       verified: {
