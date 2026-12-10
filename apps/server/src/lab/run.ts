@@ -98,6 +98,14 @@ export async function runLab(
         runId: exec.record.id,
       };
     }
+    // An instrument's numbers must come from the instrument: the same program without it must not
+    // report them too (calibration asks the same of every case).
+    if (engine.instrument && deps.instruments?.computesWithout) {
+      const wrote = await deps.instruments.computesWithout(taskId, built.code, exec.summary);
+      if (wrote) {
+        return { stepId: step.id, status: 'failed', detail: wrote, runId: exec.record.id };
+      }
+    }
     if (engine.requires.length > 0) await deps.capabilities.recordUse?.(engine.requires);
     // A board that held a draft chip pack's rules is that pack's trial (its review is the other half).
     const packs = (

@@ -147,6 +147,8 @@ export interface InstrumentStamp {
   cases: number;
   /** The quantities its calibration proved, case by case: what a run of it may be trusted for. */
   calibrated_for?: string[];
+  /** Numbers known before the run: the person's mission targets and calibration references. */
+  known?: number[];
   python_paths: string[];
 }
 
@@ -421,11 +423,19 @@ def moved(x):
 def sig_digits(v):
     m = ("%.10g" % abs(v)).split("e")[0].replace(".", "").strip("0")
     return len(m)
-literals = [float(t) for t in re.findall(r"(?<![A-Za-z_0-9.])\d+\.\d+(?:[eE][-+]?\d+)?|(?<![A-Za-z_0-9.])\d+[eE][-+]?\d+", code)]
+def literal(tok):
+    # Its value, its significant digits and the size of its last digit: 76.0 is a bound, not a copy.
+    mant, _, exp = tok.lower().partition("e")
+    dec = len(mant.split(".")[1]) if "." in mant else 0
+    return float(tok), len(mant.replace(".", "").lstrip("0")), 10.0 ** ((int(exp) if exp else 0) - dec)
+# Values the person stated (a mission's targets) or that calibration proved are references, not copies.
+known = [abs(float(x)) for x in (inst.get("known") or []) if isinstance(x, (int, float)) and not isinstance(x, bool)]
+literals = [literal(t) for t in re.findall(r"(?<![A-Za-z_0-9.])\d+\.\d+(?:[eE][-+]?\d+)?|(?<![A-Za-z_0-9.])\d+[eE][-+]?\d+", code)]
+literals = [(t, n, ulp) for t, n, ulp in literals if n >= 4 and not any(abs(t - x) <= 1e-9 * max(1.0, x) for x in known)]
 copied = []
 for k, v in data.items():
     if isinstance(v, (int, float)) and not isinstance(v, bool) and v != 0 and sig_digits(v) >= 4:
-        hit = [t for t in literals if abs(abs(v) - t) <= 5e-4 * abs(v)]
+        hit = [t for t, n, ulp in literals if abs(abs(v) - t) <= min(2 * ulp, 5e-4 * abs(v))]
         if hit:
             copied.append("%s = %s holds %s" % (k, ("%.8g" % v), ("%.10g" % hit[0])))
 if copied:
@@ -935,7 +945,69 @@ ${out.error}`)
       `UPDATE instruments SET runs = runs + 1, last_used = now() WHERE owner_key = $1 AND id = $2`,
       [row.owner_key, id],
     );
-    return { ok: true, image: inst.image, stamp: stamp(inst) };
+    return {
+      ok: true,
+      image: inst.image,
+      stamp: { ...stamp(inst), known: await this.known(taskId, inst) },
+    };
+  }
+
+  /**
+   * Runs a run's program once more without the instrument (the plain lab image). If it still
+   * reports the same numbers, it wrote them itself, and the instrument proved nothing: the
+   * reason is returned. Null when the run needs its instrument, as it should.
+   */
+  async computesWithout(taskId: string, code: string, summary: unknown): Promise<string | null> {
+    const sandbox = this.deps.sandbox;
+    if (!sandbox) return null;
+    const exec = await sandbox.execute({
+      taskId,
+      kind: 'capability-test',
+      label: 'instrument: the same program without it',
+      code,
+      limits: { timeoutMs: 120_000, memoryMb: 1024, cpus: 1, pids: 64, tmpMb: 256 },
+    });
+    await exec.result.cleanup();
+    if (exec.result.status !== 'succeeded') return null;
+    const numbers = (s: unknown) =>
+      Object.entries((s ?? {}) as Record<string, unknown>).filter(
+        (e): e is [string, number] => typeof e[1] === 'number' && Number.isFinite(e[1]),
+      );
+    const without = new Map(numbers(exec.summary));
+    const same = numbers(summary).filter(([k, v]) => {
+      const w = without.get(k);
+      return w !== undefined && Math.abs(w - v) <= 1e-9 * Math.max(1, Math.abs(v));
+    });
+    return same.length > 0
+      ? `The program reports ${same
+          .slice(0, 4)
+          .map(([k]) => k)
+          .join(
+            ', ',
+          )} without the instrument too, so it wrote them itself and the instrument proved nothing: take every number from what the instrument computes.`
+      : null;
+  }
+
+  /**
+   * Numbers known before this run, which a check may compare against without copying: the
+   * targets and bounds the person set in the missions of the task's chat, the numbers in their
+   * goals, and the references the instrument's calibration hit.
+   */
+  private async known(taskId: string, inst: Instrument): Promise<number[]> {
+    const { rows } = await this.deps.pool.query<{ goal: string; criteria: unknown }>(
+      `SELECT m.goal, m.criteria FROM missions m JOIN chat_runs r ON r.chat_id = m.chat_id
+        WHERE r.task_id = $1`,
+      [taskId],
+    );
+    const out = new Set<number>();
+    for (const m of rows) {
+      for (const t of m.goal.match(/-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?/g) ?? []) out.add(Number(t));
+      for (const c of Array.isArray(m.criteria) ? (m.criteria as Record<string, unknown>[]) : [])
+        for (const k of ['target', 'min', 'max']) if (typeof c[k] === 'number') out.add(c[k]);
+    }
+    for (const c of inst.calibration)
+      for (const k of c.keys) if (typeof k.reference === 'number') out.add(k.reference);
+    return [...out].filter((n) => Number.isFinite(n)).slice(0, 200);
   }
 
   /** The person takes an instrument back: it runs again only after a new calibration. */

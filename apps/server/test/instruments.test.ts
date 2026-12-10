@@ -379,6 +379,46 @@ def check(r):
     );
     expect(copied.checks[0]?.detail).toMatch(/a value from an earlier run is no reference/);
 
+    // A program that writes its numbers itself proves nothing about the instrument, whatever
+    // its check says.
+    const written = await run({
+      ...filter,
+      program: 'summary({"fc": 1026.144, "att": 10202.3})',
+    });
+    expect(written.sim?.status).toBe('failed');
+    expect(written.sim?.detail).toMatch(/fc, att without the instrument too/);
+
+    // A target the person set in a mission is a reference, not a copy; a bound like 76.0 is no copy.
+    const task = await runtime.tasks.create('Simulate a circuit', { start: false });
+    await pool.query(
+      "INSERT INTO chats (id, kind, title, bot_ids) VALUES ('c-known', 'group', 'filter', '{}')",
+    );
+    await pool.query(
+      `INSERT INTO missions (id, chat_id, goal, criteria, hours, max_tasks, auto_approve, status, ends_at)
+       VALUES ('m-known', 'c-known', 'A low-pass filter with its corner near 1026 Hz', $1, 1, 5, true, 'running', now() + interval '1 hour')`,
+      [JSON.stringify([{ field: 'fc', target: 1026.14, tolerancePercent: 1 }])],
+    );
+    await pool.query("INSERT INTO chat_runs (chat_id, task_id) VALUES ('c-known', $1)", [task.id]);
+    await presets.set(task.id, 'instrument', {
+      ...filter,
+      check: `
+def check(r):
+    fc = 1 / (2 * math.pi * 3.3e3 * 47e-9)
+    if abs(r.get("fc", 0) - 1026.14) > 0.01 * 1026.14 or abs(r.get("fc", 0) - fc) > 0.005 * fc:
+        return False, "corner off the target"
+    if not (r.get("att", 0) > 1000.0):
+        return False, "not 20 dB down"
+    return abs(r["att"] - fc * math.sqrt(99)) < 0.01 * fc * math.sqrt(99), "corner on target, -20 dB a decade up"
+`,
+    });
+    await runtime.tasks.start(task.id);
+    await runtime.tasks.settled(task.id);
+    await runtime.tasks.decide(task.id, { approved: true, by: 'user' });
+    await runtime.tasks.settled(task.id);
+    const onTarget = ((await runtime.tasks.get(task.id))?.state?.verification ??
+      []) as CheckResult[];
+    expect(onTarget[0]?.status, onTarget[0]?.detail).toBe('passed');
+
     const rejects = await run({
       ...filter,
       check: 'def check(r):\n    return abs(r.get("fc", 0) - 2000) < 1, "expected 2 kHz"',

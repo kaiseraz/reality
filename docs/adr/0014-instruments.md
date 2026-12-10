@@ -63,12 +63,46 @@ That last rule matters because every top-level number is evidence a mission crit
 Numbers the check does not judge go under `info` and count for nothing.
 
 A check that contains the result's own numbers (four or more significant digits) is refused:
-it would copy the answer instead of computing it.
+it would only show that the run repeated itself. In evaluations bots did exactly this with
+values from their own earlier runs, once labelled a cross-check by a program that never ran.
+The refusal names the number and says what counts instead:
 
-Reality writes the instrument's record (id, pinned versions, image id, calibration time) into
-every result, and the check requires that the instrument was calibrated.
+- a recomputation from what the result keeps under `info` (coordinates, vectors, spectra);
+- a law or a bound (variational, conservation, symmetry, a limit);
+- a run of a second calibrated instrument.
 
-### 4. Kept, shared, forgotten, re-proven
+Numbers known before the run are references, not copies: the targets and bounds the person set
+in the missions of the task's chat, and the values the calibration hit. A literal also counts
+as a copy only to its own precision, so a bound such as -76.0 is not one.
+
+The run itself must need its instrument. Reality runs the same program again without it; if
+it still reports the same numbers, it wrote them itself, and the run does not count.
+
+Reality writes the instrument's record into every result:
+
+- its id, pinned versions, image id and calibration time;
+- what each calibration case proved.
+
+The check requires that the instrument was calibrated, and its verdict names what the
+calibration proved. Energies that hit their references do not prove a dipole: calibration asks
+for every kind of quantity a run will report.
+
+### 4. Learn the version you have, and keep what worked
+
+Debian's version of a program is often older than the one a model knows: psi4 1.3.2 has no
+`SCF DIPOLE`, only its components. Two solo evaluations lost 33 runs guessing such names.
+
+- `probe_instrument` runs a short program inside the instrument and returns what it printed
+  (`dir()`, `help()`, `--help`, a tiny input). It works before calibration, and nothing it prints
+  counts as a result.
+- A failed run names the exact versions and points to the probe. The error comes last and is
+  not cut off; the program's own traceback is kept and the wrapper's frames are dropped.
+- `run()` returns the program's output and exit code and does not raise on the code: ngspice
+  exits 1 after a good batch run.
+- `list_instruments` shows, per instrument, programs whose results passed their check. What
+  one bot learned about a version's interface reaches the bots after it.
+
+### 5. Kept, shared, forgotten, re-proven
 
 Instruments belong to the person, so every bot of that person can use the calibrated ones.
 
@@ -82,6 +116,11 @@ panel; it then needs a new calibration.
 - **Proven on two fields with the same code path.**
   - ngspice hits an RC corner, an RLC resonance and a loaded divider within 0.2 %.
   - psi4 hits the hydrogen atom, He⁺ and Szabo–Ostlund's H₂/STO-3G within 0.01 %.
+- **Bots do it alone.** A solo bot with no engine for it fetched ngspice, calibrated it on its
+  own textbook cases and met a subwoofer filter mission in 3 of 3 runs. The water geometry and
+  dipole mission (psi4) is met in some runs, not yet reliably; the failures are wrong physics
+  (a dipole with the wrong sign of the electronic part) and checks that repeat earlier runs,
+  and the rules above refuse both.
 - **Trust rests on the calibration cases.** A bot can still choose easy cases. The rules above
   catch a wrong instrument, a program that computes the answer itself, and a check that tells
   nothing. They do not catch cases far from the actual use. Reviewing cases by a second bot, as
