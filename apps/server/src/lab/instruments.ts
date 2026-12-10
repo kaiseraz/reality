@@ -384,7 +384,7 @@ except BaseException:
     elif isinstance(_e, KeyError) and _e.args and isinstance(_e.args[0], str):
         # A key this version does not set: the keys it does hold, from the program's dicts and
         # from a variables() its modules offer (where programs keep computed results by name).
-        import difflib, types
+        import difflib, re, types
         _m = re.search(r"variable (.+?) was not set", _e.args[0])
         _want = _m.group(1) if _m else _e.args[0]
         _keys = set()

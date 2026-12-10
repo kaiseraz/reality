@@ -11,6 +11,7 @@ import {
   dockerfile,
   echoes,
   imageTag,
+  INSTRUMENT_PARAMS,
   InstrumentFetch,
   judgeCase,
   preciseNumbers,
@@ -44,6 +45,21 @@ const kase = (over: Partial<CalibrationCase> = {}): CalibrationCase => ({
 const ran = (summary: unknown, ok = true) => ({ ok, summary, error: ok ? '' : 'Traceback' });
 
 describe('instruments (spec)', () => {
+  it('takes a check only as Python code, and says so to a bot that described it', () => {
+    const base = { instrument: 'psi4', program: 'summary({"e": 1.0})  # long enough' };
+    const prose = INSTRUMENT_PARAMS.safeParse({
+      ...base,
+      check: 'dipole_debye within 2% of 2.044 and hoh_angle_deg in [104.3,105]',
+    });
+    expect(prose.success).toBe(false);
+    expect(prose.error?.issues[0]?.message).toMatch(/check is Python code, not a description/);
+    const code = INSTRUMENT_PARAMS.safeParse({
+      ...base,
+      check: 'import math\n\ndef check(result):\n    return True, "ok"',
+    });
+    expect(code.success).toBe(true);
+  });
+
   it('knows a reference that is the instrument talking to itself, and a formula that is not', () => {
     const seen = [-76.02705351276106, -0.320336594278575];
     expect(echoes('summary({"e": -76.0270535})', seen)).toEqual(['76.0270535']);
@@ -692,6 +708,15 @@ def check(r):
     const renamed = await run({ ...filter, program: 'summary({"fc": json.dumpz({})})' });
     expect(renamed.sim?.detail, renamed.sim?.detail).toMatch(
       /this version has no dumpz; its nearest names: dump, dumps/,
+    );
+
+    // A key that is not set: the error names the keys that are and look like it.
+    const keyed = await run({
+      ...filter,
+      program: 'res = {"cutoff_hz": 1.0, "gain_db": 2.0}\nsummary({"fc": res["cutoff frequency"]})',
+    });
+    expect(keyed.sim?.detail, keyed.sim?.detail).toMatch(
+      /cutoff frequency is not set here; what is set and looks like it: cutoff_hz/,
     );
   }, 600_000);
 });
