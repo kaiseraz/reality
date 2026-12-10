@@ -107,6 +107,19 @@ Debian's version of a program is often older than the one a model knows: psi4 1.
   exits 1 after a good batch run.
 - `list_instruments` shows, per instrument, programs whose results passed their check. What
   one bot learned about a version's interface reaches the bots after it.
+- A name the version lacks is answered with the names it has. An `AttributeError` lists the
+  nearest attributes of that object; a `KeyError` lists the keys that are set and look like the
+  one asked for, from the program's dicts and from a `variables()` its modules offer (psi4:
+  "SCF DIPOLE is not set here; what is set: SCF DIPOLE X, SCF DIPOLE Y, SCF DIPOLE Z").
+- A check is code. A bot once passed a sentence as its check and got back only "SyntaxError,
+  line 1"; a check without `def check(...)` is now refused when the task is made.
+- Each instrument counts the probes bots made into it; the learning panel shows it next to its
+  runs, so a person sees whether bots look before they guess.
+- A mission lead cannot give up in the first third of its time and tasks. One gave up after
+  4 of 20 tasks and 3 of 30 minutes, with every failure saying how to fix it.
+
+With these, a cold solo bot met all three water criteria in 2 of 2 runs (before: 0 of 2), in
+3 tasks each.
 
 ### 5. Kept, shared, forgotten, re-proven
 
