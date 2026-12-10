@@ -37,6 +37,35 @@ export const DEBIAN_PACKAGE = /^[a-z0-9][a-z0-9+.-]{1,60}$/;
 /** An instrument image larger than this is not kept. */
 export const MAX_IMAGE_BYTES = 3_000_000_000;
 export const MIN_CASES = 3;
+/** An input file a run or a case writes to /tmp before its program starts. */
+export const FILE_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,80}$/;
+
+/**
+ * Where a package's Python modules live when Debian keeps them outside the usual path (psi4 puts
+ * its package under /usr/lib/<arch>/): the folder above each top-level package it installs.
+ */
+export function pythonPaths(listing: string): string[] {
+  const inits = new Set(
+    listing
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.endsWith('/__init__.py')),
+  );
+  const out = new Set<string>();
+  for (const init of inits) {
+    let dir = init.slice(0, -'/__init__.py'.length);
+    // Up to the top-level package: the highest folder that is still a package.
+    while (inits.has(`${dir.slice(0, dir.lastIndexOf('/'))}/__init__.py`))
+      dir = dir.slice(0, dir.lastIndexOf('/'));
+    const parent = dir.slice(0, dir.lastIndexOf('/'));
+    if (
+      !/^\/usr\/lib\/python3(\.\d+)?\/(dist|site)-packages$/.test(parent) &&
+      parent.startsWith('/')
+    )
+      out.add(parent);
+  }
+  return [...out].sort().slice(0, 6);
+}
 /** Unused for this long, an instrument's image is removed (its record and versions stay). */
 export const FORGET_AFTER_DAYS = 30;
 
@@ -60,6 +89,8 @@ export const CalibrationCase = z.object({
   tolerance_pct: z.number().min(0.001).max(10),
   /** Where the reference answer comes from: the formula, the table, the paper. */
   source: z.string().trim().min(5).max(300),
+  /** Input files written to /tmp before the program runs. */
+  files: z.record(z.string().regex(FILE_NAME), z.string().max(200_000)).optional(),
 });
 export type CalibrationCase = z.infer<typeof CalibrationCase>;
 
@@ -103,6 +134,7 @@ export interface Instrument {
   calibratedAt: string | null;
   runs: number;
   note: string;
+  pythonPaths: string[];
 }
 
 /** What a run and its check learn about the instrument (written into its result by Reality). */
@@ -113,6 +145,7 @@ export interface InstrumentStamp {
   image_id: string;
   calibrated_at: string | null;
   cases: number;
+  python_paths: string[];
 }
 
 /** The image an instrument is built into: Debian main, its packages, Python with numpy. */
@@ -230,11 +263,44 @@ const fmt = (v: number | null | undefined) =>
 
 /** The program a run executes: after the lab prelude, so P, summary() and write_csv() exist. */
 export const INSTRUMENT_BODY = String.raw`
-import os, subprocess
+import os, subprocess, glob, traceback
 os.chdir("/tmp")
+_I = P.get("_instrument") or {}
+# Python modules a package keeps outside the usual path (psi4 under /usr/lib/<arch>/), for this
+# process and for any Python the program starts.
+for _p in reversed(_I.get("python_paths") or []):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+if _I.get("python_paths"):
+    os.environ["PYTHONPATH"] = os.pathsep.join(_I["python_paths"] + [x for x in os.environ.get("PYTHONPATH", "").split(os.pathsep) if x])
+os.environ.setdefault("HOME", "/tmp")
+# Input files as given, so they need not be nested inside the program's own strings.
+for _name, _text in (P.get("files") or {}).items():
+    with open(os.path.join("/tmp", _name), "w") as _f:
+        _f.write(_text)
+def _tail(text, n=25):
+    return "\n".join((text or "").rstrip().split("\n")[-n:])
+def run(cmd, timeout=1500, **kw):
+    """Runs the instrument; on failure raises with the end of what it printed."""
+    r = subprocess.run(cmd, cwd="/tmp", capture_output=True, text=True, timeout=timeout, **kw)
+    if r.returncode != 0:
+        raise RuntimeError("%s exited with %d:\n%s\n%s" % (cmd if isinstance(cmd, str) else " ".join(cmd), r.returncode, _tail(r.stdout), _tail(r.stderr, 10)))
+    return r
 _ns = {"__name__": "__main__", "P": P, "INPUTS": P.get("inputs") or {}, "summary": summary,
-       "write_csv": write_csv, "subprocess": subprocess, "np": np, "math": math, "json": json, "csv": csv}
-exec(compile(P["program"], "program.py", "exec"), _ns)
+       "write_csv": write_csv, "subprocess": subprocess, "run": run, "np": np, "math": math,
+       "json": json, "csv": csv, "os": os, "re": __import__("re")}
+try:
+    exec(compile(P["program"], "program.py", "exec"), _ns)
+except BaseException:
+    # What the bot needs to fix it: the files the run left, and the end of the newest log.
+    _files = sorted(glob.glob("/tmp/**", recursive=True), key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0)
+    _logs = [p for p in _files if os.path.isfile(p) and p.rsplit(".", 1)[-1] in ("out", "log", "err", "dat", "txt", "lis")]
+    sys.stderr.write("Files in /tmp: " + ", ".join(p[5:] for p in _files if os.path.isfile(p))[-400:] + "\n")
+    if _logs:
+        with open(_logs[-1], errors="replace") as _f:
+            sys.stderr.write("End of " + _logs[-1] + ":\n" + _tail(_f.read(), 15)[-700:] + "\n")
+    sys.stderr.write(traceback.format_exc()[-900:])
+    sys.exit(1)
 if not os.path.exists("/output/summary.json"):
     raise SystemExit("The program wrote no result: call summary({...}) with its numbers.")
 with open("/output/summary.json") as _f:
@@ -255,6 +321,7 @@ export const INSTRUMENT_PARAMS = z.object({
   /** Python defining check(result) -> (ok, why), run without the instrument. */
   check: z.string().min(20).max(20_000),
   inputs: z.record(z.string(), z.unknown()).optional(),
+  files: z.record(z.string().regex(FILE_NAME), z.string().max(200_000)).optional(),
   /** Set by Reality from the instrument's record; what a bot writes here is replaced. */
   _instrument: z.unknown().optional(),
 });
@@ -264,7 +331,7 @@ export const INSTRUMENT_ENGINE: LabEngine = {
   domain: 'instruments',
   title: 'A calibrated instrument',
   description:
-    'Runs a program Reality fetched for this person (fetch_instrument) and that passed its calibration (calibrate_instrument): a circuit simulator, a chemistry code, anything in Debian. params: instrument (its id), program (Python that writes its input files to /tmp, runs the program with subprocess, e.g. subprocess.run(["ngspice", "-b", "c.cir"], capture_output=True, text=True), parses its output and calls summary({...}) with the numbers; INPUTS holds params.inputs), check (Python defining check(result) that returns (ok, why): it gets the summary dict and must decide whether the numbers are right from an independent computation, e.g. a formula, a bound, a conservation law; it runs without the instrument). The check is proven before the result counts: it must pass the real result and reject an empty one and one with other numbers, it must reject the result with any single number of it changed (so every top-level number is checked; put numbers the check does not judge into a dict under "info": kept, but they count for nothing), and it must not copy the result\x27s numbers. Top-level numbers are evidence a mission criterion names by key, so name them as the criteria do (e.g. cutoff_hz). Only a calibrated instrument runs; list_instruments shows them.',
+    'Runs a program Reality fetched for this person (fetch_instrument) and that passed its calibration (calibrate_instrument): a circuit simulator, a chemistry code, anything in Debian. params: instrument (its id), files (optional: {name: text}, input files written to /tmp before the program starts, e.g. {"c.cir": "...netlist..."}; no need to nest them in Python strings), program (Python, run in /tmp, that runs the program with run([...]), e.g. out = run(["ngspice", "-b", "c.cir"]).stdout, which on failure raises with the end of what the program printed, parses its output and calls summary({...}) with the numbers; re, os, json, math, np and INPUTS (params.inputs) are there; a Debian package\x27s Python module, e.g. psi4, imports directly; when the program fails, the error lists the files it left in /tmp and the end of the newest log), check (Python defining check(result) that returns (ok, why): it gets the summary dict and must decide whether the numbers are right from an independent computation, e.g. a formula, a bound, a conservation law; it runs without the instrument). The check is proven before the result counts: it must pass the real result and reject an empty one and one with other numbers, it must reject the result with any single number of it changed (so every top-level number is checked; put numbers the check does not judge into a dict under "info": kept, but they count for nothing), and it must not copy the result\x27s numbers. Top-level numbers are evidence a mission criterion names by key, so name them as the criteria do (e.g. cutoff_hz). Only a calibrated instrument runs; list_instruments shows them.',
   params: INSTRUMENT_PARAMS as unknown as z.ZodType<Record<string, unknown>>,
   requires: [],
   check: 'instrument_checked',
@@ -373,6 +440,7 @@ interface Row {
   calibrated_at: Date | null;
   runs: number;
   note: string;
+  python_paths: string[] | null;
 }
 
 const view = (r: Row): Instrument => ({
@@ -390,6 +458,7 @@ const view = (r: Row): Instrument => ({
   calibratedAt: r.calibrated_at ? r.calibrated_at.toISOString() : null,
   runs: r.runs,
   note: r.note,
+  pythonPaths: r.python_paths ?? [],
 });
 
 const stamp = (i: Instrument): InstrumentStamp => ({
@@ -398,6 +467,7 @@ const stamp = (i: Instrument): InstrumentStamp => ({
   pins: i.pins,
   image_id: i.imageId,
   calibrated_at: i.calibratedAt,
+  python_paths: i.pythonPaths,
   cases: i.calibration.length,
 });
 
@@ -488,7 +558,8 @@ export class Instruments {
     packages: readonly string[],
     tag: string,
   ): Promise<
-    { ok: true; pins: string[]; imageId: string; bytes: number } | { ok: false; reason: string }
+    | { ok: true; pins: string[]; imageId: string; bytes: number; pythonPaths: string[] }
+    | { ok: false; reason: string }
   > {
     const built = await this.docker(['build', '--pull=false', '-t', tag, '-'], {
       stdin: dockerfile(packages),
@@ -534,7 +605,19 @@ export class Instruments {
         reason: `It is ${(bytes / 1e9).toFixed(1)} GB; an instrument may take ${MAX_IMAGE_BYTES / 1e9} GB. Name fewer or smaller packages.`,
       };
     }
-    return { ok: true, pins: pins.length ? pins : [...packages], imageId, bytes };
+    const listed = await this.docker(
+      ['run', '--rm', '--network', 'none', tag, 'dpkg', '-L', ...names],
+      {
+        timeoutMs: 60_000,
+      },
+    );
+    return {
+      ok: true,
+      pins: pins.length ? pins : [...packages],
+      imageId,
+      bytes,
+      pythonPaths: pythonPaths(listed.stdout),
+    };
   }
 
   /** Fetches packages from Debian into an instrument image (minutes the first time). */
@@ -551,10 +634,10 @@ export class Instruments {
       const built = await this.build(packages, tag);
       if (!built.ok) return built;
       const { rows } = await this.deps.pool.query<Row>(
-        `INSERT INTO instruments (owner_key, id, author_bot, packages, pins, image, image_id, bytes, purpose, howto, status, last_used)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'fetched', now())
+        `INSERT INTO instruments (owner_key, id, author_bot, packages, pins, image, image_id, bytes, purpose, howto, status, last_used, python_paths)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'fetched', now(), $11)
          ON CONFLICT (owner_key, id) DO UPDATE SET author_bot = $3, packages = $4, pins = $5, image = $6,
-           image_id = $7, bytes = $8, purpose = $9, howto = $10, last_used = now(), updated_at = now(),
+           image_id = $7, bytes = $8, python_paths = $11, purpose = $9, howto = $10, last_used = now(), updated_at = now(),
            status = CASE WHEN instruments.image_id = $7 THEN instruments.status ELSE 'fetched' END,
            note = CASE WHEN instruments.image_id = $7 THEN instruments.note ELSE 'Fetched anew: calibrate it.' END
          RETURNING *`,
@@ -569,6 +652,7 @@ export class Instruments {
           built.bytes,
           input.purpose,
           input.howto ?? '',
+          built.pythonPaths,
         ],
       );
       return { ok: true as const, instrument: view(must(rows[0])) };
@@ -578,6 +662,8 @@ export class Instruments {
   private async runIn(
     image: string | undefined,
     program: string,
+    files: Record<string, string> | undefined,
+    pythonPaths: string[],
     label: string,
     taskId: string | null,
   ): Promise<{ ok: boolean; summary: unknown; error: string }> {
@@ -589,7 +675,12 @@ export class Instruments {
       taskId,
       kind: 'capability-test',
       label,
-      code: labPrelude({ program, _instrument: { calibrating: true } }) + INSTRUMENT_BODY,
+      code:
+        labPrelude({
+          program,
+          files: files ?? {},
+          _instrument: { calibrating: true, python_paths: pythonPaths },
+        }) + INSTRUMENT_BODY,
       ...(image ? { image } : {}),
       limits: { timeoutMs: 300_000, memoryMb: 2048, cpus: 2, pids: 256, tmpMb: 1024 },
     });
@@ -628,9 +719,30 @@ export class Instruments {
     const results = await Promise.all(
       cases.map(async (c) => {
         const [instrument, reference, without] = await Promise.all([
-          this.runIn(inst.image, c.program, `calibrate ${id}: ${c.name}`, taskId),
-          this.runIn(undefined, c.reference, `reference for ${id}: ${c.name}`, taskId),
-          this.runIn(undefined, c.program, `${id}: ${c.name} without the instrument`, taskId),
+          this.runIn(
+            inst.image,
+            c.program,
+            c.files,
+            inst.pythonPaths,
+            `calibrate ${id}: ${c.name}`,
+            taskId,
+          ),
+          this.runIn(
+            undefined,
+            c.reference,
+            undefined,
+            [],
+            `reference for ${id}: ${c.name}`,
+            taskId,
+          ),
+          this.runIn(
+            undefined,
+            c.program,
+            c.files,
+            [],
+            `${id}: ${c.name} without the instrument`,
+            taskId,
+          ),
         ]);
         return judgeCase(c, { instrument, reference, without });
       }),
@@ -690,8 +802,8 @@ export class Instruments {
         const b = await this.build(inst.pins, inst.image);
         if (!b.ok) return b;
         await this.deps.pool.query(
-          `UPDATE instruments SET image_id = $3, bytes = $4, updated_at = now() WHERE owner_key = $1 AND id = $2`,
-          [row.owner_key, id, b.imageId, b.bytes],
+          `UPDATE instruments SET image_id = $3, bytes = $4, python_paths = $5, updated_at = now() WHERE owner_key = $1 AND id = $2`,
+          [row.owner_key, id, b.imageId, b.bytes, b.pythonPaths],
         );
         return b;
       });

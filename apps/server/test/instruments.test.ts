@@ -12,6 +12,7 @@ import {
   imageTag,
   InstrumentFetch,
   judgeCase,
+  pythonPaths,
   type CalibrationCase,
 } from '../src/lab/instruments.ts';
 import { LabPresets } from '../src/lab/plan.ts';
@@ -132,6 +133,19 @@ describe('instruments (spec)', () => {
         without: none,
       }).problem,
     ).toMatch(/no numbers/);
+  });
+
+  it('finds where a package keeps its Python modules off the usual path', () => {
+    const listing = [
+      '/usr/bin/psi4',
+      '/usr/lib/x86_64-linux-gnu/psi4/__init__.py',
+      '/usr/lib/x86_64-linux-gnu/psi4/driver/__init__.py',
+      '/usr/lib/x86_64-linux-gnu/psi4/driver/p4util/__init__.py',
+      '/usr/lib/python3/dist-packages/qcelemental/__init__.py',
+      '/usr/share/doc/psi4/copyright',
+    ].join('\n');
+    expect(pythonPaths(listing)).toEqual(['/usr/lib/x86_64-linux-gnu']);
+    expect(pythonPaths('/usr/bin/ngspice\n/usr/share/ngspice/scripts/spinit')).toEqual([]);
   });
 
   it('is a lab engine with its own check, in the instrument domain', () => {
@@ -423,9 +437,19 @@ def check(r):
       'calibrated',
     );
 
+    // Its Python module imports directly, though Debian keeps it off the usual path.
+    expect((await runtime.instruments.get(null, 'psi4'))?.pythonPaths).toContain(
+      '/usr/lib/x86_64-linux-gnu',
+    );
     const bond = await run({
       instrument: 'psi4',
-      program: psi4('units bohr\nH 0 0 0\nH 0 0 1.4', 'cc-pvqz', 'rhf', 'e_h2_hartree'),
+      program: [
+        'import psi4',
+        'psi4.set_output_file("/tmp/p.out")',
+        'psi4.geometry("units bohr\\nH 0 0 0\\nH 0 0 1.4")',
+        'psi4.set_options({"basis": "cc-pvqz", "scf_type": "pk"})',
+        'summary({"e_h2_hartree": psi4.energy("scf")})',
+      ].join('\n'),
       check: `
 def check(r):
     e = r.get("e_h2_hartree", 0)
@@ -439,4 +463,30 @@ def check(r):
     expect(Number(bond.s.e_h2_hartree)).toBeCloseTo(-1.1335, 2);
     expect(bond.checks[0]?.status, bond.checks[0]?.detail).toBe('passed');
   }, 900_000);
+
+  it('takes input files as given, and says why the program failed', async () => {
+    const netlist =
+      'V1 in 0 DC 0 AC 1\nR1 in out 3.3k\nC1 out 0 47n\n.control\nac dec 1000 10 1meg\nmeas ac fc WHEN vdb(out)=-3.0103\nmeas ac att WHEN vdb(out)=-20\n.endc\n.end\n';
+    const given = await run({
+      ...filter,
+      files: { 'f.cir': `* given as a file\n${netlist}` },
+      program: [
+        'out = subprocess.run(["ngspice", "-b", "f.cir"], capture_output=True, text=True).stdout',
+        'v = {k: float(re.search(r"^" + k + r"\\s*=\\s*([-+0-9.eE]+)", out, re.M).group(1)) for k in ("fc", "att")}',
+        'summary(v)',
+      ].join('\n'),
+    });
+    expect(given.sim?.status, given.sim?.detail).toBe('done');
+    expect(given.checks[0]?.status, given.checks[0]?.detail).toBe('passed');
+
+    const broken = await run({
+      ...filter,
+      files: { 'notes.log': 'line one\nthe solver diverged at step 12\n' },
+      program: 'run(["sh", "-c", "echo boom >&2; exit 3"])',
+    });
+    expect(broken.sim?.status).toBe('failed');
+    expect(broken.sim?.detail).toMatch(/exited with 3/);
+    expect(broken.sim?.detail).toMatch(/boom/);
+    expect(broken.sim?.detail).toMatch(/diverged at step 12/);
+  }, 600_000);
 });

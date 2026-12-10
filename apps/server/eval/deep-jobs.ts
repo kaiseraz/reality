@@ -164,4 +164,19 @@ export const DEEP_JOBS: DeepJob[] = [
       return a > 3 && a < 20 * 6 * decades + 6;
     },
   },
+  {
+    id: 'water',
+    goal: 'Optimise the geometry of the water molecule at the Hartree-Fock level with the cc-pVDZ basis set (all electrons, no frozen core) with a real quantum chemistry program, and report its O-H bond length as oh_bond_angstrom, its H-O-H angle as hoh_angle_deg and its dipole moment at that geometry as dipole_debye. Give the total energy as energy_hartree too.',
+    criteria: [
+      { field: 'oh_bond_angstrom', target: 0.9463, tolerancePercent: 0.3 },
+      { field: 'hoh_angle_deg', min: 104.3, max: 105.0 },
+      { field: 'dipole_debye', target: 2.044, tolerancePercent: 2 },
+    ],
+    quality: (v) => (num(v, 'energy_hartree') === null ? 0.5 : 1),
+    consistent: (v) => {
+      const e = num(v, 'energy_hartree');
+      // HF/cc-pVDZ water lies near -76.027 hartree; another method or basis would be far off.
+      return e === null ? null : Math.abs(e - -76.0268) < 0.01;
+    },
+  },
 ];

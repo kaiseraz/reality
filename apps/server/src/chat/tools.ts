@@ -550,7 +550,7 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'calibrate_instrument',
     description:
-      'Calibrates a fetched instrument against answers known without it. Give 3 to 8 cases, each: name; program (Python run in the instrument\'s image: write its input to /tmp, run it with subprocess, parse its output, call summary({...}) with the numbers, e.g. summary({"fc_hz": 159.2})); reference (Python run WITHOUT the instrument that computes the same keys from a formula or a published value and calls summary({...})); tolerance_pct; source (the formula, table or paper). Pick cases a master of the field would trust: textbook circuits for a circuit simulator (RC corner 1/(2πRC), RLC resonance, a divider), a lattice constant or bond length for a materials code, a pendulum period for a physics engine. Every case must hit its reference, and must not get the answer without the instrument (then the program computes it itself). Calibrated, its results count once each run\'s check is proven; failed, it says which case was off.',
+      "Calibrates a fetched instrument against answers known without it. Give 3 to 8 cases, each: name; files (optional {name: text}: input files written to /tmp first, so they need not be nested in Python strings); program (Python run in /tmp in the instrument's image: run it with run([...]) (raises with its output when it fails), parse its output, call summary({...}) with the numbers, e.g. summary({\"fc_hz\": 159.2}); a package's Python module such as psi4 imports directly); reference (Python run WITHOUT the instrument that computes the same keys from a formula or a published value and calls summary({...})); tolerance_pct; source (the formula, table or paper). Pick cases a master of the field would trust: textbook circuits for a circuit simulator (RC corner 1/(2πRC), RLC resonance, a divider), a lattice constant or bond length for a materials code, a pendulum period for a physics engine. Every case must hit its reference, and must not get the answer without the instrument (then the program computes it itself). Calibrated, its results count once each run's check is proven; failed, it says which case was off.",
     input_schema: obj(
       {
         id: { type: 'string' },
@@ -560,6 +560,7 @@ export const TOOLS: ToolSpec[] = [
             type: 'object',
             properties: {
               name: { type: 'string' },
+              files: { type: 'object' },
               program: { type: 'string' },
               reference: { type: 'string' },
               tolerance_pct: { type: 'number' },

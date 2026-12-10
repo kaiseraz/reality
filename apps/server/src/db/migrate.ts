@@ -883,6 +883,11 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
       );
     `,
   },
+  {
+    // Where an instrument's Python modules live when Debian keeps them off the usual path.
+    id: '0038_instrument_python_paths',
+    sql: `ALTER TABLE instruments ADD COLUMN python_paths text[] NOT NULL DEFAULT '{}';`,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {
