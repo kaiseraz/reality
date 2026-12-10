@@ -479,14 +479,24 @@ def check(r):
     expect(given.sim?.status, given.sim?.detail).toBe('done');
     expect(given.checks[0]?.status, given.checks[0]?.detail).toBe('passed');
 
+    // A program that exits 3 is not an error by itself; parsing nothing from it is, and the error
+    // says how the command ended.
     const broken = await run({
       ...filter,
-      files: { 'notes.log': 'line one\nthe solver diverged at step 12\n' },
-      program: 'run(["sh", "-c", "echo boom >&2; exit 3"])',
+      program: 'r = run(["sh", "-c", "echo boom >&2; exit 3"])\nsummary({"fc": float(r.stdout)})',
     });
     expect(broken.sim?.status).toBe('failed');
-    expect(broken.sim?.detail).toMatch(/exited with 3/);
+    expect(broken.sim?.detail).toMatch(/exit code 3/);
     expect(broken.sim?.detail).toMatch(/boom/);
-    expect(broken.sim?.detail).toMatch(/diverged at step 12/);
+    expect(broken.sim?.detail).toMatch(/could not convert string to float/);
+    expect(broken.sim?.detail).not.toMatch(/main\.py/);
+
+    const diverged = await run({
+      ...filter,
+      program:
+        'open("/tmp/solver.log", "w").write("step 11 ok\\nthe solver diverged at step 12\\n")\nraise ValueError("no result")',
+    });
+    expect(diverged.sim?.detail).toMatch(/diverged at step 12/);
+    expect(diverged.sim?.detail).toMatch(/ValueError: no result/);
   }, 600_000);
 });

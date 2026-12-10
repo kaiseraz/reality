@@ -280,11 +280,13 @@ for _name, _text in (P.get("files") or {}).items():
         _f.write(_text)
 def _tail(text, n=25):
     return "\n".join((text or "").rstrip().split("\n")[-n:])
+_last = {}
 def run(cmd, timeout=1500, **kw):
-    """Runs the instrument; on failure raises with the end of what it printed."""
+    """Runs the instrument and returns what it printed (.stdout, .stderr, .returncode). Many
+    programs exit non-zero after a good run (ngspice in batch mode), so it does not raise on
+    that; if the program then fails, the error shows how this command ended."""
     r = subprocess.run(cmd, cwd="/tmp", capture_output=True, text=True, timeout=timeout, **kw)
-    if r.returncode != 0:
-        raise RuntimeError("%s exited with %d:\n%s\n%s" % (cmd if isinstance(cmd, str) else " ".join(cmd), r.returncode, _tail(r.stdout), _tail(r.stderr, 10)))
+    _last.update(cmd=cmd if isinstance(cmd, str) else " ".join(cmd), code=r.returncode, out=r.stdout, err=r.stderr)
     return r
 _ns = {"__name__": "__main__", "P": P, "INPUTS": P.get("inputs") or {}, "summary": summary,
        "write_csv": write_csv, "subprocess": subprocess, "run": run, "np": np, "math": math,
@@ -292,15 +294,23 @@ _ns = {"__name__": "__main__", "P": P, "INPUTS": P.get("inputs") or {}, "summary
 try:
     exec(compile(P["program"], "program.py", "exec"), _ns)
 except BaseException:
-    # What the bot needs to fix it: the files the run left, and the end of the newest log.
-    _files = sorted(glob.glob("/tmp/**", recursive=True), key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0)
-    _logs = [p for p in _files if os.path.isfile(p) and p.rsplit(".", 1)[-1] in ("out", "log", "err", "dat", "txt", "lis")]
-    sys.stderr.write("Files in /tmp: " + ", ".join(p[5:] for p in _files if os.path.isfile(p))[-400:] + "\n")
-    if _logs:
+    # What the bot needs to fix it, kept short so the error itself (last) is never cut off: how
+    # the last command ended, and the end of the newest log the program wrote.
+    _files = sorted((p for p in glob.glob("/tmp/**", recursive=True) if os.path.isfile(p)), key=os.path.getmtime)
+    _logs = [p for p in _files if p.rsplit(".", 1)[-1] in ("out", "log", "err")]
+    _say = ["(files in /tmp: " + ", ".join(p[5:] for p in _files)[-200:] + ")"]
+    if _last:
+        _say.append("last command: %s, exit code %d; it printed at the end:\n%s" % (_last["cmd"][:120], _last["code"], (_tail(_last["out"], 8) + "\n" + _tail(_last["err"], 4)).strip()[-450:]))
+    elif _logs:
         with open(_logs[-1], errors="replace") as _f:
-            sys.stderr.write("End of " + _logs[-1] + ":\n" + _tail(_f.read(), 15)[-700:] + "\n")
-    sys.stderr.write(traceback.format_exc()[-900:])
-    sys.exit(1)
+            _say.append("end of " + _logs[-1] + ":\n" + _tail(_f.read(), 8)[-400:])
+    _tb = traceback.format_exc().strip().split("\n")
+    # The frames of this wrapper are noise: keep the program's own lines and the error.
+    _tb = [l for l in _tb if "/input/main.py" not in l and "exec(compile(P[" not in l and set(l.strip()) != {"^"}]
+    sys.stderr.write("\n".join(_say) + "\n" + "\n".join(_tb)[-600:] + "\n")
+    # os._exit: a package's exit hooks (psi4 cleans its scratch) would print after the error.
+    sys.stderr.flush()
+    os._exit(1)
 if not os.path.exists("/output/summary.json"):
     raise SystemExit("The program wrote no result: call summary({...}) with its numbers.")
 with open("/output/summary.json") as _f:
@@ -331,7 +341,7 @@ export const INSTRUMENT_ENGINE: LabEngine = {
   domain: 'instruments',
   title: 'A calibrated instrument',
   description:
-    'Runs a program Reality fetched for this person (fetch_instrument) and that passed its calibration (calibrate_instrument): a circuit simulator, a chemistry code, anything in Debian. params: instrument (its id), files (optional: {name: text}, input files written to /tmp before the program starts, e.g. {"c.cir": "...netlist..."}; no need to nest them in Python strings), program (Python, run in /tmp, that runs the program with run([...]), e.g. out = run(["ngspice", "-b", "c.cir"]).stdout, which on failure raises with the end of what the program printed, parses its output and calls summary({...}) with the numbers; re, os, json, math, np and INPUTS (params.inputs) are there; a Debian package\x27s Python module, e.g. psi4, imports directly; when the program fails, the error lists the files it left in /tmp and the end of the newest log), check (Python defining check(result) that returns (ok, why): it gets the summary dict and must decide whether the numbers are right from an independent computation, e.g. a formula, a bound, a conservation law; it runs without the instrument). The check is proven before the result counts: it must pass the real result and reject an empty one and one with other numbers, it must reject the result with any single number of it changed (so every top-level number is checked; put numbers the check does not judge into a dict under "info": kept, but they count for nothing), and it must not copy the result\x27s numbers. Top-level numbers are evidence a mission criterion names by key, so name them as the criteria do (e.g. cutoff_hz). Only a calibrated instrument runs; list_instruments shows them.',
+    'Runs a program Reality fetched for this person (fetch_instrument) and that passed its calibration (calibrate_instrument): a circuit simulator, a chemistry code, anything in Debian. params: instrument (its id), files (optional: {name: text}, input files written to /tmp before the program starts, e.g. {"c.cir": "...netlist..."}; no need to nest them in Python strings), program (Python, run in /tmp, that runs the program with run([...]), e.g. out = run(["ngspice", "-b", "c.cir"]).stdout, which returns .stdout, .stderr and .returncode and does not raise on a non-zero exit (ngspice exits 1 after a good batch run), parses its output and calls summary({...}) with the numbers; re, os, json, math, np and INPUTS (params.inputs) are there; a Debian package\x27s Python module, e.g. psi4, imports directly; when the program fails, the error lists the files it left in /tmp and the end of the newest log), check (Python defining check(result) that returns (ok, why): it gets the summary dict and must decide whether the numbers are right from an independent computation, e.g. a formula, a bound, a conservation law; it runs without the instrument). The check is proven before the result counts: it must pass the real result and reject an empty one and one with other numbers, it must reject the result with any single number of it changed (so every top-level number is checked; put numbers the check does not judge into a dict under "info": kept, but they count for nothing), and it must not copy the result\x27s numbers. Top-level numbers are evidence a mission criterion names by key, so name them as the criteria do (e.g. cutoff_hz). Only a calibrated instrument runs; list_instruments shows them.',
   params: INSTRUMENT_PARAMS as unknown as z.ZodType<Record<string, unknown>>,
   requires: [],
   check: 'instrument_checked',
