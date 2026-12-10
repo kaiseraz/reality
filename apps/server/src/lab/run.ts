@@ -106,6 +106,14 @@ export async function runLab(
         return { stepId: step.id, status: 'failed', detail: wrote, runId: exec.record.id };
       }
     }
+    if (engine.instrument)
+      await deps.instruments
+        ?.rememberRun?.(
+          taskId,
+          String((params as { instrument?: unknown }).instrument ?? ''),
+          exec.summary,
+        )
+        .catch(() => undefined);
     if (engine.requires.length > 0) await deps.capabilities.recordUse?.(engine.requires);
     // A board that held a draft chip pack's rules is that pack's trial (its review is the other half).
     const packs = (

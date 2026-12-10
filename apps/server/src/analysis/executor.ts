@@ -106,7 +106,8 @@ export interface ExecutorDeps {
   /** Chip rule packs: a board that held a draft pack's rules is recorded as its trial. */
   chipPacks?: Pick<ChipPacks, 'recordTrial'>;
   /** Fetched and calibrated programs a lab run may name (the instrument engine). */
-  instruments?: Pick<Instruments, 'forRun'> & Partial<Pick<Instruments, 'computesWithout'>>;
+  instruments?: Pick<Instruments, 'forRun'> &
+    Partial<Pick<Instruments, 'computesWithout' | 'rememberRun'>>;
   /** Literature, knowledge and cited answers (research-agent steps). */
   research?: Omit<ResearchDeps, 'artifacts' | 'runs' | 'onArtifact' | 'image'>;
 }

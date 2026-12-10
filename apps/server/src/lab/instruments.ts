@@ -135,6 +135,8 @@ export interface Instrument {
   runs: number;
   note: string;
   pythonPaths: string[];
+  /** Precise numbers it printed (probes, calibrations, runs): never a reference for it. */
+  seen: number[];
 }
 
 /** What a run and its check learn about the instrument (written into its result by Reality). */
@@ -195,6 +197,52 @@ export const deviationPct = (got: number, ref: number) =>
   (Math.abs(got - ref) / Math.max(Math.abs(ref), 1e-12)) * 100;
 
 /** A case judged from its three runs: the instrument, the reference, the program without it. */
+const LITERAL = /(?<![A-Za-z_0-9.])\d+\.\d+(?:[eE][-+]?\d+)?|(?<![A-Za-z_0-9.])\d+[eE][-+]?\d+/g;
+
+/** A number as written: its value, significant digits, and the size of its last digit. */
+function literal(tok: string): { value: number; digits: number; ulp: number } {
+  const [mant = '', exp = '0'] = tok.toLowerCase().split('e');
+  const dec = mant.includes('.') ? (mant.split('.')[1] ?? '').length : 0;
+  return {
+    value: Number(tok),
+    digits: mant.replace('.', '').replace(/^0+/, '').length,
+    ulp: 10 ** (Number(exp) - dec),
+  };
+}
+
+/** Magnitudes of numbers precise enough to be recognised again: six significant digits or more. */
+export function preciseNumbers(text: string): number[] {
+  return (text.match(LITERAL) ?? [])
+    .map(literal)
+    .filter((l) => l.digits >= 6)
+    .map((l) => l.value);
+}
+
+/**
+ * Literals in a reference program that are numbers this instrument printed before: a reference
+ * that is the instrument's own earlier output only proves the instrument agrees with itself.
+ */
+export function echoes(code: string, seen: readonly number[]): string[] {
+  const out: string[] = [];
+  for (const tok of code.match(LITERAL) ?? []) {
+    const l = literal(tok);
+    if (l.digits < 6) continue;
+    if (
+      seen.some((s) => Math.abs(Math.abs(s) - l.value) <= Math.min(2 * l.ulp, 1e-6 * Math.abs(s)))
+    )
+      out.push(tok);
+  }
+  return [...new Set(out)];
+}
+
+/** Every finite number in a result, nested ones too. */
+export function allNumbers(v: unknown, out: number[] = []): number[] {
+  if (typeof v === 'number' && Number.isFinite(v)) out.push(v);
+  else if (Array.isArray(v)) for (const x of v) allNumbers(x, out);
+  else if (v && typeof v === 'object') for (const x of Object.values(v)) allNumbers(x, out);
+  return out;
+}
+
 export function judgeCase(
   c: CalibrationCase,
   runs: {
@@ -486,6 +534,7 @@ interface Row {
   runs: number;
   note: string;
   python_paths: string[] | null;
+  seen: number[] | null;
 }
 
 const view = (r: Row): Instrument => ({
@@ -504,6 +553,7 @@ const view = (r: Row): Instrument => ({
   runs: r.runs,
   note: r.note,
   pythonPaths: r.python_paths ?? [],
+  seen: (r.seen ?? []).map(Number),
 });
 
 const stamp = (i: Instrument): InstrumentStamp => ({
@@ -802,13 +852,9 @@ export class Instruments {
       null,
       INSTRUMENT_PROBE,
     );
-    const printed = (
-      out.stdout +
-      (out.ok
-        ? ''
-        : `
-${out.error}`)
-    ).trim();
+    const printed = (out.stdout + (out.ok ? '' : `\n${out.error}`)).trim();
+    // A number seen in a probe is the instrument's own: it cannot come back as a reference.
+    await this.remember(ownerId, id, preciseNumbers(printed));
     return {
       ok: true,
       printed:
@@ -824,6 +870,28 @@ ${out.error}`)
     taskId: string | null = null,
   ): Promise<{ ok: true; instrument: Instrument } | { ok: false; reason: string }> {
     return this.once(`${ownerId ?? ''}/${id}`, () => this.calibrateNow(ownerId, id, cases, taskId));
+  }
+
+  /** Keeps the precise numbers an instrument printed (the latest 3000), so none returns as a reference. */
+  async remember(ownerId: string | null, id: string, numbers: number[]): Promise<void> {
+    const precise = numbers.filter(
+      (n) => Number.isFinite(n) && preciseNumbers(String(n)).length > 0,
+    );
+    if (precise.length === 0) return;
+    await this.deps.pool.query(
+      `UPDATE instruments SET seen = (seen || $3::float8[])[greatest(1, cardinality(seen) + cardinality($3::float8[]) - 2999):]
+        WHERE owner_key = $1 AND id = $2`,
+      [ownerId ?? '', id, precise.slice(-3000)],
+    );
+  }
+
+  /** The same, for a run of a task: its person's instrument. */
+  async rememberRun(taskId: string, id: string, result: unknown): Promise<void> {
+    const { rows } = await this.deps.pool.query<{ owner: string }>(
+      `SELECT coalesce(owner_id, '') AS owner FROM tasks WHERE id = $1`,
+      [taskId],
+    );
+    if (rows[0]) await this.remember(rows[0].owner || null, id, allNumbers(result));
   }
 
   private async calibrateNow(
@@ -862,8 +930,22 @@ ${out.error}`)
             taskId,
           ),
         ]);
-        return judgeCase(c, { instrument, reference, without });
+        const judged = judgeCase(c, { instrument, reference, without });
+        const echoed = echoes(c.reference, inst.seen);
+        return echoed.length && judged.ok
+          ? {
+              ...judged,
+              ok: false,
+              problem: `Its reference holds ${echoed.slice(0, 3).join(', ')}, a number this instrument printed before: a reference must be known without the instrument (a formula, an exact value, a published table), or the instrument only agrees with itself.`,
+            }
+          : judged;
       }),
+    );
+    // What it printed now is known from now on, for the next calibration.
+    await this.remember(
+      ownerId,
+      id,
+      allNumbers(results.map((r) => r.keys.map((k) => k.instrument))),
     );
     const passed = results.every((r) => r.ok);
     const { rows } = await this.deps.pool.query<Row>(

@@ -9,9 +9,11 @@ import { getLabEngine } from '../src/lab/engines.ts';
 import {
   CalibrationInput,
   dockerfile,
+  echoes,
   imageTag,
   InstrumentFetch,
   judgeCase,
+  preciseNumbers,
   pythonPaths,
   type CalibrationCase,
 } from '../src/lab/instruments.ts';
@@ -42,6 +44,15 @@ const kase = (over: Partial<CalibrationCase> = {}): CalibrationCase => ({
 const ran = (summary: unknown, ok = true) => ({ ok, summary, error: ok ? '' : 'Traceback' });
 
 describe('instruments (spec)', () => {
+  it('knows a reference that is the instrument talking to itself, and a formula that is not', () => {
+    const seen = [-76.02705351276106, -0.320336594278575];
+    expect(echoes('summary({"e": -76.0270535})', seen)).toEqual(['76.0270535']);
+    expect(echoes('r = 1.5\nsummary({"e": 4 * (r**-12 - r**-6)})', seen)).toEqual([]);
+    // Published values to five digits, and exact ones, are no echo.
+    expect(echoes('summary({"e": -1.1167, "h": -0.5})', [-1.116714, -0.5])).toEqual([]);
+    expect(preciseNumbers('E = -0.320336594278575, r = 1.5, n 12')).toEqual([0.320336594278575]);
+  });
+
   it('builds from Debian main only, and refuses anything that is not a package name', () => {
     expect(dockerfile(['ngspice'])).toMatch(/FROM debian:bookworm-slim/);
     expect(dockerfile(['ngspice'])).toMatch(
@@ -617,6 +628,28 @@ def check(r):
     expect(fcc.sim?.status, fcc.sim?.detail).toBe('done');
     expect(Number(fcc.s.e_atom)).toBeLessThan(-6);
     expect(fcc.checks[0]?.status, fcc.checks[0]?.detail).toBe('passed');
+
+    // A number the instrument printed in a probe cannot come back as a calibration reference.
+    const seen = await runtime.instruments.probe(
+      null,
+      'lammps',
+      'print(run(["lmp", "-in", "in.lj", "-log", "none"]).stdout)',
+      lammps(dimer(1.2), { e_12: 'pe' }).files,
+    );
+    const printed = seen.ok ? (/e_12 = (-?[0-9.]+)/.exec(seen.printed)?.[1] ?? '') : '';
+    expect(printed).toMatch(/^-0\.\d{6,}/);
+    const echoed = await runtime.instruments.calibrate(null, 'lammps', [
+      ...cases.slice(0, 2),
+      {
+        name: 'pair energy at r = 1.2',
+        ...lammps(dimer(1.2), { e_12: 'pe' }),
+        reference: `summary({"e_12": ${printed}})`,
+        tolerance_pct: 0.001,
+        source: 'an independent scan',
+      },
+    ]);
+    expect(echoed.ok && echoed.instrument.status).toBe('failed');
+    expect(echoed.ok && echoed.instrument.note).toMatch(/a number this instrument printed before/);
   }, 900_000);
 
   it('takes input files as given, and says why the program failed', async () => {

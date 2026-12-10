@@ -43,6 +43,12 @@ need the person's approval.
 - **The program without the instrument.** If it still gets the reference answer, it computed the
   answer itself, and the case calibrates nothing.
 
+A reference must be known without the instrument. Reality keeps the precise numbers each
+instrument has printed (in probes, calibrations and runs); a reference program that holds one of
+them as a literal is refused, because the instrument would only agree with itself. In an
+evaluation a bot did exactly that, calling psi4's own energy "an independent scan". A formula
+computed in the reference program, an exact value or a published value to five digits is fine.
+
 Every case must hit its reference within its tolerance, and each case must name its source. Only
 then is the instrument `calibrated`. A failed calibration says which case was off and by how
 much.

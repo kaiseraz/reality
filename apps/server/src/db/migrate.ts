@@ -888,6 +888,11 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
     id: '0038_instrument_python_paths',
     sql: `ALTER TABLE instruments ADD COLUMN python_paths text[] NOT NULL DEFAULT '{}';`,
   },
+  {
+    // The precise numbers an instrument printed, so none comes back as a calibration reference.
+    id: '0039_instrument_seen',
+    sql: `ALTER TABLE instruments ADD COLUMN seen float8[] NOT NULL DEFAULT '{}';`,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {
