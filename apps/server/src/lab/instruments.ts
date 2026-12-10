@@ -425,10 +425,13 @@ literals = [float(t) for t in re.findall(r"(?<![A-Za-z_0-9.])\d+\.\d+(?:[eE][-+]
 copied = []
 for k, v in data.items():
     if isinstance(v, (int, float)) and not isinstance(v, bool) and v != 0 and sig_digits(v) >= 4:
-        if any(abs(abs(v) - t) <= 5e-4 * abs(v) for t in literals):
-            copied.append(k)
+        hit = [t for t in literals if abs(abs(v) - t) <= 5e-4 * abs(v)]
+        if hit:
+            copied.append("%s = %s holds %s" % (k, ("%.8g" % v), ("%.10g" % hit[0])))
 if copied:
-    mismatches.append({"problem": "the check copies the result's own numbers instead of computing them", "expected": "an independent computation", "claimed": ", ".join(copied)})
+    # A number the check already holds says only that the run repeated itself: an earlier run's
+    # output, or a value remembered, is no reference. What counts is what must hold for it.
+    mismatches.append({"problem": "the check holds the result's own numbers instead of judging them (" + "; ".join(copied[:3]) + "): a value from an earlier run is no reference. Judge each number by what must hold: recompute it from what the result keeps under info (coordinates, vectors, spectra), a law or bound (variational, conservation, symmetry, a limit), or a run of a second calibrated instrument; put numbers you cannot judge under info", "expected": "an independent judgement", "claimed": ", ".join(c.split(" = ")[0] for c in copied)})
 numbers = [k for k, v in data.items() if isinstance(v, (int, float)) and not isinstance(v, bool)]
 if not numbers:
     mismatches.append({"problem": "the result has no numbers to check", "expected": "summary({...}) with numbers", "claimed": list(data)[:6]})

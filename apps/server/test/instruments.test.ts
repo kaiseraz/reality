@@ -374,7 +374,10 @@ def check(r):
       check: 'def check(r):\n    return abs(r.get("fc", 0) - 1026.13) < 1, "same as before"',
     });
     expect(copied.checks[0]?.status).toBe('failed');
-    expect(copied.checks[0]?.detail).toMatch(/copies the result/);
+    expect(copied.checks[0]?.detail).toMatch(
+      /holds the result.s own numbers instead of judging them \(fc = 1026\.\d+ holds 1026\.13\)/,
+    );
+    expect(copied.checks[0]?.detail).toMatch(/a value from an earlier run is no reference/);
 
     const rejects = await run({
       ...filter,
