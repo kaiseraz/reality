@@ -33,6 +33,11 @@ privileges, uid 10001, limits. An image over 3 GB is refused.
 New sources, such as conda-forge or vendor images, would each be a decision of their own and
 need the person's approval.
 
+Decided on 10 December 2026, when the person left the choice to Reality: Debian stays the only
+source. All three domains so far (ngspice, psi4, LAMMPS) run from it. Its versions are older
+than the ones models know; the probes and the name hints of §4 answer that, while a second
+source would add a supply chain whose signatures and pins Reality does not check yet.
+
 ### 2. Calibrate before anything counts
 
 `calibrate_instrument` takes three to eight cases. Each case is run three ways:
