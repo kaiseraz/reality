@@ -145,6 +145,8 @@ export interface InstrumentStamp {
   image_id: string;
   calibrated_at: string | null;
   cases: number;
+  /** The quantities its calibration proved, case by case: what a run of it may be trusted for. */
+  calibrated_for?: string[];
   python_paths: string[];
 }
 
@@ -444,7 +446,8 @@ if fn is not None:
         if blind:
             mismatches.append({"problem": "the check does not look at " + ", ".join(blind[:6]) + " (put numbers it does not judge under info)", "expected": "reject", "claimed": "passed"})
 note =(("instrument %s (%s), " % (inst.get("id"), ", ".join(inst.get("pins") or []))) +
-        ("%d numbers checked" % len(numbers)) + ((": " + why_real) if why_real else ""))
+        ("%d numbers checked" % len(numbers)) + ((": " + why_real) if why_real else "") +
+        ("; calibrated for " + "; ".join(inst.get("calibrated_for"))[:300] if inst.get("calibrated_for") else ""))
 if mismatches:
     note = "; ".join(m["problem"] + (" (" + str(m["claimed"]) + ")" if m.get("claimed") not in (None, "passed") else "") for m in mismatches[:4])
 verdict(not mismatches, len(numbers), 0.0, mismatches, note)
@@ -498,6 +501,7 @@ const stamp = (i: Instrument): InstrumentStamp => ({
   calibrated_at: i.calibratedAt,
   python_paths: i.pythonPaths,
   cases: i.calibration.length,
+  calibrated_for: i.calibration.map((c) => `${c.name}: ${c.keys.map((k) => k.key).join(', ')}`),
 });
 
 type Docker = (

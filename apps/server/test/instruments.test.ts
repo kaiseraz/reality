@@ -354,6 +354,7 @@ def check(r):
     expect(s.instrument).toMatchObject({ id: 'ngspice', status: 'calibrated' });
     expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
     expect(checks[0]?.detail).toMatch(/corner 1026\.\d Hz/);
+    expect(checks[0]?.detail).toMatch(/calibrated for RC low-pass corner: /);
     // What worked is kept for the bots after it: this version's interface, as it ran.
     const worked = await runtime.instruments.worked(null, 'ngspice');
     expect(worked).toHaveLength(1);
