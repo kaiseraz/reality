@@ -249,6 +249,83 @@ const lammps = (setup: string, keys: Record<string, string>) => ({
 const dimer = (r: number) =>
   `boundary f f f\nregion box block -5 5 -5 5 -5 5\ncreate_box 1 box\ncreate_atoms 1 single 0 0 0\ncreate_atoms 1 single ${r} 0 0`;
 /**
+ * A least-squares fit in R: the rows go in as data.csv, lm() fits the formula, and the
+ * coefficients come back in the order of `keys` with fifteen digits.
+ */
+const rFit = (header: string, rows: number[][], formula: string, keys: string[]) => ({
+  files: {
+    'data.csv': [header, ...rows.map((r) => r.join(','))].join('\n') + '\n',
+    'fit.R': `d <- read.csv("data.csv")\nf <- lm(${formula}, data = d)\ncat(sprintf("%.15e", coef(f)), sep = "\\n")\n`,
+  },
+  program: [
+    'b = [float(v) for v in run(["Rscript", "fit.R"]).stdout.split()]',
+    `summary(dict(zip(${JSON.stringify(keys)}, b)))`,
+  ].join('\n'),
+});
+// NIST StRD linear regression, https://www.itl.nist.gov/div898/strd/lls/lls.shtml
+const NORRIS: [number, number][] = [
+  [0.1, 0.2],
+  [338.8, 337.4],
+  [118.1, 118.2],
+  [888.0, 884.6],
+  [9.2, 10.1],
+  [228.1, 226.5],
+  [668.5, 666.3],
+  [998.5, 996.3],
+  [449.1, 448.6],
+  [778.9, 777.0],
+  [559.2, 558.2],
+  [0.3, 0.4],
+  [0.1, 0.6],
+  [778.1, 775.5],
+  [668.8, 666.9],
+  [339.3, 338.0],
+  [448.9, 447.5],
+  [10.8, 11.6],
+  [557.7, 556.0],
+  [228.3, 228.1],
+  [998.0, 995.8],
+  [888.8, 887.6],
+  [119.6, 120.2],
+  [0.3, 0.3],
+  [0.6, 0.3],
+  [557.6, 556.8],
+  [339.3, 339.1],
+  [888.0, 887.2],
+  [998.5, 999.0],
+  [778.9, 779.0],
+  [10.2, 11.1],
+  [117.6, 118.3],
+  [228.9, 229.2],
+  [668.4, 669.1],
+  [449.2, 448.9],
+  [0.2, 0.5],
+];
+const LONGLEY: number[][] = [
+  [60323, 83.0, 234289, 2356, 1590, 107608, 1947],
+  [61122, 88.5, 259426, 2325, 1456, 108632, 1948],
+  [60171, 88.2, 258054, 3682, 1616, 109773, 1949],
+  [61187, 89.5, 284599, 3351, 1650, 110929, 1950],
+  [63221, 96.2, 328975, 2099, 3099, 112075, 1951],
+  [63639, 98.1, 346999, 1932, 3594, 113270, 1952],
+  [64989, 99.0, 365385, 1870, 3547, 115094, 1953],
+  [63761, 100.0, 363112, 3578, 3350, 116219, 1954],
+  [66019, 101.2, 397469, 2904, 3048, 117388, 1955],
+  [67857, 104.6, 419180, 2822, 2857, 118734, 1956],
+  [68169, 108.4, 442769, 2936, 2798, 120445, 1957],
+  [66513, 110.8, 444546, 4681, 2637, 121950, 1958],
+  [68655, 112.6, 482704, 3813, 2552, 123366, 1959],
+  [69564, 114.2, 502601, 3931, 2514, 125368, 1960],
+  [69331, 115.7, 518173, 4806, 2572, 127852, 1961],
+  [70551, 116.9, 554894, 4007, 2827, 130081, 1962],
+];
+const PONTIUS_Y = [
+  0.11019, 0.21956, 0.32949, 0.43899, 0.54803, 0.65694, 0.76562, 0.87487, 0.98292, 1.09146, 1.20001,
+  1.30822, 1.41599, 1.52399, 1.63194, 1.73947, 1.84646, 1.95392, 2.06128, 2.16844, 0.11052, 0.22018,
+  0.32939, 0.43886, 0.54798, 0.65739, 0.76596, 0.87474, 0.983, 1.0915, 1.20004, 1.30818, 1.41613,
+  1.52408, 1.63159, 1.73965, 1.84696, 1.95445, 2.06177, 2.16829,
+];
+/**
  * An equilibrium lattice constant from GPAW (plane waves, PBE): five strained cells around a
  * guess, an equation of state through their energies, and a from the volume at its minimum.
  */
@@ -761,6 +838,92 @@ def check(r):
     },
     1_800_000,
   );
+
+  it('works for statistics too: R hits NIST certified regressions, then a fit counts', async () => {
+    const got = await runtime.instruments.fetch(null, 'bot-e', {
+      id: 'rstats',
+      packages: ['r-base-core'],
+      purpose: 'statistics: least squares and models in R',
+    });
+    expect(got.ok, got.ok ? '' : got.reason).toBe(true);
+    const nist = 'NIST StRD linear regression, certified values (itl.nist.gov/div898/strd)';
+    const wampler = Array.from({ length: 21 }, (_, x) => [
+      1 + x + x ** 2 + x ** 3 + x ** 4 + x ** 5,
+      x,
+    ]);
+    const cases: CalibrationCase[] = [
+      {
+        name: 'Norris, a straight line (lower difficulty)',
+        ...rFit('y,x', NORRIS, 'y ~ x', ['b0', 'b1']),
+        reference: 'summary({"b0": -0.262323073774029, "b1": 1.00211681802045})',
+        tolerance_pct: 1e-6,
+        source: `${nist}: Norris`,
+      },
+      {
+        name: 'Longley, six collinear predictors (higher difficulty)',
+        ...rFit('y,x1,x2,x3,x4,x5,x6', LONGLEY, 'y ~ .', [
+          'b0',
+          'b1',
+          'b2',
+          'b3',
+          'b4',
+          'b5',
+          'b6',
+        ]),
+        reference:
+          'summary({"b0": -3482258.63459582, "b1": 15.0618722713733, "b6": 1829.15146461355})',
+        tolerance_pct: 1e-5,
+        source: `${nist}: Longley`,
+      },
+      {
+        name: 'Wampler1, an exact fifth-degree polynomial',
+        ...rFit('y,x', wampler, 'y ~ x + I(x^2) + I(x^3) + I(x^4) + I(x^5)', [
+          'b0',
+          'b1',
+          'b2',
+          'b3',
+          'b4',
+          'b5',
+        ]),
+        // y = 1 + x + ... + x^5 exactly, so every coefficient is one.
+        reference: 'summary({"b0": 1.0, "b3": 1.0, "b5": 1.0})',
+        tolerance_pct: 1e-5,
+        source: `${nist}: Wampler1`,
+      },
+    ];
+    const out = await runtime.instruments.calibrate(null, 'rstats', cases);
+    expect(out.ok && out.instrument.status, out.ok ? out.instrument.note : out.reason).toBe(
+      'calibrated',
+    );
+
+    // Pontius (load cell calibration): the check proves least squares without R. The residual
+    // of the best fit stands at right angles to every column, so X^T r is zero up to rounding.
+    const rows = PONTIUS_Y.map((y, i) => [y, 150_000 * ((i % 20) + 1)]);
+    const fit = await run({
+      instrument: 'rstats',
+      ...rFit('y,x', rows, 'y ~ x + I(x^2)', ['b0', 'b1', 'b2']),
+      check: `
+def check(r):
+    ys = ${JSON.stringify(PONTIUS_Y)}
+    xs = [150000 * (i % 20 + 1) for i in range(len(ys))]
+    b = [r.get("b0"), r.get("b1"), r.get("b2")]
+    if any(not isinstance(v, (int, float)) for v in b):
+        return False, "b0, b1 and b2 are not all there"
+    res = [y - (b[0] + b[1] * x + b[2] * x * x) for x, y in zip(xs, ys)]
+    ny = math.sqrt(sum(y * y for y in ys))
+    for k in range(3):
+        col = [x ** k for x in xs]
+        g = sum(c * e for c, e in zip(col, res))
+        if abs(g) > 1e-6 * math.sqrt(sum(c * c for c in col)) * ny:
+            return False, "the residual is not orthogonal to x^%d (X^T r = %.3g): not the least-squares fit" % (k, g)
+    return True, "the residual is orthogonal to 1, x and x^2: the least-squares fit"
+`,
+    });
+    expect(fit.sim?.status, fit.sim?.detail).toBe('done');
+    expect(fit.checks[0]?.status, fit.checks[0]?.detail).toBe('passed');
+    // And it is the certified one.
+    expect(Number(fit.s.b2)).toBeCloseTo(-0.316081871345029e-14, 22);
+  }, 900_000);
 
   it('takes input files as given, and says why the program failed', async () => {
     const netlist =
