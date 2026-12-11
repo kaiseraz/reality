@@ -248,6 +248,32 @@ const lammps = (setup: string, keys: Record<string, string>) => ({
 });
 const dimer = (r: number) =>
   `boundary f f f\nregion box block -5 5 -5 5 -5 5\ncreate_box 1 box\ncreate_atoms 1 single 0 0 0\ncreate_atoms 1 single ${r} 0 0`;
+/**
+ * An equilibrium lattice constant from GPAW (plane waves, PBE): five strained cells around a
+ * guess, an equation of state through their energies, and a from the volume at its minimum.
+ */
+const gpawLattice = (
+  key: string,
+  crystal: string,
+  structure: string,
+  guess: number,
+  opts: { kpts: number; metal?: boolean } = { kpts: 4 },
+) =>
+  [
+    'import numpy as np',
+    'from ase.build import bulk',
+    'from ase.eos import EquationOfState',
+    'from gpaw import GPAW, PW',
+    'vols, ens = [], []',
+    `for a in ${guess} * np.linspace(0.97, 1.03, 5):`,
+    `    at = bulk("${crystal}", "${structure}", a=a)`,
+    `    at.calc = GPAW(mode=PW(350), xc="PBE", kpts=(${opts.kpts}, ${opts.kpts}, ${opts.kpts}), txt=None${opts.metal ? ', occupations={"name": "fermi-dirac", "width": 0.1}' : ''})`,
+    '    ens.append(at.get_potential_energy())',
+    '    vols.append(at.get_volume())',
+    'v0, e0, B = EquationOfState(vols, ens).fit()',
+    // Both fcc and diamond primitive cells hold a^3 / 4.
+    `summary({"${key}": (4 * v0) ** (1 / 3), "info": {"v0": v0, "e0": e0}})`,
+  ].join('\n');
 
 const CASES: CalibrationCase[] = [
   {
@@ -673,6 +699,68 @@ def check(r):
     expect(echoed.ok && echoed.instrument.status).toBe('failed');
     expect(echoed.ok && echoed.instrument.note).toMatch(/a number this instrument printed before/);
   }, 900_000);
+
+  // Opt-in: RUN_DFT_TESTS=1 (a 1.2 GB image from Debian, then about five minutes on two cpus).
+  it.skipIf(process.env.RUN_DFT_TESTS !== '1')(
+    'works for materials too: GPAW hits published PBE lattice constants, then a crystal counts',
+    async () => {
+      const got = await runtime.instruments.fetch(null, 'bot-d', {
+        id: 'gpaw',
+        packages: ['gpaw'],
+        purpose: 'density functional theory: energies and lattice constants of crystals',
+      });
+      expect(got.ok, got.ok ? '' : got.reason).toBe(true);
+      const table =
+        'Haas, Tran and Blaha, Phys. Rev. B 79, 085104 (2009), table: PBE lattice constants';
+      const cases: CalibrationCase[] = [
+        {
+          name: 'silicon, diamond structure',
+          program: gpawLattice('a_si', 'Si', 'diamond', 5.47),
+          reference: 'summary({"a_si": 5.469})',
+          tolerance_pct: 1,
+          source: table,
+        },
+        {
+          name: 'diamond',
+          program: gpawLattice('a_c', 'C', 'diamond', 3.57),
+          reference: 'summary({"a_c": 3.574})',
+          tolerance_pct: 1,
+          source: table,
+        },
+        {
+          name: 'aluminium, fcc',
+          program: gpawLattice('a_al', 'Al', 'fcc', 4.04, { kpts: 6, metal: true }),
+          reference: 'summary({"a_al": 4.040})',
+          tolerance_pct: 1,
+          source: table,
+        },
+      ];
+      const out = await runtime.instruments.calibrate(null, 'gpaw', cases);
+      expect(out.ok && out.instrument.status, out.ok ? out.instrument.note : out.reason).toBe(
+        'calibrated',
+      );
+
+      // A crystal no calibration case is: germanium. Its check judges the lattice constant by the
+      // volume the run kept, and by where PBE puts it (above experiment, 5.658 A, by 1 to 3 %).
+      const ge = await run({
+        instrument: 'gpaw',
+        program: gpawLattice('lattice_constant_angstrom', 'Ge', 'diamond', 5.76),
+        check: `
+def check(r):
+    a = r.get("lattice_constant_angstrom", 0)
+    v0 = r.get("info", {}).get("v0", 0)
+    if abs((4 * v0) ** (1 / 3) - a) > 1e-6:
+        return False, "a does not follow from the volume"
+    if not (5.658 * 1.01 < a < 5.658 * 1.03):
+        return False, "a = %s is not where PBE puts germanium" % a
+    return True, "a follows from the volume and PBE overestimates as it should"
+`,
+      });
+      expect(ge.sim?.status, ge.sim?.detail).toBe('done');
+      expect(ge.checks[0]?.status, ge.checks[0]?.detail).toBe('passed');
+    },
+    1_800_000,
+  );
 
   it('takes input files as given, and says why the program failed', async () => {
     const netlist =

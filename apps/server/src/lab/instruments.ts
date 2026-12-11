@@ -445,6 +445,9 @@ export const INSTRUMENT_PARAMS = z.object({
   _instrument: z.unknown().optional(),
 });
 
+/** What a run and a calibration case may use: the same, so a case that runs as a run calibrates. */
+const INSTRUMENT_LIMITS = { cpus: 2, pids: 256, timeoutMs: 600_000, memoryMb: 2048, tmpMb: 1024 };
+
 export const INSTRUMENT_ENGINE: LabEngine = {
   name: 'instrument',
   domain: 'instruments',
@@ -458,7 +461,7 @@ export const INSTRUMENT_ENGINE: LabEngine = {
     "Runs the run's own check without the instrument and proves it first: it must pass the result, reject an empty result, one with other numbers and one with any single number changed, and not copy the result's numbers. The instrument must have been calibrated.",
   body: INSTRUMENT_BODY,
   instrument: true,
-  limits: { cpus: 2, pids: 256, timeoutMs: 600_000, memoryMb: 2048, tmpMb: 1024 },
+  limits: INSTRUMENT_LIMITS,
 };
 
 export const INSTRUMENT_CHECK: Check = {
@@ -853,7 +856,8 @@ export class Instruments {
           _instrument: { calibrating: true, python_paths: pythonPaths },
         }) + body,
       ...(image ? { image } : {}),
-      limits: { timeoutMs: 300_000, memoryMb: 2048, cpus: 2, pids: 256, tmpMb: 1024 },
+      // As long as a run may take: a case that would pass as a run must not time out here.
+      limits: INSTRUMENT_LIMITS,
     });
     await exec.result.cleanup();
     const ok = exec.result.status === 'succeeded';
@@ -864,7 +868,10 @@ export class Instruments {
       error: ok
         ? ''
         : tail(
-            exec.result.stderr.trim() || `${exec.result.status}, exit code ${exec.result.exitCode}`,
+            exec.result.status === 'timed_out'
+              ? `timed out after ${INSTRUMENT_LIMITS.timeoutMs / 60_000} minutes (the three ways of a case run at once and share the cpus): make the case smaller, e.g. fewer points, a coarser grid, a smaller basis`
+              : exec.result.stderr.trim() ||
+                  `${exec.result.status}, exit code ${exec.result.exitCode}`,
             500,
           ),
     };

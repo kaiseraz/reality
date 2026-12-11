@@ -34,7 +34,7 @@ New sources, such as conda-forge or vendor images, would each be a decision of t
 need the person's approval.
 
 Decided on 10 December 2026, when the person left the choice to Reality: Debian stays the only
-source. All three domains so far (ngspice, psi4, LAMMPS) run from it. Its versions are older
+source. All four domains so far (ngspice, psi4, LAMMPS, GPAW) run from it. Its versions are older
 than the ones models know; the probes and the name hints of §4 answer that, while a second
 source would add a supply chain whose signatures and pins Reality does not check yet.
 
@@ -57,6 +57,15 @@ computed in the reference program, an exact value or a published value to five d
 Every case must hit its reference within its tolerance, and each case must name its source. Only
 then is the instrument `calibrated`. A failed calibration says which case was off and by how
 much.
+
+A case runs with the same limits as a run (ten minutes, two cpus): a case that would pass as a
+run must not time out while calibrating. One that does is told to shrink (fewer points, a
+coarser grid, a smaller basis). GPAW was the first to need it: three published PBE lattice
+constants (Si, C, Al; Haas, Tran and Blaha 2009) at 1 % take about five minutes in all.
+
+Every run container carries its deadline as a label. The kill at a run's limit comes from the
+server; a server that died mid-run left two GPAW cases computing for 17 hours. Any later run
+now first stops containers past their deadline.
 
 ### 3. A run counts only with a proven check
 
