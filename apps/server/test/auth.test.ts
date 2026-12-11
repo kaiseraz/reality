@@ -253,4 +253,61 @@ describe('accounts and access control', () => {
       401,
     );
   });
+
+  it('changes one’s own password only with the current one, and ends every other session', async () => {
+    const login = () => app.inject({ method: 'POST', url: '/api/auth/login', payload: MEMBER });
+    const [laptop, phone] = [cookieOf(await login()), cookieOf(await login())];
+    const change = (cookie: string, payload: object) =>
+      app.inject({ method: 'POST', url: '/api/auth/password', headers: as(cookie), payload });
+
+    const wrong = await change(laptop, { current: 'not-the-password', password: 'a-new-long-one' });
+    expect(wrong.statusCode).toBe(403);
+    const weak = await change(laptop, { current: MEMBER.password, password: 'short' });
+    expect(weak.statusCode).toBe(400);
+
+    const ok = await change(laptop, { current: MEMBER.password, password: 'member-new-password' });
+    expect(ok.statusCode).toBe(200);
+    // This browser goes on with a new session; the other one is signed out.
+    const fresh = cookieOf(ok);
+    expect((await app.inject({ url: '/api/tasks', headers: as(fresh) })).statusCode).toBe(200);
+    expect((await app.inject({ url: '/api/tasks', headers: as(phone) })).statusCode).toBe(401);
+    expect((await login()).statusCode).toBe(401);
+    MEMBER.password = 'member-new-password';
+    expect((await login()).statusCode).toBe(200);
+  });
+
+  it('lets an admin set a forgotten password anew, and nobody else', async () => {
+    const users = (await app.inject({ url: '/api/auth/users', headers: as(adminCookie) })).json<
+      { id: string; email: string }[]
+    >();
+    const member = users.find((u) => u.email === MEMBER.email);
+    expect(member).toBeDefined();
+    const memberSession = cookieOf(
+      await app.inject({ method: 'POST', url: '/api/auth/login', payload: MEMBER }),
+    );
+    const reset = (cookie: string, id: string) =>
+      app.inject({
+        method: 'POST',
+        url: `/api/auth/users/${id}/password`,
+        headers: as(cookie),
+        payload: { password: 'set-by-the-admin' },
+      });
+
+    expect((await reset(memberSession, member!.id)).statusCode).toBe(403);
+    expect((await reset(adminCookie, '00000000-0000-4000-8000-000000000000')).statusCode).toBe(404);
+    expect((await reset(adminCookie, member!.id)).statusCode).toBe(200);
+    expect((await app.inject({ url: '/api/tasks', headers: as(memberSession) })).statusCode).toBe(
+      401,
+    );
+    const back = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { email: MEMBER.email, password: 'set-by-the-admin' },
+    });
+    expect(back.statusCode).toBe(200);
+    // The admin's own session was not touched.
+    expect((await app.inject({ url: '/api/tasks', headers: as(adminCookie) })).statusCode).toBe(
+      200,
+    );
+  });
 });

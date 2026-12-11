@@ -33,6 +33,7 @@
     "setup": "docker compose up -d --wait postgres && docker build -t reality-sandbox-python:dev sandbox/python && docker build -t reality-sandbox-node:dev sandbox/node",
     "eval": "npm run eval --workspace @reality/server",
     "check:model": "npm run check:model --workspace @reality/server",
+    "reset-password": "npm run reset-password --workspace @reality/server --",
     "eval:design": "npm run eval:design --workspace @reality/server --",
     "gen:pcb": "npm run gen:pcb --workspace @reality/server",
     "eval:desktop": "npm run eval:desktop --workspace @reality/server --",

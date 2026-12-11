@@ -5797,3 +5797,26 @@ body.bench-max .app {
 .pcb-render.paper {
   background: #f5f4ef;
 }
+.password-change {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 4px;
+}
+.password-change input {
+  height: 30px;
+  font-size: 12px;
+}
+.password-change .hint {
+  font-size: 12px;
+}
+.password-change-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.password-change-actions button {
+  width: auto;
+  height: 28px;
+  font-size: 12px;
+}

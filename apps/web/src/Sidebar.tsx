@@ -524,6 +524,7 @@ export function Sidebar({
                   </button>
                 ))}
               </div>
+              {onLogout && <PasswordChange />}
               {onLogout && (
                 <button className="nav-link" onClick={onLogout}>
                   <Icon name="logout" /> Sign out
@@ -534,5 +535,89 @@ export function Sidebar({
         </div>
       </div>
     </aside>
+  );
+}
+
+/** One's own password, in the account menu: the current one, then the new one twice. */
+function PasswordChange() {
+  const [open, setOpen] = useState(false);
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [again, setAgain] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+
+  if (!open) {
+    return (
+      <button className="nav-link" onClick={() => setOpen(true)}>
+        <Icon name="lock" /> Change password
+      </button>
+    );
+  }
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (next !== again) {
+      setNote({ ok: false, text: 'The two new passwords differ.' });
+      return;
+    }
+    setBusy(true);
+    setNote(null);
+    try {
+      await api.changePassword(current, next);
+      setCurrent('');
+      setNext('');
+      setAgain('');
+      setNote({ ok: true, text: 'Changed. Other browsers are signed out.' });
+    } catch (err) {
+      setNote({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="password-change" onSubmit={(e) => void submit(e)}>
+      <input
+        type="password"
+        aria-label="Current password"
+        placeholder="Current password"
+        autoComplete="current-password"
+        required
+        value={current}
+        onChange={(e) => setCurrent(e.target.value)}
+      />
+      <input
+        type="password"
+        aria-label="New password"
+        placeholder="New password, 10+ chars"
+        autoComplete="new-password"
+        required
+        minLength={10}
+        value={next}
+        onChange={(e) => setNext(e.target.value)}
+      />
+      <input
+        type="password"
+        aria-label="New password again"
+        placeholder="New password again"
+        autoComplete="new-password"
+        required
+        minLength={10}
+        value={again}
+        onChange={(e) => setAgain(e.target.value)}
+      />
+      {note && (
+        <span className={`hint tone-${note.ok ? 'ok' : 'bad'}`} role={note.ok ? 'status' : 'alert'}>
+          {note.text}
+        </span>
+      )}
+      <div className="password-change-actions">
+        <button type="button" onClick={() => setOpen(false)}>
+          Close
+        </button>
+        <button type="submit" className="btn-primary" disabled={busy}>
+          {busy ? 'Please wait…' : 'Change'}
+        </button>
+      </div>
+    </form>
   );
 }

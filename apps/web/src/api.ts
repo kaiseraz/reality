@@ -460,6 +460,10 @@ export const api = {
   login: (email: string, password: string) =>
     post('/api/auth/login', { email, password }).then((r) => json<unknown>(r)),
   logout: () => post('/api/auth/logout').then((r) => json<unknown>(r)),
+  changePassword: (current: string, password: string) =>
+    post('/api/auth/password', { current, password }).then((r) => json<unknown>(r)),
+  setUserPassword: (id: string, password: string) =>
+    post(`/api/auth/users/${id}/password`, { password }).then((r) => json<unknown>(r)),
   users: () => fetch('/api/auth/users').then((r) => json<Account[]>(r)),
   addUser: (email: string, password: string, role: 'admin' | 'member') =>
     post('/api/auth/users', { email, password, role }).then((r) => json<Account>(r)),

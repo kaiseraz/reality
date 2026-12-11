@@ -305,7 +305,8 @@ export async function runResearch(
     return {
       stepId: step.id,
       status: 'not_executed',
-      detail: 'Writing a cited answer needs an AI model (set META_MODEL_API_KEY).',
+      detail:
+        'Writing a cited answer needs an AI model (set KIMI_API_KEY, or another model key, in .env).',
     };
   }
   const found = await sourcesFrom(deps.artifacts, taskId, step.dependsOn);

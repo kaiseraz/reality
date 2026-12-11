@@ -18,6 +18,8 @@ const Credentials = z.object({
   password: z.string().min(1).max(200),
 });
 const NewUser = Credentials.extend({ role: z.enum(['admin', 'member']).default('member') });
+const NewPassword = z.object({ password: z.string().min(1).max(200) });
+const PasswordChange = NewPassword.extend({ current: z.string().min(1).max(200) });
 
 export function readCookie(
   req: { headers: { cookie?: string | undefined } },
@@ -167,6 +169,61 @@ export function registerAuth(app: FastifyInstance, config: Config, auth: AuthSer
   app.get('/api/auth/users', async (req, reply) => {
     if (req.user?.role !== 'admin') return reply.code(403).send({ error: 'forbidden' });
     return auth.listUsers();
+  });
+
+  const authFailure = (reply: FastifyReply, err: AuthError) =>
+    reply
+      .code(
+        err.code === 'weak_password'
+          ? 400
+          : err.code === 'not_found'
+            ? 404
+            : err.code === 'invalid_credentials'
+              ? 403
+              : 409,
+      )
+      .send({ error: err.code, message: err.message });
+
+  // One's own password, with the current one. All sessions end; this browser gets a new one.
+  app.post('/api/auth/password', async (req, reply) => {
+    if (!enabled) return reply.code(404).send({ error: 'not_found' });
+    if (!req.user) return reply.code(401).send({ error: 'unauthenticated' });
+    const { current, password } = PasswordChange.parse(req.body);
+    const key = `password|${req.user.id}|${req.ip}`;
+    if (limiter.blocked(key)) {
+      return reply
+        .code(429)
+        .send({ error: 'too_many_attempts', message: 'Too many attempts. Try again later.' });
+    }
+    try {
+      await auth.changePassword(req.user.id, current, password);
+    } catch (err) {
+      if (err instanceof AuthError) {
+        if (err.code === 'invalid_credentials') limiter.fail(key);
+        return authFailure(reply, err);
+      }
+      throw err;
+    }
+    limiter.reset(key);
+    setSessionCookie(reply, config, await auth.createSession(req.user.id), SESSION_MAX_AGE_S);
+    return { ok: true };
+  });
+
+  // An admin sets a new password for an account whose owner forgot it (Reality sends no mail).
+  app.post('/api/auth/users/:id/password', async (req, reply) => {
+    if (req.user?.role !== 'admin') return reply.code(403).send({ error: 'forbidden' });
+    const { id } = req.params as { id: string };
+    const { password } = NewPassword.parse(req.body);
+    try {
+      await auth.setPassword(id, password);
+    } catch (err) {
+      if (err instanceof AuthError) return authFailure(reply, err);
+      throw err;
+    }
+    if (id === req.user.id) {
+      setSessionCookie(reply, config, await auth.createSession(id), SESSION_MAX_AGE_S);
+    }
+    return { ok: true };
   });
 
   app.post('/api/auth/users', async (req, reply) => {

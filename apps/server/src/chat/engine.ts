@@ -2962,7 +2962,7 @@ export class ChatEngine {
         ? `On it. I started an analysis on the ${findSample(sample)?.title ?? sample} data; it runs now and the result is checked independently.`
         : lab
           ? `On it. I set up a simulation in the lab (${getLabEngine(lab.engine)?.title ?? lab.engine}); it runs now, and the result is checked independently.`
-          : 'On it. Without data I research it: literature and your notes. (Free conversation needs an AI model; add META_MODEL_API_KEY.)',
+          : 'On it. Without data I research it: literature and your notes. (Free conversation needs an AI model: add KIMI_API_KEY, or another model key, to .env.)',
     );
     this.setPresence(bot.id, 'working', 'works on it');
     return { passed: false };

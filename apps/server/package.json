@@ -11,6 +11,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "eval": "tsx eval/run.ts",
     "check:model": "tsx --env-file-if-exists=../../.env check-model.ts",
+    "reset-password": "tsx --env-file-if-exists=../../.env reset-password.ts",
     "eval:design": "tsx --env-file-if-exists=../../.env eval/design-live.ts",
     "gen:pcb": "node scripts/gen-pcb.mjs",
     "eval:desktop": "tsx --env-file-if-exists=../../.env eval/desktop-live.ts",

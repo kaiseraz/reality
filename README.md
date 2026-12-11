@@ -56,7 +56,7 @@ Built for the Meta Global AI Developer Hackathon, on Meta's Muse Spark.
 
 ## The model: Kimi K3
 
-Reality's bots run on Moonshot's Kimi K3, through its Anthropic-compatible endpoint (`https://api.moonshot.ai/anthropic`). It drives the **bots' conversations and tool use**, the **independent reviewer**, the **planner** (structured output via a forced tool call) and **research answers**. Set `KIMI_API_KEY` (and `KIMI_MODEL` if yours is not `kimi-k3.1-pro`; `kimi-k3` is the other current id). `PLANNER=auto` picks Kimi whenever its key is set, then Meta's Muse Spark (`META_MODEL_API_KEY`, what Reality was first built and tested on), then Claude, then built-in rules. Without any key, Reality still runs fully with deterministic planners.
+Reality's bots run on Moonshot's Kimi K3, through its Anthropic-compatible endpoint (`https://api.moonshot.ai/anthropic`). It drives the **bots' conversations and tool use**, the **independent reviewer**, the **planner** (structured output via a forced tool call) and **research answers**. Set `KIMI_API_KEY` (and `KIMI_MODEL` if yours is not `kimi-k3.1-pro`; `kimi-k3` is the other current id). `PLANNER=auto` picks Kimi whenever its key is set, then DeepSeek (`DEEPSEEK_API_KEY`), then Meta's Muse Spark (`META_MODEL_API_KEY`, what Reality was first built and tested on), then Claude (`ANTHROPIC_API_KEY`), then built-in rules. Without any key, Reality still runs fully with deterministic planners.
 
 Check a key in seconds:
 
@@ -128,7 +128,7 @@ docs/              Execution plan, ADRs, evaluation report, submission
 
 ```bash
 npm run check          # typecheck + lint + format check + tests (needs Docker + Postgres)
-npm run check:model    # is the configured model (Muse Spark or Claude) ready for Reality?
+npm run check:model    # is the configured model (Kimi, DeepSeek, Muse Spark or Claude) ready for Reality?
 npm run eval           # evaluation suite → docs/eval/report.md (needs network)
 npm run eval:experts   # experts vs. generic specialists, judged blind → docs/eval/experts-report.md (needs a model key)
 npm run dev:server     # http://127.0.0.1:8787/api/health
@@ -141,20 +141,20 @@ Opt-in tests: `RUN_NETWORK_TESTS=1` (real capability acquisition, CAD kernel), `
 
 ## API (selection)
 
-| Method           | Path                                                                   | Purpose                                                    |
-| ---------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------- |
-| POST / GET       | `/api/tasks`, `/api/tasks/:id`, `/api/tasks/:id/approval`              | Tasks, their state and approval gates                      |
-| GET              | `/api/tasks/:id/events`                                                | Live events (SSE)                                          |
-| GET              | `/api/capabilities`                                                    | Capability registry with lifecycle and tests               |
-| GET / POST       | `/api/bots`, `/api/bots/:id/chat`                                      | Bots (the lead is created on first use) and their chat     |
-| GET / POST       | `/api/chats`, `/api/chats/:id/messages`, `/api/chats/:id/answers/:mid` | Chats; answers to questions, access, team and review cards |
-| GET / POST       | `/api/missions`, `/api/missions/:id/stop`                              | Missions with goal, criteria, budget and verdict           |
-| GET / POST       | `/api/bots/:id/computer`, `/start`, `/stop`, `/access`                 | A bot's computer: status, files, log, allowed domains      |
-| GET              | `/api/computers`, `/api/bots/:id/computer/thumb`                       | Which computers are on; a screen picture for the overview  |
-| GET              | `/api/bots/:id/computer/screen/*`                                      | The live screen (noVNC and its WebSocket, proxied)         |
-| GET              | `/api/files/:id`                                                       | Binary results (STEP, STL)                                 |
-| GET / POST / PUT | `/api/pages`, `/api/routines`, `/api/projects`, `/api/knowledge`       | Pages, routines, projects, knowledge                       |
-| GET / POST       | `/api/auth/me`, `/api/auth/setup`, `/login`, `/logout`, `/users`       | Accounts (when `AUTH=on`)                                  |
+| Method           | Path                                                                                                 | Purpose                                                    |
+| ---------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| POST / GET       | `/api/tasks`, `/api/tasks/:id`, `/api/tasks/:id/approval`                                            | Tasks, their state and approval gates                      |
+| GET              | `/api/tasks/:id/events`                                                                              | Live events (SSE)                                          |
+| GET              | `/api/capabilities`                                                                                  | Capability registry with lifecycle and tests               |
+| GET / POST       | `/api/bots`, `/api/bots/:id/chat`                                                                    | Bots (the lead is created on first use) and their chat     |
+| GET / POST       | `/api/chats`, `/api/chats/:id/messages`, `/api/chats/:id/answers/:mid`                               | Chats; answers to questions, access, team and review cards |
+| GET / POST       | `/api/missions`, `/api/missions/:id/stop`                                                            | Missions with goal, criteria, budget and verdict           |
+| GET / POST       | `/api/bots/:id/computer`, `/start`, `/stop`, `/access`                                               | A bot's computer: status, files, log, allowed domains      |
+| GET              | `/api/computers`, `/api/bots/:id/computer/thumb`                                                     | Which computers are on; a screen picture for the overview  |
+| GET              | `/api/bots/:id/computer/screen/*`                                                                    | The live screen (noVNC and its WebSocket, proxied)         |
+| GET              | `/api/files/:id`                                                                                     | Binary results (STEP, STL)                                 |
+| GET / POST / PUT | `/api/pages`, `/api/routines`, `/api/projects`, `/api/knowledge`                                     | Pages, routines, projects, knowledge                       |
+| GET / POST       | `/api/auth/me`, `/api/auth/setup`, `/login`, `/logout`, `/users`, `/password`, `/users/:id/password` | Accounts (when `AUTH=on`): sign-in, members, passwords     |
 
 ## Status and known gaps
 
@@ -162,7 +162,8 @@ Opt-in tests: `RUN_NETWORK_TESTS=1` (real capability acquisition, CAD kernel), `
 - Results on the bot desktop are tested on a real computer: board in KiCad (placed, routed, 3D), turbofan in FreeCAD (part by part, under a minute for ~1,900 parts), and Muse Spark operating KiCad (DRC from the menu, save, re-check). On a desktop without a graphics card several parts can land in one repaint late in the build. Screen text comes from OCR: small or unusual labels can be misread, then the bot aims by the picture, which is less exact. The re-check after a hand edit does not judge copper zones and arcs: it says so and the board does not pass. Custom footprints get a generic body with pins, not the real shape of the part.
 - Bot computers relax seccomp for the browser (as the AIO Sandbox documents) and give the bot `sudo` inside; isolation rests on the network, no host mounts and limits.
 - Instruments with bot teams: one evaluation of three missions (a subwoofer filter, the water molecule, solid argon) times three ways of staffing reached all goals in 9 of 9 runs; a second run to confirm it is still to come, as is a first run of the germanium mission (`npm run eval:deep` in `apps/server`; it needs a model API key). Report: [docs/eval/instruments-report.md](docs/eval/instruments-report.md). The GPAW test is opt-in (`RUN_DFT_TESTS=1`: a 1.2 GB image and about five minutes).
-- Not yet: gVisor in a real run, password reset and SSO.
+- Passwords: each account changes its own in the account menu (with the current one); an admin sets a forgotten one anew through the API (`POST /api/auth/users/:id/password`; there is no members page yet); a locked-out admin runs `npm run reset-password -- you@example.com` on the server, which prints a random password once. Every change ends the account's other sessions. Reality sends no mail, so there is no reset link.
+- Not yet: gVisor in a real run, SSO.
 
 ## License and credits
 

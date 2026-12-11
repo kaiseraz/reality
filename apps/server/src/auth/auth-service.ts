@@ -10,7 +10,7 @@ export interface User {
 
 export class AuthError extends Error {
   constructor(
-    readonly code: 'invalid_credentials' | 'exists' | 'setup_done' | 'weak_password',
+    readonly code: 'invalid_credentials' | 'exists' | 'setup_done' | 'weak_password' | 'not_found',
     message: string,
   ) {
     super(message);
@@ -19,6 +19,15 @@ export class AuthError extends Error {
 
 const SESSION_DAYS = 30;
 const MIN_PASSWORD = 10;
+
+function strongEnough(password: string): void {
+  if (password.length < MIN_PASSWORD) {
+    throw new AuthError(
+      'weak_password',
+      `Use at least ${MIN_PASSWORD} characters for the password.`,
+    );
+  }
+}
 // scrypt cost: N=2^15, r=8, p=1 (about 32 MiB, ~50 ms): OWASP's recommended minimum.
 const N = 2 ** 15;
 const R = 8;
@@ -70,12 +79,7 @@ export class AuthService {
   }
 
   async createUser(email: string, password: string, role: Role): Promise<User> {
-    if (password.length < MIN_PASSWORD) {
-      throw new AuthError(
-        'weak_password',
-        `Use at least ${MIN_PASSWORD} characters for the password.`,
-      );
-    }
+    strongEnough(password);
     const user: User = { id: randomUUID(), email: normalize(email), role };
     try {
       await this.pool.query(
@@ -101,6 +105,41 @@ export class AuthService {
       role: r.role,
       createdAt: r.created_at.toISOString(),
     }));
+  }
+
+  /**
+   * A new password for an account. Reality sends no mail, so a forgotten password is set anew by
+   * an admin, or on the server with `npm run reset-password`. Every session of the account ends:
+   * whoever held one (a stolen cookie, a forgotten browser) must sign in with the new password.
+   */
+  async setPassword(userId: string, password: string): Promise<void> {
+    strongEnough(password);
+    const { rowCount } = await this.pool.query(
+      'UPDATE users SET password_hash = $2 WHERE id = $1',
+      [userId, await hashPassword(password)],
+    );
+    if (!rowCount) throw new AuthError('not_found', 'There is no such account.');
+    await this.pool.query('DELETE FROM sessions WHERE user_id = $1', [userId]);
+  }
+
+  /** The signed-in person's own change: only with the password they have now. */
+  async changePassword(userId: string, current: string, next: string): Promise<void> {
+    const { rows } = await this.pool.query<{ password_hash: string }>(
+      'SELECT password_hash FROM users WHERE id = $1',
+      [userId],
+    );
+    if (!rows[0] || !(await verifyPassword(current, rows[0].password_hash))) {
+      throw new AuthError('invalid_credentials', 'The current password is wrong.');
+    }
+    await this.setPassword(userId, next);
+  }
+
+  async userByEmail(email: string): Promise<User | null> {
+    const { rows } = await this.pool.query<User>(
+      'SELECT id, email, role FROM users WHERE email = $1',
+      [normalize(email)],
+    );
+    return rows[0] ?? null;
   }
 
   async login(email: string, password: string): Promise<{ user: User; token: string }> {
