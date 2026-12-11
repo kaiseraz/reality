@@ -34,7 +34,7 @@ New sources, such as conda-forge or vendor images, would each be a decision of t
 need the person's approval.
 
 Decided on 10 December 2026, when the person left the choice to Reality: Debian stays the only
-source. All five domains so far (ngspice, psi4, LAMMPS, GPAW, R) run from it. Its versions are older
+source. All six domains so far (ngspice, psi4, LAMMPS, GPAW, R, iapws) run from it. Its versions are older
 than the ones models know; the probes and the name hints of §4 answer that, while a second
 source would add a supply chain whose signatures and pins Reality does not check yet.
 
@@ -67,6 +67,11 @@ The best calibration cases are certified ones. R is calibrated on NIST's Statist
 Datasets: Norris, Longley (six nearly collinear predictors, the classic trap for least squares)
 and Wampler1 (an exact polynomial), each to its certified digits. A fit then counts when its
 check proves least squares without R: the residual stands at right angles to every column.
+
+A second implementation of the same standard is a reference too. iapws (water and steam,
+IAPWS-95) is calibrated on the NIST Chemistry WebBook, which evaluates IAPWS-95 with its own code,
+in liquid, vapour and supercritical states. A steam state then counts when its check confirms
+dh = T ds at constant pressure from two near states, without any steam table.
 
 Every run container carries its deadline as a label. The kill at a run's limit comes from the
 server; a server that died mid-run left two GPAW cases computing for 17 hours. Any later run

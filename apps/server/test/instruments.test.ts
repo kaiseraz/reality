@@ -925,6 +925,75 @@ def check(r):
     expect(Number(fit.s.b2)).toBeCloseTo(-0.316081871345029e-14, 22);
   }, 900_000);
 
+  it('works for thermodynamics too: IAPWS-95 water hits NIST, then a steam state counts', async () => {
+    const got = await runtime.instruments.fetch(null, 'bot-f', {
+      id: 'iapws',
+      packages: ['python3-iapws'],
+      purpose: 'thermodynamics: properties of water and steam (IAPWS-95, IAPWS-IF97)',
+    });
+    expect(got.ok, got.ok ? '' : got.reason).toBe(true);
+    // The NIST Chemistry WebBook evaluates IAPWS-95 with its own code (REFPROP), at nine digits.
+    const webbook = 'NIST Chemistry WebBook, thermophysical properties of water (IAPWS-95)';
+    const state = (T: number, P: number) => ({
+      program: `from iapws import IAPWS95\nw = IAPWS95(T=${T}, P=${P})\nsummary({"rho": w.rho, "h": w.h, "s": w.s})`,
+    });
+    const cases: CalibrationCase[] = [
+      {
+        name: 'liquid water at 300 K and 0.1 MPa',
+        ...state(300, 0.1),
+        reference: 'summary({"rho": 996.556340, "h": 112.653680, "s": 0.393062434})',
+        tolerance_pct: 1e-3,
+        source: webbook,
+      },
+      {
+        name: 'steam at 500 K and 1 MPa',
+        ...state(500, 1),
+        reference: 'summary({"rho": 4.53229427, "h": 2891.21830, "s": 6.82499438})',
+        tolerance_pct: 1e-3,
+        source: webbook,
+      },
+      {
+        name: 'supercritical water at 700 K and 30 MPa',
+        ...state(700, 30),
+        reference: 'summary({"rho": 184.236786, "h": 2631.43982, "s": 5.17538061})',
+        tolerance_pct: 1e-3,
+        source: webbook,
+      },
+    ];
+    const out = await runtime.instruments.calibrate(null, 'iapws', cases);
+    expect(out.ok && out.instrument.status, out.ok ? out.instrument.note : out.reason).toBe(
+      'calibrated',
+    );
+
+    // Steam at 5 MPa around 600 K: the check needs no steam table. At constant pressure
+    // dh = T ds, so the enthalpy and entropy of two near states must agree with their temperature.
+    const steam = await run({
+      instrument: 'iapws',
+      program: [
+        'from iapws import IAPWS95',
+        'a, b = IAPWS95(T=599.5, P=5), IAPWS95(T=600.5, P=5)',
+        'summary({"h1": a.h, "s1": a.s, "h2": b.h, "s2": b.s, "info": {"T1": a.T, "T2": b.T, "P": 5}})',
+      ].join('\n'),
+      check: `
+def check(r):
+    try:
+        dh, ds = r["h2"] - r["h1"], r["s2"] - r["s1"]
+        t = (r["info"]["T1"] + r["info"]["T2"]) / 2
+    except (KeyError, TypeError):
+        return False, "h1, s1, h2, s2 and the two temperatures are not all there"
+    if ds <= 0:
+        return False, "the entropy does not rise with the temperature"
+    if abs(dh / ds - t) > 1e-4 * t:
+        return False, "dh/ds = %.6g K, but at constant pressure it must be T = %.6g K" % (dh / ds, t)
+    if not 0 < dh / (r["info"]["T2"] - r["info"]["T1"]) < 20:
+        return False, "the heat capacity is not that of steam"
+    return True, "dh/ds = %.6g K is the temperature, as dh = T ds requires at constant pressure" % (dh / ds)
+`,
+    });
+    expect(steam.sim?.status, steam.sim?.detail).toBe('done');
+    expect(steam.checks[0]?.status, steam.checks[0]?.detail).toBe('passed');
+  }, 900_000);
+
   it('takes input files as given, and says why the program failed', async () => {
     const netlist =
       'V1 in 0 DC 0 AC 1\nR1 in out 3.3k\nC1 out 0 47n\n.control\nac dec 1000 10 1meg\nmeas ac fc WHEN vdb(out)=-3.0103\nmeas ac att WHEN vdb(out)=-20\n.endc\n.end\n';
