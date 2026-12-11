@@ -186,6 +186,11 @@ function exec(
  * Inputs are copied into a per-run directory mounted read-only; only /output and a
  * small /tmp are writable. Code arrives on stdin, never as a shell string.
  */
+/** The label a run container carries its deadline in (ms since epoch); sessions carry none. */
+export const DEADLINE_LABEL = 'reality.deadline';
+/** How long past its own limit a run may go before a sweep kills it. */
+const DEADLINE_GRACE_MS = 60_000;
+
 export class DockerRunner {
   readonly bin: string;
 
@@ -272,10 +277,53 @@ export class DockerRunner {
     };
   }
 
+  private lastSweep = 0;
+
+  /**
+   * Kills every run container past its deadline. The kill at a run's limit comes from this
+   * process; when the process dies first (a crash, a restart, a test runner stopping a worker),
+   * the container would compute on for hours and take the cpus from every run after it. Each
+   * run carries its deadline as a label, so whichever process comes next stops it.
+   */
+  async sweep(now = Date.now(), only?: string): Promise<string[]> {
+    const listed = await exec(this.bin, [
+      'ps',
+      '--filter',
+      `label=${DEADLINE_LABEL}`,
+      ...(only ? ['--filter', `name=^${only}$`] : []),
+      '--format',
+      `{{.Names}}\t{{.Label "${DEADLINE_LABEL}"}}`,
+    ]).catch(() => null);
+    if (!listed || listed.code !== 0) return [];
+    const overdue = listed.stdout
+      .split('\n')
+      .map((line) => line.trim().split('\t'))
+      .filter(([name, deadline]) => name && Number(deadline) > 0 && Number(deadline) < now)
+      .map(([name]) => name as string);
+    await Promise.all(overdue.map((name) => exec(this.bin, ['kill', name]).catch(() => undefined)));
+    return overdue;
+  }
+
+  /** A sweep at most once a minute, never in the way of the run that asked. */
+  private sweepNow(): void {
+    if (Date.now() - this.lastSweep < 60_000) return;
+    this.lastSweep = Date.now();
+    void this.sweep().catch(() => undefined);
+  }
+
   async run(req: RunRequest): Promise<RunResult> {
+    this.sweepNow();
     if (req.durable) return this.runDurable(req, req.durable);
     const limits = { ...DEFAULT_LIMITS, ...req.limits };
-    const { runId, workDir, outputDir, name, args: prefix } = await this.prepare(req);
+    const {
+      runId,
+      workDir,
+      outputDir,
+      name,
+      args: prefix,
+    } = await this.prepare(req, undefined, {
+      deadline: Date.now() + limits.timeoutMs + DEADLINE_GRACE_MS,
+    });
     const args = [
       ...prefix,
       'python',
@@ -349,7 +397,11 @@ export class DockerRunner {
       started = Date.parse(state.stdout.trim()) || started;
     } else {
       await rm(workDir, { recursive: true, force: true });
-      const prepared = await this.prepare(req, { workDir, name, detached: true });
+      const prepared = await this.prepare(
+        req,
+        { workDir, name, detached: true },
+        { deadline: Date.now() + limits.timeoutMs + DEADLINE_GRACE_MS },
+      );
       await writeFile(join(prepared.inputDir, 'main.py'), req.code);
       const start = await exec(this.bin, [...prepared.args, 'python', '-I', '/input/main.py']);
       if (start.code !== 0) {
@@ -395,6 +447,7 @@ export class DockerRunner {
   private async prepare(
     req: RunRequest,
     fixed?: { workDir: string; name: string; detached: true },
+    opts: { deadline?: number } = {},
   ) {
     const limits = { ...DEFAULT_LIMITS, ...req.limits };
     const runId = randomUUID();
@@ -417,6 +470,8 @@ export class DockerRunner {
       ...(fixed?.detached ? ['-d'] : ['--rm', '-i']),
       '--name',
       name,
+      // When it must be gone by: a run whose process died is stopped by the next sweep().
+      ...(opts.deadline ? ['--label', `${DEADLINE_LABEL}=${Math.round(opts.deadline)}`] : []),
       ...(this.runtime ? ['--runtime', this.runtime] : []),
       '--network',
       req.networkName ?? (req.network === 'egress' ? 'bridge' : 'none'),

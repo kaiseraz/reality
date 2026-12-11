@@ -143,6 +143,23 @@ describe('sandbox', () => {
     expect(Number(r.stdout.trim().split('\n').at(-1))).toBeLessThan(32);
   }, 40_000);
 
+  it('stops a run whose process died: past its deadline, the next sweep kills it', async () => {
+    // Stand-in for a server that died mid-run: the run is going, nobody will kill it at its limit.
+    const name = `reality-run-sweep-${Date.now()}`;
+    const going = run('import time; time.sleep(120)', { name, limits: { timeoutMs: 100_000 } });
+    let mine: string[] = [];
+    for (let i = 0; i < 40 && mine.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      // Still within its time: nothing is touched.
+      expect(await runner.sweep(Date.now(), name)).toEqual([]);
+      // Ten minutes later, as the next process would see it: it is overdue and goes.
+      mine = await runner.sweep(Date.now() + 600_000, name);
+    }
+    expect(mine).toEqual([name]);
+    const r = await going;
+    expect(r.status).toBe('killed');
+  }, 60_000);
+
   it('rejects symlinks and unsafe names in outputs', async () => {
     const r = await run('import os; os.symlink("/etc/passwd", "/output/leak.csv")');
     expect(r.status).toBe('output_rejected');
