@@ -197,4 +197,18 @@ export const DEEP_JOBS: DeepJob[] = [
       return a === null || d === null ? null : Math.abs(d - a / Math.SQRT2) < 0.002 * a;
     },
   },
+  {
+    id: 'germanium',
+    goal: 'Compute the equilibrium lattice constant of germanium in the diamond structure with density functional theory, PBE exchange-correlation, from first principles (no measured value as the answer). Report it as lattice_constant_angstrom, the nearest-neighbour distance as nearest_neighbour_angstrom and the bulk modulus as bulk_modulus_gpa.',
+    // Haas, Tran and Blaha, PRB 79, 085104 (2009): PBE gives 5.763 Angstrom (measured: 5.652).
+    // The criterion is the PBE value: an answer near the measured one did not compute PBE.
+    criteria: [{ field: 'lattice_constant_angstrom', target: 5.763, tolerancePercent: 1 }],
+    quality: (v) => (num(v, 'bulk_modulus_gpa') === null ? 0.5 : 1),
+    consistent: (v) => {
+      const a = num(v, 'lattice_constant_angstrom');
+      const d = num(v, 'nearest_neighbour_angstrom');
+      // In the diamond structure the nearest neighbours sit at a * sqrt(3) / 4.
+      return a === null || d === null ? null : Math.abs(d - (a * Math.sqrt(3)) / 4) < 0.002 * a;
+    },
+  },
 ];
