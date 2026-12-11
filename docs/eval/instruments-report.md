@@ -47,4 +47,4 @@ a/√2). Solo water lost the 15 because it did not report what the consistency t
   has not run with bots yet.
 - Without bots, every instrument has its own test in `apps/server/test/instruments.test.ts`:
   calibration on published or exact values and one counted run with a proven check, for ngspice,
-  psi4, LAMMPS, GPAW (opt-in: `RUN_DFT_TESTS=1`), R and iapws.
+  psi4, LAMMPS, GPAW (opt-in: `RUN_DFT_TESTS=1`), R, iapws and ERFA.

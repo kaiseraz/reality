@@ -34,7 +34,7 @@ New sources, such as conda-forge or vendor images, would each be a decision of t
 need the person's approval.
 
 Decided on 10 December 2026, when the person left the choice to Reality: Debian stays the only
-source. All six domains so far (ngspice, psi4, LAMMPS, GPAW, R, iapws) run from it. Its versions are older
+source. All seven domains so far (ngspice, psi4, LAMMPS, GPAW, R, iapws, ERFA) run from it. Its versions are older
 than the ones models know; the probes and the name hints of §4 answer that, while a second
 source would add a supply chain whose signatures and pins Reality does not check yet.
 
@@ -72,6 +72,10 @@ A second implementation of the same standard is a reference too. iapws (water an
 IAPWS-95) is calibrated on the NIST Chemistry WebBook, which evaluates IAPWS-95 with its own code,
 in liquid, vapour and supercritical states. A steam state then counts when its check confirms
 dh = T ds at constant pressure from two near states, without any steam table.
+
+A definition is the plainest reference. ERFA (the IAU SOFA routines for time and Earth rotation)
+is calibrated on the Julian date of 2000 January 1, the IAU 2000 Earth rotation angle at J2000.0
+and the IAU 1982 sidereal time, each computed from its definition without ERFA.
 
 Every run container carries its deadline as a label. The kill at a run's limit comes from the
 server; a server that died mid-run left two GPAW cases computing for 17 hours. Any later run

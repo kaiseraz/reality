@@ -994,6 +994,73 @@ def check(r):
     expect(steam.checks[0]?.status, steam.checks[0]?.detail).toBe('passed');
   }, 900_000);
 
+  it('works for astronomy too: ERFA hits the IAU definitions of time and rotation, then a sky counts', async () => {
+    const got = await runtime.instruments.fetch(null, 'bot-g', {
+      id: 'erfa',
+      packages: ['python3-erfa'],
+      purpose: 'astronomy: time scales and Earth rotation (the IAU SOFA routines)',
+    });
+    expect(got.ok, got.ok ? '' : got.reason).toBe(true);
+    const cases: CalibrationCase[] = [
+      {
+        name: 'Julian date of 2000 January 1, 0h',
+        program: 'import erfa\nd0, d = erfa.cal2jd(2000, 1, 1)\nsummary({"jd": float(d0 + d)})',
+        reference: 'summary({"jd": 2451544.5})',
+        tolerance_pct: 1e-9,
+        source: 'the Julian date: J2000.0 is JD 2451545.0, at noon of 2000 January 1',
+      },
+      {
+        name: 'Earth rotation angle at J2000.0',
+        program: 'import erfa\nsummary({"era": float(erfa.era00(2451545.0, 0.0))})',
+        reference: 'import math\nsummary({"era": 2 * math.pi * 0.7790572732640})',
+        tolerance_pct: 1e-7,
+        source: 'IAU 2000 Resolution B1.8: ERA = 2 pi (0.7790572732640 + 1.00273781191135448 Tu)',
+      },
+      {
+        name: 'Greenwich mean sidereal time at 0h UT1 on 2000 January 1',
+        program: 'import erfa\nsummary({"gmst": float(erfa.gmst82(2451544.5, 0.0))})',
+        reference: [
+          'import math',
+          't = (2451544.5 - 2451545.0) / 36525',
+          's = 24110.54841 + 8640184.812866 * t + 0.093104 * t**2 - 6.2e-6 * t**3',
+          'summary({"gmst": (s % 86400) / 86400 * 2 * math.pi})',
+        ].join('\n'),
+        tolerance_pct: 1e-6,
+        source: 'IAU 1982 GMST (Aoki et al., A&A 105, 359, 1982), at 0h UT1',
+      },
+    ];
+    const out = await runtime.instruments.calibrate(null, 'erfa', cases);
+    expect(out.ok && out.instrument.status, out.ok ? out.instrument.note : out.reason).toBe(
+      'calibrated',
+    );
+
+    // Where the sky stands on three nights: the check needs no ERFA, the IAU definition does.
+    const sky = await run({
+      instrument: 'erfa',
+      program: [
+        'import erfa',
+        'jd = [2460676.5, 2460800.25, 2461000.75]',
+        'summary({**{"era_%d" % i: float(erfa.era00(d, 0.0)) for i, d in enumerate(jd)}, "info": {"jd": jd}})',
+      ].join('\n'),
+      check: `
+def check(r):
+    jd = r.get("info", {}).get("jd") or []
+    if len(jd) != 3:
+        return False, "the three dates are not under info"
+    for i, d in enumerate(jd):
+        v = r.get("era_%d" % i)
+        if not isinstance(v, (int, float)):
+            return False, "era_%d is missing" % i
+        want = 2 * math.pi * ((0.7790572732640 + 1.00273781191135448 * (d - 2451545.0)) % 1.0)
+        if abs(v - want) > 1e-9:
+            return False, "era_%d = %.12f rad, the IAU definition gives %.12f" % (i, v, want)
+    return True, "all three angles follow the IAU 2000 definition of the Earth rotation angle"
+`,
+    });
+    expect(sky.sim?.status, sky.sim?.detail).toBe('done');
+    expect(sky.checks[0]?.status, sky.checks[0]?.detail).toBe('passed');
+  }, 900_000);
+
   it('takes input files as given, and says why the program failed', async () => {
     const netlist =
       'V1 in 0 DC 0 AC 1\nR1 in out 3.3k\nC1 out 0 47n\n.control\nac dec 1000 10 1meg\nmeas ac fc WHEN vdb(out)=-3.0103\nmeas ac att WHEN vdb(out)=-20\n.endc\n.end\n';
