@@ -106,6 +106,8 @@ docker build -t reality-computer:dev sandbox/computer
 
 `npm run eval:desktop` and `npm run eval:desktop-cad` run a board and a turbofan through a real bot desktop and take pictures of the screen. `npm run eval:desktop-drive` has the configured model operate KiCad itself (real model calls, a little credit).
 
+Instruments need no setup: the first time a bot fetches one, Reality builds its image on `debian:bookworm-slim` (`INSTRUMENT_BASE` names another base image), which needs Docker to reach the Debian archive once; runs and calibrations then have no network. Whenever a bot fetches an instrument, images nobody used for 30 days are removed; one is rebuilt from its pinned versions when it is needed again.
+
 On first visit, create your account (the first one is the administrator). For a single-user setup without login, set `AUTH=off`.
 
 ## Layout
