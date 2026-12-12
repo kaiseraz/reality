@@ -1,4 +1,6 @@
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -53,6 +55,31 @@ describe('a durable lab run', () => {
     expect(fresh.resumed).toBe(false);
     expect(fresh.stdout).not.toBe(one.stdout);
     await fresh.cleanup();
+  }, 60_000);
+
+  it('starts afresh when a cut-short cleanup took the output folder of a run still there', async () => {
+    // What a server stopped midway leaves: its container, and a work folder without its output.
+    const durable = 'task-3:s1';
+    const key = createHash('sha256')
+      .update(JSON.stringify([durable, image, CODE, [], {}, {}]))
+      .digest('hex')
+      .slice(0, 24);
+    await mkdir(join(root, `lab-${key}`, 'input'), { recursive: true });
+    const made = spawnSync('docker', [
+      'run',
+      '-d',
+      '--name',
+      `reality-lab-${key}`,
+      image,
+      'sleep',
+      '30',
+    ]);
+    expect(made.status).toBe(0);
+    const r = await new DockerRunner(image, { workRoot: root }).run({ code: CODE, durable });
+    expect(r.resumed).toBe(false);
+    expect(r.status, r.stderr).toBe('succeeded');
+    expect((await readdir(join(r.workDir, 'output'))).length).toBe(1);
+    await r.cleanup();
   }, 60_000);
 
   it('keeps the sandbox: no network, read-only root, and a failure reads as one', async () => {

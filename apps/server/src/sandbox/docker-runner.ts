@@ -392,7 +392,13 @@ export class DockerRunner {
     }
     const state = await exec(this.bin, ['inspect', '--format', '{{.State.StartedAt}}', name]);
     let started = Date.now();
-    const resumed = state.code === 0;
+    let resumed = state.code === 0;
+    if (resumed && !(await lstat(outputDir).catch(() => null))) {
+      // A cleanup cut short (a file held open on Windows, a run stopped midway) left the container
+      // but took its output folder: taking that run over could only fail, so it starts afresh.
+      await exec(this.bin, ['rm', '-f', name]).catch(() => undefined);
+      resumed = false;
+    }
     if (resumed) {
       started = Date.parse(state.stdout.trim()) || started;
     } else {
