@@ -800,6 +800,10 @@ for size in range(SIZES):
     best_state = None
     attempts_made = 0
     for attempt in range(ATTEMPTS or 12):
+        # The budget holds for the whole run, not per size: on a slow or busy machine a try takes
+        # minutes, and three sizes of tries each over budget ran into the engine's hard limit
+        # instead of handing in the best board found.
+        if attempt > 0 and not ATTEMPTS and _time.time() - t_all > budget: break
         attempts_made = attempt + 1
         reset_routes()
         emit("clear")
@@ -820,6 +824,7 @@ for size in range(SIZES):
         order.sort(key=lambda i: nets[i]["name"] not in POUR_NETS)
     failed, tr_, vi_, fe_, status = best_state
     if not failed or size == SIZES - 1 or max(W, H) >= 200: break
+    if not ATTEMPTS and _time.time() - t_all > budget: break
     # Every part may move and it still does not route: more room, and a new placement.
     GREW = "where %s did not route" % ", ".join(nets[i]["name"] for i in failed)
     W = min(200.0, math.ceil(W * 1.2 / 5) * 5.0); H = min(200.0, math.ceil(H * 1.2 / 5) * 5.0)
