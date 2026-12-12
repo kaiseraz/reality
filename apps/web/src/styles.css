@@ -5820,3 +5820,105 @@ body.bench-max .app {
   height: 28px;
   font-size: 12px;
 }
+
+/*
+ * A bot's screen is a window: a quiet bar on top says whose it is and what it does, and holds the
+ * buttons, so nothing lies over the picture itself.
+ */
+.pc-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  box-sizing: border-box;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2, var(--elevated));
+  font-size: 12.5px;
+  min-width: 0;
+}
+.pc-bar .dot {
+  flex: none;
+}
+.pc-bar-name {
+  flex: none;
+  font-weight: 600;
+  color: var(--text);
+}
+.pc-bar-act {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.pc-bar-actions {
+  display: flex;
+  gap: 2px;
+}
+.pc-bar-actions:empty {
+  display: none;
+}
+.pc-bar-btn.btn-ghost {
+  height: 28px;
+  padding: 0 8px;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.pc-bar-btn.btn-ghost:hover {
+  color: var(--text);
+}
+.pc-bar-back {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-left: -6px;
+  border-radius: 7px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.pc-bar-back:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+/* Computers that are off: a row of small chips under the screens, each starts its computer. */
+.pcs-resting {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 10px;
+}
+.pcs-rest {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  height: 30px;
+  padding: 0 10px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+}
+.pcs-rest:hover {
+  border-color: var(--border-strong);
+  background: var(--hover);
+}
+.pcs-rest .muted {
+  font-weight: 400;
+}
+
+/* Beside the workbench the chat is narrow: its title gets the room, the folder button its icon. */
+.chat-main {
+  container-type: inline-size;
+}
+@container (max-width: 520px) {
+  .chat-head .folder-chip-label {
+    display: none;
+  }
+}

@@ -33,7 +33,10 @@ export function ComputerPanel({
   working,
   lean = false,
   minimal = false,
+  actionsSlot = null,
 }: {
+  /** Minimal only: the window bar its buttons go into. */
+  actionsSlot?: HTMLElement | null;
   bot: BotView;
   chatId?: string | undefined;
   /** The live activity while this bot's turn runs, even when the computer still boots. */
@@ -111,6 +114,7 @@ export function ComputerPanel({
             .map((h) => ({ id: h.id, kind: KIND[h.kind] ?? h.kind, text: h.summary, at: h.at })),
         }}
         minimal
+        actionsSlot={actionsSlot}
       />
     );
   }

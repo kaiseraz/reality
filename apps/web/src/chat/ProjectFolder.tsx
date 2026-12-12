@@ -36,7 +36,8 @@ export function FolderChip({
             : setPicking(true)
         }
       >
-        <Icon name="folder" size={14} /> {path ? nameOf(path) : 'Choose folder'}
+        <Icon name="folder" size={14} />{' '}
+        <span className="folder-chip-label">{path ? nameOf(path) : 'Choose folder'}</span>
       </button>
       {picking && (
         <FolderPicker

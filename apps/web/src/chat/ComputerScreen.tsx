@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import type RFB from '@novnc/novnc';
 import { Icon } from '../ui/Icon.tsx';
 
@@ -18,8 +19,11 @@ export function ComputerScreen({
   onLeaveControl,
   lean = false,
   minimal = false,
+  actionsSlot = null,
   doing,
 }: {
+  /** Minimal only: where its buttons go (a window bar above the picture) instead of on the picture. */
+  actionsSlot?: HTMLElement | null;
   /** What the bot is doing now and its last steps, shown on the picture while it works. */
   doing?: {
     now?: string | undefined;
@@ -268,7 +272,7 @@ export function ComputerScreen({
     return (
       <div className="vnc-space vnc-min">
         <div ref={setPanelSlot} className="vnc-slot" />
-        {!big && caption}
+        {!big && !actionsSlot && caption}
         {!live && (
           <div className="vnc-quiet">
             <span className="mono small">
@@ -276,16 +280,40 @@ export function ComputerScreen({
             </span>
           </div>
         )}
-        {live && !control && (
-          <div className="vnc-min-actions">
-            <button type="button" className="btn-ghost small" onClick={() => setExpanded(true)}>
-              <Icon name="monitor" size={13} /> Big
-            </button>
-            <button type="button" className="btn-ghost small" onClick={onTakeover}>
-              <Icon name="command" size={13} /> Take over
-            </button>
-          </div>
-        )}
+        {live &&
+          !control &&
+          (actionsSlot ? (
+            createPortal(
+              <>
+                <button
+                  type="button"
+                  className="btn-ghost small pc-bar-btn"
+                  onClick={() => setExpanded(true)}
+                  title="Watch it full size"
+                >
+                  <Icon name="maximize" size={13} /> Full size
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost small pc-bar-btn"
+                  onClick={onTakeover}
+                  title={`Pause ${name} and use its mouse and keyboard yourself`}
+                >
+                  <Icon name="command" size={13} /> Take over
+                </button>
+              </>,
+              actionsSlot,
+            )
+          ) : (
+            <div className="vnc-min-actions">
+              <button type="button" className="btn-ghost small" onClick={() => setExpanded(true)}>
+                <Icon name="monitor" size={13} /> Big
+              </button>
+              <button type="button" className="btn-ghost small" onClick={onTakeover}>
+                <Icon name="command" size={13} /> Take over
+              </button>
+            </div>
+          ))}
         {big && overlay}
       </div>
     );

@@ -77,6 +77,8 @@ export function ComputersOverview({
   const [selected, setSelected] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(true);
   const [waking, setWaking] = useState<string[]>([]);
+  // The window bar of the big screen, where its live buttons go.
+  const [actions, setActions] = useState<HTMLSpanElement | null>(null);
   const [wallRef, wallSize] = useSize<HTMLDivElement>();
   // Last auto-start attempt per bot, so a stopped machine is retried at most rarely.
   const startAttempt = useRef(new Map<string, number>());
@@ -184,9 +186,100 @@ export function ComputersOverview({
     />
   );
 
+  // Only computers that are on (or waking, or whose bot works or waits) take a screen on the wall;
+  // the others wait below as small chips instead of large empty tiles.
+  const active = (b: BotView) => {
+    const st = stateOf(b);
+    return st.on || st.busy || st.needsYou || waking.includes(b.id);
+  };
+  const tiles = ordered.filter(active);
+  const resting = ordered.filter((b) => !active(b));
+  const wallNow = wall && tiles.length > 1;
+  const one = (wallNow ? undefined : (picked ?? tiles[0])) ?? shown;
+
   // Measured: every screen (or the one picked) as large as the panel allows, never scrolling.
-  const count = wall ? ordered.length : 1;
+  const count = wallNow ? tiles.length : 1;
   const fit = wallSize.w > 0 && wallSize.h > 0 ? wallLayout(count, wallSize.w, wallSize.h) : null;
+
+  /** The window bar over a screen: who, what it does now, and (big) what you can do. */
+  const bar = (b: BotView, isBig: boolean) => {
+    const st = stateOf(b);
+    const act = st.busy
+      ? presence[b.id]?.activity || 'working'
+      : st.needsYou
+        ? 'waiting for you'
+        : waking.includes(b.id)
+          ? 'starting…'
+          : st.on
+            ? 'idle'
+            : 'off';
+    return (
+      <span className="pc-bar">
+        {isBig && ordered.length > 1 && (
+          <span
+            role="button"
+            tabIndex={0}
+            className="pc-bar-back"
+            onClick={() => setShowAll(true)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') setShowAll(true);
+            }}
+            title="All screens (Esc)"
+            aria-label="All screens"
+          >
+            <Icon name="panel" size={14} />
+          </span>
+        )}
+        <span className={`dot ${st.tone}`} />
+        <strong className="pc-bar-name">{b.name}</strong>
+        <span className="pc-bar-act" title={act}>
+          {act}
+        </span>
+        {st.needsYou && <span className="pc-needs">needs you</span>}
+        <span className="grow" />
+        {isBig && <span ref={setActions} className="pc-bar-actions" />}
+        {isBig && st.on && (
+          <button
+            type="button"
+            className="btn-ghost small pc-bar-btn"
+            onClick={() =>
+              void api
+                .stopComputer(b.id)
+                .catch(() => undefined)
+                .then(load)
+            }
+            title={`Turn ${b.name}'s computer off`}
+            aria-label={`Turn ${b.name}'s computer off`}
+          >
+            <Icon name="power" size={13} />
+          </button>
+        )}
+      </span>
+    );
+  };
+
+  const restingRow =
+    resting.length > 0 ? (
+      <div className="pcs-resting" aria-label="Computers that are off">
+        {resting.map((b) => (
+          <button
+            key={b.id}
+            type="button"
+            className="pcs-rest"
+            onClick={() => {
+              setSelected(b.id);
+              setShowAll(false);
+            }}
+            title={`Start and watch ${b.name}'s computer`}
+          >
+            <BotAvatar bot={b} size={18} />
+            <span>{b.name}</span>
+            <span className="muted">off</span>
+          </button>
+        ))}
+      </div>
+    ) : null;
+
   const grid = (children: ReactNode) => (
     <div className="pcs-wrap">
       <div
@@ -196,43 +289,34 @@ export function ComputersOverview({
       >
         {children}
       </div>
+      {restingRow}
     </div>
   );
 
-  if (wall) {
+  if (wallNow) {
     return grid(
-      ordered.map((b) => {
-        const s = stateOf(b);
+      tiles.map((b) => {
+        const st = stateOf(b);
         return (
           <button
             key={b.id}
             type="button"
-            className={`pc-tile ${s.on ? 'on' : ''} ${s.busy ? 'busy' : ''} ${s.needsYou ? 'needs-you' : ''}`}
+            className={`pc-tile ${st.on ? 'on' : ''} ${st.busy ? 'busy' : ''} ${st.needsYou ? 'needs-you' : ''}`}
             onClick={() => {
               setSelected(b.id);
               setShowAll(false);
             }}
             title={`Watch ${b.name}'s computer`}
           >
+            {bar(b, false)}
             <span className="pc-screen">
               {thumb(b)}
-              {s.on && s.busy && (
-                <span className="pc-tile-live">
-                  <span className="dot tone-info live" /> {presence[b.id]?.activity || 'working'}
-                </span>
-              )}
-              {!s.on && (
+              {!st.on && (
                 <span className="pc-off">
                   <BotAvatar bot={b} size={40} />
-                  <span>{s.off}</span>
+                  <span>{st.off}</span>
                 </span>
               )}
-            </span>
-            <span className="pc-foot">
-              <span className={`dot ${s.tone}`} />
-              <strong>{b.name}</strong>
-              {s.busy && <span className="pc-busy">working</span>}
-              {s.needsYou && <span className="pc-needs">needs you</span>}
             </span>
           </button>
         );
@@ -240,60 +324,27 @@ export function ComputersOverview({
     );
   }
 
-  // One computer big: the same plain tile, with its live desktop in it.
-  const s = stateOf(shown);
+  // One computer big: the same window, with its live desktop in it.
+  const s = stateOf(one);
   return grid(
     <div className={`pc-tile pc-big ${s.on ? 'on' : ''} ${s.needsYou ? 'needs-you' : ''}`}>
+      {bar(one, true)}
       <span className="pc-screen">
-        {thumb(shown)}
+        {thumb(one)}
         {s.on ? (
           <ComputerPanel
-            key={shown.id}
-            bot={shown}
+            key={one.id}
+            bot={one}
             chatId={chatId}
-            working={s.busy ? presence[shown.id]?.activity : undefined}
+            working={s.busy ? presence[one.id]?.activity : undefined}
             minimal
+            actionsSlot={actions}
           />
         ) : (
           <span className="pc-off">
-            <BotAvatar bot={shown} size={56} />
+            <BotAvatar bot={one} size={56} />
             <span>{s.off}</span>
           </span>
-        )}
-        {ordered.length > 1 && (
-          <button
-            type="button"
-            className="btn-ghost small pc-big-back"
-            onClick={() => setShowAll(true)}
-            title="All screens (Esc)"
-          >
-            <Icon name="panel" size={13} /> All screens
-          </button>
-        )}
-      </span>
-      <span className="pc-foot">
-        <span className={`dot ${s.tone}`} />
-        <strong>{shown.name}</strong>
-        {s.busy && (
-          <span className="muted small pcs-live-act">
-            {presence[shown.id]?.activity || 'working'}
-          </span>
-        )}
-        {s.needsYou && <span className="pc-needs">needs you</span>}
-        <span className="grow" />
-        {s.on && (
-          <button
-            type="button"
-            className="btn-ghost small pc-foot-btn"
-            onClick={() =>
-              void api
-                .stopComputer(shown.id)
-                .catch(() => undefined)
-                .then(load)
-            }
-          >
-            Turn off
-          </button>
         )}
       </span>
     </div>,

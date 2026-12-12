@@ -271,6 +271,8 @@ export class BotComputers {
   private gatewayToken = '';
   private gatewayReady: Promise<void> | null = null;
   private starting = new Map<string, Promise<Live>>();
+  /** Computers being turned off: a start waits for that to finish. */
+  private stopping = new Map<string, Promise<void>>();
   /** Slots taken by computers still starting: two starting at once must not share a port. */
   private reserved = new Set<number>();
   private lastEvent = 0;
@@ -606,7 +608,12 @@ export class BotComputers {
     }
     let p = this.starting.get(botId);
     if (!p) {
-      p = this.start(botId).finally(() => this.starting.delete(botId));
+      // A computer still being turned off goes first: its container is removed only after its
+      // settings are saved, and a start in between saw it gone, then lost the new one to that removal.
+      const stopping = this.stopping.get(botId);
+      p = (stopping ? stopping.catch(() => undefined) : Promise.resolve())
+        .then(() => this.start(botId))
+        .finally(() => this.starting.delete(botId));
       this.starting.set(botId, p);
     }
     return p;
@@ -811,9 +818,68 @@ export class BotComputers {
       // Non-fatal: pip still works, apt will be fixed on next boot.
     }
     await this.seedHome(live);
+    // In the background: the browser answers some seconds after the computer does.
+    void this.showDesk(botId, live);
     await this.restoreTools(botId, live);
     await this.log(botId, 'power', 'Computer started', {});
     return live;
+  }
+
+  /**
+   * A freshly started computer shows a calm desk instead of the browser's own start page: a dark
+   * background behind the windows and, in the browser, a page with whose computer this is. It is a
+   * file on the computer itself, so it needs no network.
+   */
+  private async showDesk(botId: string, live: Live): Promise<void> {
+    const { rows } = await this.pool.query<{ name: string }>(
+      'SELECT name FROM bots WHERE id = $1',
+      [botId],
+    );
+    const page = Buffer.from(deskPage(rows[0]?.name ?? 'Bot'), 'utf8').toString('base64');
+    await this.api(
+      live,
+      'POST',
+      '/v1/shell/exec',
+      {
+        command:
+          `mkdir -p ~/.reality && echo '${page}' | base64 -d > ~/.reality/desk.html; ` +
+          "DISPLAY=:99 xsetroot -solid '#0e0f13' 2>/dev/null; " +
+          // Programs a bot opens (FreeCAD, KiCad, a viewer) fill the screen under a slim dark
+          // title bar instead of a small light window; dialogs stay movable windows on top.
+          `grep -q reality-desk ${OPENBOX} || { ` +
+          `sudo sed -i '0,/<name>Clearlooks<\\/name>/s//<name>Onyx<\\/name>/' ${OPENBOX}; ` +
+          `sudo sed -i '0,/<\\/applications>/s//    <!-- reality-desk --><application type="normal"><maximized>true<\\/maximized><\\/application>\\n<\\/applications>/' ${OPENBOX}; }; ` +
+          'DISPLAY=:99 openbox --reconfigure 2>/dev/null; true',
+        timeout: 10,
+      },
+      15_000,
+    ).catch(() => null);
+    // The browser comes up a little after the computer answers: try until it opens the page.
+    for (let i = 0; i < 15; i++) {
+      const opened = await this.api(
+        live,
+        'POST',
+        '/v1/browser/page/navigate',
+        { url: 'file:///home/gem/.reality/desk.html', timeout: 10 },
+        15_000,
+      ).catch(() => null);
+      if (opened && opened.success !== false) {
+        // The address bar keeps its focus and shows the path selected in blue: one click into the
+        // page lets it rest.
+        await this.api(
+          live,
+          'POST',
+          '/v1/shell/exec',
+          {
+            command: 'DISPLAY=:99 xdotool mousemove 640 700 click 1 2>/dev/null; true',
+            timeout: 5,
+          },
+          10_000,
+        ).catch(() => null);
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 2000));
+    }
   }
 
   private async ownerOf(botId: string): Promise<string | null> {
@@ -919,6 +985,14 @@ export class BotComputers {
   }
 
   async stop(botId: string): Promise<void> {
+    const pending = this.stopping.get(botId);
+    if (pending) return pending;
+    const done = this.stopNow(botId).finally(() => this.stopping.delete(botId));
+    this.stopping.set(botId, done);
+    return done;
+  }
+
+  private async stopNow(botId: string): Promise<void> {
     const l = this.live.get(botId);
     this.live.delete(botId);
     // Keep the desktop's settings for the next start; only ~/workspace survives
@@ -1440,4 +1514,22 @@ export class BotComputers {
     for (const botId of [...this.live.keys()]) await this.stop(botId).catch(() => undefined);
     await this.run(['rm', '-f', this.gateway], 30_000).catch(() => undefined);
   }
+}
+
+const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+/** The desktop's window manager settings, from the computer image. */
+const OPENBOX = '/opt/gem/openbox.xml';
+
+/** The page a bot's browser opens on: whose computer it is, on a calm dark desk. */
+export function deskPage(name: string): string {
+  const who = escapeHtml(name);
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${who} · Reality</title><style>
+html,body{height:100%;margin:0}body{display:grid;place-items:center;background:#0e0f13;color:#e9ebf1;
+font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}main{text-align:center}
+.mark{display:inline-grid;place-items:center;width:56px;height:56px;border-radius:16px;background:#f4f5f8;margin-bottom:18px}
+.mark i{display:inline-block;width:6px;height:16px;margin:0 3px;border-radius:3px;background:#0e0f13}
+h1{margin:0;font-size:22px;font-weight:600;letter-spacing:-.01em}p{margin:6px 0 0;color:#8d93a3}
+</style></head><body><main><div class="mark"><span><i></i><i></i></span></div>
+<h1>${who}'s computer</h1><p>Ready. What ${who} opens while it works shows here.</p></main></body></html>`;
 }
