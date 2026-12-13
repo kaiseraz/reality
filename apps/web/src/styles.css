@@ -5922,3 +5922,46 @@ body.bench-max .app {
     display: none;
   }
 }
+
+/* A lab bench in a window: the provebench viewer fills the screen area, the bot's work in 3D. */
+.bench-screen {
+  overflow: hidden;
+  background: #08131d;
+}
+.bench-view {
+  position: absolute;
+  inset: 0;
+}
+.bench-view .pb-root {
+  min-height: 0;
+}
+/* On the wall the bench is a picture to click; big, it is the full bench to work with. */
+.pc-tile.bench-tile:not(.pc-big) .bench-view {
+  pointer-events: none;
+}
+.pc-tile.bench-tile {
+  cursor: pointer;
+}
+.pc-big.bench-tile {
+  cursor: default;
+}
+.bench-state {
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.bench-state.bench-working {
+  color: var(--info);
+}
+.bench-state.bench-done {
+  color: var(--ok);
+}
+.bench-state.bench-failed {
+  color: var(--warn, #d9a441);
+}
+.pcs-rest.bench-rest span:nth-child(2) {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

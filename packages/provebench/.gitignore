@@ -1,0 +1,6 @@
+node_modules/
+viewer/dist/
+out/
+__pycache__/
+*.egg-info/
+.pytest_cache/

@@ -384,4 +384,16 @@ export interface ChatState extends ChatSummary {
   hostFolder: string | null;
   /** Whether this Reality can copy to folders at all. */
   folders: boolean;
+  /** The lab benches bots started in this chat, oldest first: each gets a window in the lab. */
+  benches?: ChatBench[];
+}
+
+/** A lab bench run: the bot at work, its title, and its task (whose files are the bundle). */
+export interface ChatBench {
+  taskId: string;
+  botId: string | null;
+  title: string;
+  /** The task's status: running while the bot works, then completed or failed. */
+  status: string;
+  createdAt: string;
 }

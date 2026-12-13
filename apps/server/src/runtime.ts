@@ -59,6 +59,7 @@ import type { Planner } from './planner/planner.ts';
 import { RuleBasedPlanner } from './planner/rule-planner.ts';
 import { validatePlan } from './planner/semantics.ts';
 import { DockerRunner, SandboxUnavailableError } from './sandbox/docker-runner.ts';
+import { sweepVolumes } from './sandbox/volume-sweep.ts';
 import { TaskRepo } from './tasks/task-repo.ts';
 import { TaskService } from './tasks/task-service.ts';
 import { CapabilityEngine, type ToolAccess } from './capabilities/engine.ts';
@@ -209,7 +210,13 @@ export async function createRuntime(
   const artifacts = new ArtifactStore(pool, config.ARTIFACT_DIR);
   const files = new FileStore(pool, config.ARTIFACT_DIR);
   const runs = new RunStore(pool);
+  // Volumes carry the database they belong to, so each instance cleans up only its own.
+  const owner = createHash('sha256')
+    .update(config.DATABASE_URL ?? 'default')
+    .digest('hex')
+    .slice(0, 8);
   const runner = new DockerRunner(config.SANDBOX_IMAGE, {
+    owner,
     ...(config.DOCKER_BIN ? { dockerBin: config.DOCKER_BIN } : {}),
     ...(config.RUN_DIR ? { workRoot: config.RUN_DIR } : {}),
     ...(config.SANDBOX_RUNTIME ? { runtime: config.SANDBOX_RUNTIME } : {}),
@@ -420,10 +427,8 @@ export async function createRuntime(
   const computers =
     config.COMPUTERS === 'on' && !sandboxProblem
       ? new BotComputers(pool, {
-          namespace: createHash('sha256')
-            .update(config.DATABASE_URL ?? 'default')
-            .digest('hex')
-            .slice(0, 8),
+          namespace: owner,
+          owner,
           dockerBin: resolveDockerBin(config.DOCKER_BIN),
           image: config.COMPUTER_IMAGE,
           gatewayImage: config.SANDBOX_IMAGE,
@@ -586,6 +591,8 @@ export async function createRuntime(
       await chatEngine.shutdown();
       await tasks.settleAll();
       await computers?.close();
+      // What this database no longer uses (removed bots, replaced layers) goes with it.
+      if (!sandboxProblem) await sweepVolumes(runner, pool).catch(() => undefined);
       await pool.end();
     },
   };

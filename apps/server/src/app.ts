@@ -9,7 +9,9 @@ import { registerStatic } from './static.ts';
 import { attachUpload } from './artifacts/attach.ts';
 import { primaryDataset } from './analysis/executor.ts';
 import { readFile } from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { mediaTypeOf } from './artifacts/file-store.ts';
 import { registerProjectRoutes } from './projects/project-routes.ts';
 import { registerCriteriaRoutes } from './verification/criteria-routes.ts';
 import { registerBotRoutes } from './bots/bots.ts';
@@ -365,6 +367,40 @@ function registerWorkspaceRoutes(app: FastifyInstance, runtime: Runtime, config:
       .header('cache-control', 'private, max-age=31536000, immutable')
       .header('content-disposition', `${download ? 'attachment' : 'inline'}; filename="${safe}"`)
       .send(createReadStream(runtime.files.filePath(file)));
+  });
+
+  /**
+   * A lab bench's bundle, file by file, for the lab window: while the bench works, what it has
+   * written so far (live.json says how far); once done, the files stored with the step. Behind the
+   * task's own access rule like every /api/tasks/:id route.
+   */
+  app.get('/api/tasks/:id/bench/:step/:name', async (req, reply) => {
+    const { id, step, name } = z
+      .object({
+        id: z.uuid(),
+        step: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),
+        name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._+-]{0,149}$/),
+      })
+      .parse(req.params);
+    const stored = (await runtime.files.forStep(id, step))
+      .filter((f) => f.name === name)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .at(-1);
+    let path = stored ? runtime.files.filePath(stored) : undefined;
+    if (!path) {
+      const dir = runtime.sandbox.runner.liveOutput(`${id}:${step}`);
+      if (dir && existsSync(join(dir, name))) path = join(dir, name);
+    }
+    if (!path) return reply.code(404).send({ error: 'not_found' });
+    const type = mediaTypeOf(name);
+    // A drawing or layer is a picture: never run, nothing loaded from it.
+    if (type === 'image/svg+xml')
+      reply.header('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'");
+    return reply
+      .header('content-type', type)
+      .header('x-content-type-options', 'nosniff')
+      .header('cache-control', stored ? 'private, max-age=60' : 'no-store')
+      .send(stored ? createReadStream(path) : await readFile(path));
   });
 
   /**

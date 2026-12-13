@@ -1,0 +1,126 @@
+import json
+import os
+
+import pytest
+from build123d import Align, Box, Cylinder, Pos
+
+from provebench import Bench
+from provebench.verify import verify_bundle
+
+
+def plate_with_hole():
+    return Box(40, 20, 5, align=(Align.CENTER, Align.CENTER, Align.MIN)) - Cylinder(4, 20)
+
+
+def by_label(scene, label):
+    return next(a for a in scene["annotations"] if a["label"] == label)
+
+
+def test_true_claims_are_verified_by_both_methods(tmp_path):
+    b = Bench("plate")
+    b.add("plate", plate_with_hole(), material="aluminium")
+    b.annotate("Hole", "diameter", b.face("plate", "cylinder", near=(4, 0, 2)), claim=8.0)
+    b.annotate("Thickness", "distance", [b.face("plate", "plane", near=(10, 5, 0)), b.face("plate", "plane", near=(10, 5, 5))], claim=5)
+    b.annotate("Width", "length", "plate", axis="x", claim=40)
+    scene = b.save(str(tmp_path))
+    for label in ("Hole", "Thickness", "Width"):
+        a = by_label(scene, label)
+        assert a["status"] == "verified", a
+        assert a["mesh"] == pytest.approx(a["kernel"], abs=0.02)
+    assert scene["checks"]["summary"]["failed"] == 0
+
+
+def test_a_wrong_claim_shows_as_mismatch(tmp_path):
+    b = Bench("plate")
+    b.add("plate", plate_with_hole())
+    b.annotate("Hole", "diameter", b.face("plate", "cylinder", near=(4, 0, 2)), claim=8.5)
+    scene = b.save(str(tmp_path))
+    a = by_label(scene, "Hole")
+    assert a["status"] == "mismatch"
+    assert "8.5" in a["reason"] and "8" in a["reason"]
+
+
+def test_claim_tolerance_follows_the_digits_written(tmp_path):
+    b = Bench("plate")
+    b.add("plate", Box(10, 10, 5.72, align=(Align.CENTER, Align.CENTER, Align.MIN)))
+    b.annotate("Coarse", "length", "plate", axis="z", claim=5.7)  # ±0.05: passes
+    b.annotate("Fine", "length", "plate", axis="z", claim=5.70)  # same float: passes
+    b.annotate("Too fine", "length", "plate", axis="z", claim=5.700, tolerance=0.001)
+    scene = b.save(str(tmp_path))
+    assert by_label(scene, "Coarse")["status"] == "verified"
+    assert by_label(scene, "Too fine")["status"] == "mismatch"
+
+
+def test_overlapping_parts_fail_the_interference_check(tmp_path):
+    b = Bench("clash")
+    b.add("a", Box(10, 10, 10))
+    b.add("b", Pos(5, 0, 0) * Box(10, 10, 10))
+    scene = b.save(str(tmp_path))
+    item = next(i for i in scene["checks"]["items"] if i["id"] == "no_interference")
+    assert not item["ok"] and set(item["refs"]) == {"a", "b"}
+
+
+def test_touching_parts_do_not_clash(tmp_path):
+    b = Bench("stack")
+    b.add("a", Box(10, 10, 10, align=(Align.CENTER, Align.CENTER, Align.MIN)))
+    b.add("b", Pos(0, 0, 10) * Box(10, 10, 10, align=(Align.CENTER, Align.CENTER, Align.MIN)))
+    scene = b.save(str(tmp_path))
+    assert next(i for i in scene["checks"]["items"] if i["id"] == "no_interference")["ok"]
+
+
+def test_the_check_reads_only_the_bundle(tmp_path):
+    """Tampering with the kernel's number in scene.json is caught by the mesh measurement."""
+    b = Bench("plate")
+    b.add("plate", plate_with_hole())
+    b.annotate("Hole", "diameter", b.face("plate", "cylinder", near=(4, 0, 2)), claim=9.0)
+    b.save(str(tmp_path))
+    path = os.path.join(tmp_path, "scene.json")
+    scene = json.load(open(path, encoding="utf-8"))
+    scene["annotations"][0]["kernel"] = 9.0  # pretend the kernel agreed with the claim
+    json.dump(scene, open(path, "w", encoding="utf-8"))
+    again = verify_bundle(str(tmp_path))
+    assert again["annotations"][0]["status"] == "unconfirmed"
+
+
+def test_bundle_files_and_faces(tmp_path):
+    b = Bench("plate")
+    b.add("plate", plate_with_hole(), material="steel")
+    scene = b.save(str(tmp_path))
+    assert {"model.glb", "model.step", "scene.json", "checks.json"} <= set(os.listdir(tmp_path))
+    part = scene["parts"][0]
+    assert part["valid"] and part["mass_g"] == pytest.approx(part["volume_mm3"] * 7.85 / 1000)
+    covered = sum(f["count"] for f in part["faces"])
+    assert covered > 0 and {f["type"] for f in part["faces"]} == {"plane", "cylinder"}
+    assert part["explode"]["distance"] > 0
+
+
+def test_bad_inputs_explain_themselves():
+    b = Bench()
+    with pytest.raises(ValueError, match="lower case"):
+        b.add("Plate", Box(1, 1, 1))
+    with pytest.raises(ValueError, match="Unknown material"):
+        b.add("p", Box(1, 1, 1), material="unobtainium")
+    b.add("p", Box(1, 1, 1))
+    a = b.annotate("R", "radius", "p#0")
+    assert a.error and "not a cylinder" in a.error
+
+
+def test_trailing_zeros_do_not_widen_the_tolerance():
+    b = Bench()
+    b.add("p", Box(10, 10, 12))
+    assert b.annotate("H", "length", "p", axis="z", claim=10.0).tolerance == 0.05
+    assert b.annotate("N", "count", "p", claim=6).tolerance == 0.5
+    assert b.annotate("S", "length", "p", axis="z", claim="12.00").tolerance == 0.005
+
+
+def test_bundles_follow_the_published_schema(tmp_path):
+    import jsonschema
+
+    here = os.path.dirname(__file__)
+    schema = json.load(open(os.path.join(here, "..", "..", "spec", "scene.schema.json"), encoding="utf-8"))
+    b = Bench("plate")
+    b.add("plate", plate_with_hole())
+    b.annotate("Hole", "diameter", b.face("plate", "cylinder", near=(4, 0, 2)), claim=8.0)
+    b.annotate("Width", "length", "plate", axis="x")
+    b.rule("Hole at least 6", "diameter", b.face("plate", "cylinder", near=(4, 0, 2)), min=6)
+    jsonschema.validate(b.save(str(tmp_path)), schema)

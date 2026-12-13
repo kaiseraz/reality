@@ -1,0 +1,24 @@
+{
+  "name": "@provebench/viewer",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Explorable 3D view of a provebench scene bundle: explode, section, checked labels.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "three": "0.170.0"
+  },
+  "devDependencies": {
+    "@types/three": "0.170.0"
+  }
+}

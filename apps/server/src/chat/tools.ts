@@ -1003,6 +1003,11 @@ export async function runTool(
         if (typeof part === 'string') return { text: part, isError: true };
         raw = part;
       }
+      if (engine.name === 'provebench') {
+        const bench = await benchInputs(deps, bot, raw);
+        if (typeof bench === 'string') return { text: bench, isError: true };
+        raw = bench;
+      }
       const parsed = engine.params.safeParse(raw);
       if (!parsed.success)
         return { text: `Invalid parameters: ${parsed.error.message}`, isError: true };
@@ -2214,6 +2219,47 @@ async function findPage(deps: ToolDeps, ownerId: string | null, title: string) {
     pages.find((p) => p.title.toLowerCase() === t) ??
     (t.length > 2 ? pages.find((p) => p.title.toLowerCase().includes(t)) : undefined)
   );
+}
+
+/**
+ * What a bench run brings with it, filled in by Reality: who works at it (for the live feed), the
+ * libraries it fetched (installed, or it is told to fetch them), and the files it named on its
+ * computer (a part it drew in FreeCAD, a board from KiCad), copied in so the bench measures them.
+ */
+export async function benchInputs(
+  deps: ToolDeps,
+  bot: { id: string; name: string },
+  raw: unknown,
+): Promise<unknown> {
+  if (!raw || typeof raw !== 'object') return raw;
+  const p: Record<string, unknown> = { ...(raw as Record<string, unknown>), who: bot.name };
+  delete p._files;
+  const libs = Array.isArray(p.libraries) ? p.libraries.map(String) : [];
+  if (libs.length > 0) {
+    const got = await deps.libraries?.mountsFor(libs);
+    if (!got?.ok)
+      return `Not installed: ${(got?.missing ?? libs).join(', ')}. Call get_library first and wait for the person's approval; then name its id in libraries.`;
+  }
+  const paths = Array.isArray(p.files) ? p.files.map(String) : [];
+  if (paths.length > 0) {
+    if (!deps.computers) return 'Your computer is not available here.';
+    const files: { name: string; text: string }[] = [];
+    for (const path of paths) {
+      const name = (path.split('/').pop() ?? '')
+        .replace(/[^A-Za-z0-9._+-]/g, '_')
+        .replace(/^[._+-]+/, '');
+      if (!name) return `${path} is not a file name.`;
+      if (files.some((f) => f.name === name)) return `Two files are named ${name}: rename one.`;
+      const text = await deps.computers
+        .readFile(bot.id, path.replace(/^~\//, '/home/gem/'))
+        .catch(() => '');
+      if (!text.trim()) return `${path} is empty or missing on your computer.`;
+      if (text.length > MAX_GEOMETRY) return `${path} is too large for the bench.`;
+      files.push({ name, text });
+    }
+    p._files = files;
+  }
+  return p;
 }
 
 /**

@@ -3,6 +3,7 @@ import type pg from 'pg';
 import type {
   BoardTask,
   BoardTaskStatus,
+  ChatBench,
   ChatCard,
   ChatKind,
   ChatMessage,
@@ -365,6 +366,32 @@ export class ChatStore {
       botId: r.bot_id,
       reported: r.reported,
       status: r.status,
+    }));
+  }
+
+  /** The lab benches started in a chat, oldest first, with their task's status. */
+  async benches(chatId: string): Promise<ChatBench[]> {
+    const { rows } = await this.pool.query<{
+      task_id: string;
+      bot_id: string | null;
+      title: string | null;
+      status: string;
+      created_at: Date;
+    }>(
+      `SELECT r.task_id, r.bot_id, p.params->>'title' AS title, t.status, t.created_at
+         FROM chat_runs r
+         JOIN tasks t ON t.id = r.task_id
+         JOIN task_presets p ON p.task_id = r.task_id
+        WHERE r.chat_id = $1 AND p.engine = 'provebench'
+        ORDER BY t.created_at`,
+      [chatId],
+    );
+    return rows.map((r) => ({
+      taskId: r.task_id,
+      botId: r.bot_id,
+      title: r.title ?? 'Lab bench',
+      status: r.status,
+      createdAt: r.created_at.toISOString(),
     }));
   }
 

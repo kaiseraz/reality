@@ -1,0 +1,39 @@
+/** The development page: lists the bundles in ../out and shows one. */
+import './index.ts';
+import type { ProvebenchViewerElement } from './index.ts';
+
+const picker = document.querySelector<HTMLSelectElement>('#bundle')!;
+const viewer = document.querySelector<ProvebenchViewerElement>('provebench-viewer')!;
+
+const names = (await fetch('/bundles/index.json').then((r) => r.json())) as string[];
+const wanted = new URLSearchParams(location.search).get('bundle');
+picker.innerHTML = names.map((n) => `<option value="${n}">${n.replace(/[_-]/g, ' ')}</option>`).join('');
+const show = (name: string) => {
+  picker.value = name;
+  viewer.setAttribute('src', `/bundles/${name}/`);
+};
+if (wanted && !names.includes(wanted) && /^[\w-]+$/.test(wanted)) {
+  // Asked for by name but not there yet: a live job about to start. Wait up to a minute.
+  picker.insertAdjacentHTML('afterbegin', `<option value="${wanted}">${wanted.replace(/[_-]/g, ' ')} (starting…)</option>`);
+  picker.value = wanted;
+  const t0 = Date.now();
+  const wait = async () => {
+    const now = (await fetch('/bundles/index.json').then((r) => r.json()).catch(() => [])) as string[];
+    if (now.includes(wanted)) {
+      picker.options[0].textContent = wanted.replace(/[_-]/g, ' ');
+      show(wanted);
+    } else if (Date.now() - t0 < 60000) setTimeout(wait, 1000);
+    else if (names[0]) show(names[0]);
+  };
+  void wait();
+} else {
+  const first = wanted && names.includes(wanted) ? wanted : names[0];
+  if (first) show(first);
+}
+picker.addEventListener('change', () => {
+  history.replaceState(null, '', `?bundle=${picker.value}`);
+  viewer.setAttribute('src', `/bundles/${picker.value}/`);
+});
+
+// ?record=1: the page as the video recorder sees it (tools/record.mjs).
+if (new URLSearchParams(location.search).get('record')) document.body.classList.add('recording');

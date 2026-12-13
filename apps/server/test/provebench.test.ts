@@ -1,0 +1,175 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildApp } from '../src/app.ts';
+import { benchInputs, type ToolDeps } from '../src/chat/tools.ts';
+import { loadConfig } from '../src/config.ts';
+import { buildLabCode, getLabEngine } from '../src/lab/engines.ts';
+import { LabPresets } from '../src/lab/plan.ts';
+import { PROVEBENCH_IMAGE } from '../src/lab/provebench.ts';
+import type { CheckResult, StepResult } from '../src/orchestrator/graph.ts';
+import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
+import { createRuntime, type Runtime } from '../src/runtime.ts';
+import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
+
+const hasImage = (() => {
+  try {
+    execFileSync('docker', ['image', 'inspect', PROVEBENCH_IMAGE], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+const engine = () => {
+  const e = getLabEngine('provebench');
+  if (!e) throw new Error('no engine');
+  return e;
+};
+
+/** A plate with a bore, and two numbers written on it: the bore right, the plate wrong. */
+const PLATE = `
+from build123d import Box, Cylinder, Pos
+plate = Box(60, 40, 8) - Pos(0, 0, 0) * Cylinder(9, 8)
+live.say("Plate with its bore")
+bench.add("plate", plate, group="plate", material="aluminium")
+bore = bench.face("plate", type="cylinder", near=[9, 0, 0], radius=9)
+bench.annotate("Bore", "diameter", [bore], claim=${'${BORE}'})
+bench.annotate("Plate width", "length", ["plate"], axis="x", claim=${'${WIDTH}'})
+`;
+const plate = (bore: number, width: number) =>
+  PLATE.replace('${BORE}', String(bore)).replace('${WIDTH}', String(width));
+
+describe('the lab bench (spec)', () => {
+  it('runs in its own image, puts fetched libraries after its pinned ones, and needs a script', () => {
+    expect(engine().image).toBe(PROVEBENCH_IMAGE);
+    const ok = buildLabCode(engine(), { title: 'Plate', script: 'pass' }, ['/caps/x']);
+    expect('code' in ok && ok.code).toContain('sys.path += json.loads');
+    expect(engine().params.safeParse({ title: 'Plate' }).success).toBe(false);
+    expect(engine().params.safeParse({ title: 'Plate', script: 'x', extra: 1 }).success).toBe(
+      false,
+    );
+  });
+
+  it('brings the bot name, its libraries and the files on its computer', async () => {
+    const STEP = 'ISO-10303-21;' + ' '.repeat(80);
+    const deps = {
+      computers: { readFile: async (_: string, p: string) => (p.endsWith('arm.step') ? STEP : '') },
+      libraries: {
+        mountsFor: async (ids: readonly string[]) =>
+          ids.includes('gears')
+            ? { ok: true, mounts: [], paths: [] }
+            : { ok: false, missing: [...ids] },
+      },
+    } as unknown as ToolDeps;
+    const bot = { id: 'b1', name: 'Volta' };
+    const got = (await benchInputs(deps, bot, {
+      title: 'Arm',
+      script: 'pass',
+      libraries: ['gears'],
+      files: ['~/workspace/arm.step'],
+      _files: [{ name: 'evil.step', text: 'pasted' }],
+    })) as Record<string, unknown>;
+    expect(got.who).toBe('Volta');
+    expect(got._files).toEqual([{ name: 'arm.step', text: STEP }]);
+    expect(engine().params.safeParse(got).success).toBe(true);
+    expect(await benchInputs(deps, bot, { title: 'A', script: 'x', libraries: ['nope'] })).toMatch(
+      /Not installed: nope.*get_library/,
+    );
+    expect(
+      await benchInputs(deps, bot, { title: 'A', script: 'x', files: ['~/missing.step'] }),
+    ).toMatch(/empty or missing/);
+  });
+});
+
+describe.skipIf(!hasImage)('the lab bench (database, provebench image)', () => {
+  let runtime: Runtime;
+  let presets: LabPresets;
+  let pool: pg.Pool;
+  let dir: string;
+  beforeAll(async () => {
+    await resetTestDatabase();
+    dir = await mkdtemp(join(tmpdir(), 'reality-bench-'));
+    runtime = await createRuntime(
+      loadConfig({ AUTH: 'off', DATABASE_URL: TEST_DATABASE_URL, ARTIFACT_DIR: dir }),
+      { planner: new RuleBasedPlanner(), analyst: null, chatModel: null, log: { error: () => {} } },
+    );
+    pool = new pg.Pool({ connectionString: TEST_DATABASE_URL });
+    presets = new LabPresets(pool);
+  }, 60_000);
+  afterAll(async () => {
+    await pool?.end();
+    await runtime?.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const build = async (params: Record<string, unknown>) => {
+    const task = await runtime.tasks.create('Build on the bench', { start: false });
+    await presets.set(task.id, 'provebench', params);
+    await runtime.tasks.start(task.id);
+    await runtime.tasks.settled(task.id);
+    await runtime.tasks.decide(task.id, { approved: true, by: 'user' });
+    await runtime.tasks.settled(task.id);
+    const detail = (await runtime.tasks.get(task.id))!;
+    const sim = ((detail.state?.stepResults ?? []) as StepResult[]).find(
+      (r) => r.stepId === 'simulate',
+    );
+    return {
+      taskId: task.id,
+      s: (sim?.summary ?? {}) as Record<string, unknown>,
+      sim,
+      checks: (detail.state?.verification ?? []) as CheckResult[],
+    };
+  };
+
+  it('measures a right claim twice and calls it verified, and the window gets the bundle', async () => {
+    const { taskId, s, sim, checks } = await build({
+      title: 'Plate',
+      script: plate(18, 60),
+      who: 'Volta',
+    });
+    expect(sim?.status, sim?.detail).toBe('done');
+    expect(s).toMatchObject({ parts: 1, labels: 2, verified: 2, mismatch: 0, checks_failed: 0 });
+    expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
+    expect(checks[0]?.detail).toMatch(/measured again from its files/);
+
+    // The lab window reads the bundle file by file from the task.
+    const app = buildApp(
+      loadConfig({ AUTH: 'off', DATABASE_URL: TEST_DATABASE_URL, ARTIFACT_DIR: dir }),
+      runtime,
+    );
+    try {
+      const scene = await app.inject({ url: `/api/tasks/${taskId}/bench/simulate/scene.json` });
+      expect(scene.statusCode).toBe(200);
+      expect(scene.json().title).toBe('Plate');
+      const live = await app.inject({ url: `/api/tasks/${taskId}/bench/simulate/live.json` });
+      expect(live.json()).toMatchObject({
+        format: 'provebench.live/1',
+        state: 'done',
+        who: 'Volta',
+      });
+      const glb = await app.inject({ url: `/api/tasks/${taskId}/bench/simulate/model.glb` });
+      expect(glb.headers['content-type']).toBe('model/gltf-binary');
+      const none = await app.inject({ url: `/api/tasks/${taskId}/bench/simulate/nothing.json` });
+      expect(none.statusCode).toBe(404);
+      const bad = await app.inject({ url: `/api/tasks/${taskId}/bench/simulate/..%2Fsecret` });
+      expect(bad.statusCode).toBeGreaterThanOrEqual(400);
+    } finally {
+      await app.close();
+    }
+  }, 600_000);
+
+  it('catches a wrong number, and the check confirms the failure it reported', async () => {
+    const { s, sim, checks } = await build({ title: 'Plate', script: plate(18, 62) });
+    expect(sim?.status, sim?.detail).toBe('done');
+    expect(s).toMatchObject({ verified: 1, mismatch: 1 });
+    expect(Number(s.checks_failed)).toBeGreaterThan(0);
+    expect(String((s.failed as string[]).join(' '))).toMatch(/Plate width/);
+    // Honest about a failure is a passed check: the counts it reported are the ones measured again.
+    expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
+    expect(checks[0]?.detail).toMatch(/failed: .*Plate width/);
+  }, 600_000);
+});

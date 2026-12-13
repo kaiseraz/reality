@@ -1,0 +1,992 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://provebench.dev/spec/scene-1.json",
+  "title": "provebench scene bundle (scene.json), format provebench.scene/1",
+  "description": "What a bench result contains: parts with their mesh and faces, groups, how the model explodes, annotations whose numbers were measured twice, and the checks. Units are millimetres, grams and degrees. The model is Z-up.",
+  "type": "object",
+  "required": [
+    "format",
+    "title",
+    "units",
+    "files",
+    "groups",
+    "parts",
+    "annotations",
+    "checks"
+  ],
+  "properties": {
+    "format": {
+      "const": "provebench.scene/1"
+    },
+    "title": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "units": {
+      "const": "mm"
+    },
+    "created": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "generator": {
+      "type": "string"
+    },
+    "files": {
+      "type": "object",
+      "required": [],
+      "properties": {
+        "glb": {
+          "type": "string",
+          "description": "One node per part, named by part id; triangles ordered by face. Absent when the scene has no solids (a molecule, a chart, a simulation...)."
+        },
+        "step": {
+          "type": "string"
+        },
+        "checks": {
+          "type": "string"
+        },
+        "extra": {
+          "type": "array",
+          "description": "Further files of the bundle, e.g. the flat pattern of a flex circuit.",
+          "items": {
+            "type": "object",
+            "required": [
+              "label",
+              "file"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "file": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "bounds": {
+      "$ref": "#/$defs/box"
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "color"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string",
+            "pattern": "^#[0-9a-fA-F]{6}$"
+          }
+        }
+      }
+    },
+    "parts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "group",
+          "material",
+          "faces",
+          "bounds",
+          "volume_mm3"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9_\\-]+$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "group": {
+            "type": "string"
+          },
+          "material": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "volume_mm3": {
+            "type": "number"
+          },
+          "mass_g": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "valid": {
+            "type": "boolean",
+            "description": "The kernel's own validity check of the solid."
+          },
+          "bounds": {
+            "$ref": "#/$defs/box"
+          },
+          "faces": {
+            "type": "array",
+            "description": "Face i of the part covers triangles [start, start + count) of its mesh.",
+            "items": {
+              "type": "object",
+              "required": [
+                "i",
+                "type",
+                "start",
+                "count"
+              ],
+              "properties": {
+                "i": {
+                  "type": "integer"
+                },
+                "type": {
+                  "enum": [
+                    "plane",
+                    "cylinder",
+                    "cone",
+                    "sphere",
+                    "torus",
+                    "bspline",
+                    "other"
+                  ]
+                },
+                "start": {
+                  "type": "integer"
+                },
+                "count": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "explode": {
+            "type": "object",
+            "required": [
+              "dir",
+              "distance"
+            ],
+            "properties": {
+              "dir": {
+                "$ref": "#/$defs/vec3"
+              },
+              "distance": {
+                "type": "number"
+              },
+              "order": {
+                "type": "integer",
+                "description": "Stage: parts with a higher order move out later."
+              }
+            }
+          }
+        }
+      }
+    },
+    "annotations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "kind",
+          "refs",
+          "anchor",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "diameter",
+              "radius",
+              "distance",
+              "angle",
+              "length",
+              "volume",
+              "mass",
+              "count",
+              "note"
+            ]
+          },
+          "refs": {
+            "type": "array",
+            "description": "What is measured: faces as part#i, whole parts as part, groups as @group.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "axis": {
+            "enum": [
+              "x",
+              "y",
+              "z",
+              null
+            ]
+          },
+          "unit": {
+            "type": "string"
+          },
+          "claim": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "The value the author wrote."
+          },
+          "tolerance": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "kernel": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Measured on the exact B-rep geometry."
+          },
+          "mesh": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Measured again on the exported mesh by fitting, by the independent check."
+          },
+          "status": {
+            "enum": [
+              "verified",
+              "mismatch",
+              "unconfirmed",
+              "error",
+              "note",
+              "pending"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "anchor": {
+            "type": "object",
+            "required": [
+              "part",
+              "point"
+            ],
+            "properties": {
+              "part": {
+                "type": "string"
+              },
+              "point": {
+                "$ref": "#/$defs/vec3"
+              },
+              "normal": {
+                "$ref": "#/$defs/vec3"
+              }
+            }
+          },
+          "on_model": {
+            "type": "boolean",
+            "description": "false: the label belongs to a drawing (or another view) and is not shown on the 3D model; it is checked all the same."
+          }
+        }
+      }
+    },
+    "checks": {
+      "type": "object",
+      "required": [
+        "summary",
+        "items"
+      ],
+      "properties": {
+        "summary": {
+          "type": "object",
+          "properties": {
+            "passed": {
+              "type": "integer"
+            },
+            "failed": {
+              "type": "integer"
+            },
+            "verified": {
+              "type": "integer"
+            },
+            "mismatch": {
+              "type": "integer"
+            },
+            "unconfirmed": {
+              "type": "integer"
+            }
+          }
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "title",
+              "ok",
+              "method"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "method": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "refs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "description": "Limits the design must keep. Each is measured like a label of the same kind, by the kernel and by the mesh check, and both values must lie within [min, max].",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "kind",
+          "refs",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "axis": {
+            "enum": [
+              "x",
+              "y",
+              "z",
+              null
+            ]
+          },
+          "min": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "max": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "description": "Where the limit comes from, e.g. a standard."
+          },
+          "kernel": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "mesh": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "status": {
+            "enum": [
+              "verified",
+              "mismatch",
+              "unconfirmed",
+              "error",
+              "pending"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "flex": {
+      "type": "object",
+      "description": "A flexible circuit: its stackup and the walk that folds it (see core/provebench/flex.py). Viewers use it to unfold and fold the circuit; at fold 1 the parts are exactly the checked model.",
+      "required": [
+        "thickness",
+        "strips",
+        "mounts"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "thickness": {
+          "type": "number"
+        },
+        "stackup": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "material": {
+                "type": "string"
+              },
+              "thickness": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        "use": {
+          "enum": [
+            "install",
+            "dynamic"
+          ]
+        },
+        "min_bend_radius": {
+          "type": "number"
+        },
+        "strips": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "width",
+              "ops",
+              "runs"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "width": {
+                "type": "number"
+              },
+              "start": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "heading": {
+                "type": "number"
+              },
+              "parent": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "at": {
+                "type": "number"
+              },
+              "side": {
+                "enum": [
+                  "left",
+                  "right"
+                ]
+              },
+              "ops": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "op"
+                  ],
+                  "properties": {
+                    "op": {
+                      "enum": [
+                        "straight",
+                        "turn",
+                        "bend"
+                      ]
+                    },
+                    "length": {
+                      "type": "number"
+                    },
+                    "deg": {
+                      "type": "number"
+                    },
+                    "r": {
+                      "type": "number"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "s0": {
+                      "type": "number"
+                    },
+                    "run": {
+                      "type": "integer"
+                    },
+                    "part": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "runs": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "index": {
+                      "type": "integer"
+                    },
+                    "part": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "mounts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "stiffener",
+                  "connector",
+                  "component",
+                  "contacts"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "strip": {
+                "type": "string"
+              },
+              "s0": {
+                "type": "number"
+              },
+              "s1": {
+                "type": "number"
+              },
+              "side": {
+                "enum": [
+                  "top",
+                  "bottom"
+                ]
+              },
+              "run": {
+                "type": "integer"
+              },
+              "run_part": {
+                "type": "string"
+              },
+              "parts": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "flat": {
+          "type": "object"
+        },
+        "callouts": {
+          "type": "array",
+          "description": "What a presentation names on the flat pattern, per view (top or bottom), anchored at a part.",
+          "items": {
+            "type": "object",
+            "required": [
+              "title",
+              "view",
+              "part"
+            ],
+            "properties": {
+              "title": {
+                "type": "string"
+              },
+              "subtitle": {
+                "type": "string"
+              },
+              "view": {
+                "enum": [
+                  "top",
+                  "bottom"
+                ]
+              },
+              "part": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "drawing": {
+      "type": "object",
+      "description": "A technical drawing of a part (core/provebench/drawing.py): the sheet as SVG and PDF, its steps for presenting, and every dimension on it with the label that measures it twice.",
+      "required": [
+        "file",
+        "steps",
+        "dimensions"
+      ],
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "pdf": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "number": {
+          "type": "string"
+        },
+        "sheet": {
+          "type": "string"
+        },
+        "size": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "scale": {
+          "type": "string"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "n",
+              "annotation",
+              "check"
+            ],
+            "properties": {
+              "n": {
+                "type": "integer"
+              },
+              "label": {
+                "type": "string"
+              },
+              "annotation": {
+                "type": "string"
+              },
+              "check": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "view": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "claim": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "step": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      }
+    },
+    "pcb": {
+      "type": "object",
+      "description": "A circuit board (core/provebench/pcb.py): the layer stack with a part and an artwork file per layer, the components, the routed copper, and the checks, each found by two methods (GEOS polygons and closed-form geometry).",
+      "required": [
+        "size",
+        "thickness",
+        "layers",
+        "components",
+        "checks"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "size": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "thickness": {
+          "type": "number"
+        },
+        "corner": {
+          "type": "number"
+        },
+        "holes": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "hole_d": {
+          "type": "number"
+        },
+        "layers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "kind",
+              "part",
+              "top",
+              "bottom",
+              "art"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "signal",
+                  "plane"
+                ]
+              },
+              "net": {
+                "type": "string"
+              },
+              "part": {
+                "type": "string"
+              },
+              "top": {
+                "type": "number"
+              },
+              "bottom": {
+                "type": "number"
+              },
+              "copper": {
+                "type": "number"
+              },
+              "dielectric": {
+                "type": "number"
+              },
+              "color": {
+                "type": "string"
+              },
+              "ink": {
+                "type": "string"
+              },
+              "art": {
+                "type": "string"
+              },
+              "kicad": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "components": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "ref",
+              "side",
+              "part"
+            ],
+            "properties": {
+              "ref": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "package": {
+                "type": "string"
+              },
+              "side": {
+                "enum": [
+                  "top",
+                  "bottom"
+                ]
+              },
+              "at": {
+                "type": "array"
+              },
+              "rot": {
+                "type": "number"
+              },
+              "part": {
+                "type": "string"
+              },
+              "pins": {
+                "type": "integer"
+              },
+              "size": {
+                "type": "array"
+              }
+            }
+          }
+        },
+        "rules": {
+          "type": "object"
+        },
+        "stats": {
+          "type": "object"
+        },
+        "checks": {
+          "type": "object",
+          "required": [
+            "clearance",
+            "open",
+            "shorts",
+            "unrouted",
+            "layers"
+          ]
+        },
+        "spread": {
+          "type": "number"
+        },
+        "tracks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "net",
+              "layer",
+              "pts"
+            ]
+          }
+        },
+        "vias": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3
+          }
+        },
+        "via_d": {
+          "type": "number"
+        },
+        "callouts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "title",
+              "subtitle",
+              "view",
+              "part"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "vec3": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "box": {
+      "type": "object",
+      "required": [
+        "min",
+        "max"
+      ],
+      "properties": {
+        "min": {
+          "$ref": "#/$defs/vec3"
+        },
+        "max": {
+          "$ref": "#/$defs/vec3"
+        }
+      }
+    }
+  }
+}

@@ -183,7 +183,9 @@ export function Workbench({
                 {t === 'mission'
                   ? 'Mission'
                   : t === 'computers'
-                    ? 'Computers'
+                    ? state.benches?.length
+                      ? 'Computers & lab'
+                      : 'Computers'
                     : t === 'files'
                       ? 'Files'
                       : t === 'visuals'
@@ -220,7 +222,12 @@ export function Workbench({
       {tab === 'mission' && mission && <MissionPanel mission={mission} onChange={loadMission} />}
 
       {tab === 'computers' && (
-        <ComputersOverview team={team} presence={state.presence} chatId={state.id} />
+        <ComputersOverview
+          team={team}
+          presence={state.presence}
+          chatId={state.id}
+          benches={state.benches ?? []}
+        />
       )}
 
       {tab === 'visuals' && <VisualPanel visuals={visuals} focus={focusVisual} />}

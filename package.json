@@ -10,6 +10,7 @@
   },
   "workspaces": [
     "packages/*",
+    "packages/provebench/viewer",
     "apps/*"
   ],
   "scripts": {
@@ -28,6 +29,7 @@
     "computer:build": "docker build -t reality-computer:dev sandbox/computer",
     "board:build": "docker build -t reality-board:dev sandbox/board",
     "fem:build": "docker build -t reality-fem:dev sandbox/fem",
+    "bench:build": "docker build -f sandbox/provebench/Dockerfile -t reality-provebench:dev packages/provebench",
     "dev": "node scripts-dev.mjs",
     "desktop": "npm run dev --workspace @reality/desktop",
     "setup": "docker compose up -d --wait postgres && docker build -t reality-sandbox-python:dev sandbox/python && docker build -t reality-sandbox-node:dev sandbox/node",

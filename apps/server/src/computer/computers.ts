@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { totalmem } from 'node:os';
 import type pg from 'pg';
+import { VOLUME_OWNER_LABEL } from '../sandbox/docker-runner.ts';
 import { docker } from './docker.ts';
 import {
   installLine,
@@ -191,6 +192,8 @@ export interface ComputerConfig {
   image: string;
   /** Image with python3 for the gateway (Reality's sandbox image). */
   gatewayImage: string;
+  /** The database the home folders belong to (their owner label), so only it cleans them up. */
+  owner?: string;
 }
 
 export interface ComputerInfo {
@@ -227,7 +230,9 @@ const compact = (botId: string) =>
     .slice(0, 24)
     .toLowerCase();
 /** The home folder outlives the computer; bot ids are unique, so no namespace is needed. */
-const volumeOf = (botId: string) => `reality-bot-${compact(botId)}-home`;
+/** A bot's home folder on its computer: a volume that outlives the computer. */
+export const homeVolumeOf = (botId: string) => `reality-bot-${compact(botId)}-home`;
+const volumeOf = homeVolumeOf;
 
 /** A domain a person can allow: host names only, no schemes, paths or wildcards. */
 export function normalizeDomain(input: string): string | null {
@@ -728,6 +733,18 @@ export class BotComputers {
     const container = this.containerOf(botId);
     const key = randomBytes(24).toString('hex');
     await this.run(['rm', '-f', container], 30_000);
+    // The home folder is made with its owner's label (an existing one stays as it is).
+    if (this.config.owner)
+      await this.run(
+        [
+          'volume',
+          'create',
+          '--label',
+          `${VOLUME_OWNER_LABEL}=${this.config.owner}`,
+          volumeOf(botId),
+        ],
+        30_000,
+      );
     const proxy = `http://${this.gateway}:3128`;
     const started = await this.run([
       'run',

@@ -44,6 +44,12 @@ export type Mount =
   { hostPath: string; containerPath: string } | { volume: string; containerPath: string };
 
 const SAFE_VOLUME = /^reality-[a-z0-9][a-z0-9_.-]{0,100}$/;
+/**
+ * Volumes Reality makes carry the database they belong to: several Reality instances (and test
+ * databases) share one Docker host, and each may clean up only what is its own.
+ */
+export const VOLUME_OWNER_LABEL = 'reality.db';
+const SAFE_OWNER = /^[A-Za-z0-9_.-]{1,63}$/;
 
 const SAFE_RUNTIME = /^[a-z][a-z0-9._-]{0,63}$/;
 
@@ -196,9 +202,13 @@ export class DockerRunner {
 
   constructor(
     readonly image: string,
-    opts: { dockerBin?: string; workRoot?: string; runtime?: string } = {},
+    opts: { dockerBin?: string; workRoot?: string; runtime?: string; owner?: string } = {},
   ) {
     this.bin = resolveDockerBin(opts.dockerBin);
+    if (opts.owner !== undefined && !SAFE_OWNER.test(opts.owner)) {
+      throw new Error(`Unsafe volume owner: ${opts.owner}`);
+    }
+    this.owner = opts.owner;
     this.workRoot = opts.workRoot ?? join(tmpdir(), 'reality-runs');
     if (opts.runtime !== undefined && !SAFE_RUNTIME.test(opts.runtime)) {
       throw new Error(`Unsafe container runtime name: ${opts.runtime}`);
@@ -207,6 +217,15 @@ export class DockerRunner {
   }
 
   private readonly workRoot: string;
+  /** The database whose volumes this runner makes (their owner label). */
+  readonly owner: string | undefined;
+  /** Output folders of durable runs still going, by their durable key. */
+  private readonly live = new Map<string, string>();
+
+  /** Where a durable run still going writes its output, to watch it; undefined once it ended. */
+  liveOutput(durable: string): string | undefined {
+    return this.live.get(durable);
+  }
   /** OCI runtime for sandboxes, e.g. "runsc" (gVisor): a user-space kernel between code and host. */
   readonly runtime: string | undefined;
 
@@ -249,6 +268,54 @@ export class DockerRunner {
     if (!SAFE_VOLUME.test(name)) return false;
     const r = await exec(this.bin, ['volume', 'inspect', '--format', '{{.Name}}', name]);
     return r.code === 0;
+  }
+
+  /**
+   * Makes a volume with its owner's label before anything is written to it; one that exists
+   * already is left as it is. Docker would make it unlabelled at the first mount.
+   */
+  async ensureVolume(name: string): Promise<void> {
+    if (!SAFE_VOLUME.test(name)) throw new Error(`Unsafe volume name: ${name}`);
+    if (!this.owner) return;
+    await exec(this.bin, [
+      'volume',
+      'create',
+      '--label',
+      `${VOLUME_OWNER_LABEL}=${this.owner}`,
+      name,
+    ]);
+  }
+
+  /** This owner's volumes with when each was made. */
+  async ownVolumes(owner = this.owner): Promise<{ name: string; createdAt: number }[]> {
+    if (!owner || !SAFE_OWNER.test(owner)) return [];
+    const ls = await exec(this.bin, [
+      'volume',
+      'ls',
+      '-q',
+      '--filter',
+      `label=${VOLUME_OWNER_LABEL}=${owner}`,
+    ]);
+    const names = ls.stdout
+      .split('\n')
+      .map((s) => s.trim())
+      .filter((n) => SAFE_VOLUME.test(n));
+    if (ls.code !== 0 || names.length === 0) return [];
+    const info = await exec(this.bin, [
+      'volume',
+      'inspect',
+      '--format',
+      '{{.Name}} {{.CreatedAt}}',
+      ...names,
+    ]);
+    return info.stdout
+      .split('\n')
+      .map((l) => l.trim().split(' '))
+      .filter((p) => p.length >= 2 && SAFE_VOLUME.test(p[0] ?? ''))
+      .map(([name, ...when]) => ({
+        name: name ?? '',
+        createdAt: Date.parse(when.join(' ')) || Date.now(),
+      }));
   }
 
   async removeVolume(name: string): Promise<void> {
@@ -424,6 +491,8 @@ export class DockerRunner {
       }
     }
     const left = Math.max(5_000, limits.timeoutMs - (Date.now() - started));
+    // While it runs, what it has written so far can be watched (the lab bench's live view).
+    this.live.set(durable, outputDir);
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
@@ -434,6 +503,7 @@ export class DockerRunner {
       waited = await exec(this.bin, ['wait', name], { timeoutMs: left + 120_000 });
     } finally {
       clearTimeout(timer);
+      this.live.delete(durable);
     }
     const code = Number.parseInt(waited.stdout.trim(), 10);
     const logs = await exec(this.bin, ['logs', name]);
@@ -462,6 +532,8 @@ export class DockerRunner {
     const outputDir = join(workDir, 'output');
     await mkdir(inputDir, { recursive: true });
     await mkdir(outputDir, { recursive: true });
+    // A volume written to here may be a new one (a capability's layer): it is made with its label.
+    for (const m of req.writableMounts ?? []) if ('volume' in m) await this.ensureVolume(m.volume);
     // The container runs as uid 10001; on Linux hosts the bind mount must be writable by it.
     await chmod(outputDir, 0o777);
 

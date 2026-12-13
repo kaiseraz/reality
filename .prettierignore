@@ -6,3 +6,6 @@ docs/execution-plan.md
 
 # Data and tool settings, not code
 .claude/
+
+# provebench keeps the style of its own repository
+packages/provebench/

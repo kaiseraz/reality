@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>provebench</title>
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        background: #ffffff;
+      }
+      body {
+        display: grid;
+        grid-template-rows: auto 1fr;
+        font: 13px Inter, ui-sans-serif, system-ui, sans-serif;
+        color: #181c27;
+      }
+      .bar {
+        background: #ffffff;
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        padding: 8px 14px;
+        border-bottom: 1px solid #e6e7ec;
+      }
+      .bar b {
+        letter-spacing: -0.01em;
+      }
+      .bar span {
+        color: #6c6c78;
+      }
+      body.recording {
+        grid-template-rows: 1fr;
+      }
+      body.recording .bar {
+        display: none;
+      }
+      select {
+        padding: 4px 8px;
+        border: 1px solid #e6e7ec;
+        border-radius: 7px;
+        background: #ffffff;
+        color: inherit;
+        font: inherit;
+      }
+      provebench-viewer {
+        min-height: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="bar"><b>provebench</b><span>bundle</span><select id="bundle"></select></div>
+    <provebench-viewer></provebench-viewer>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

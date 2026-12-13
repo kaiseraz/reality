@@ -4,6 +4,7 @@ import { ArtifactRejectedError } from '../artifacts/artifact-store.ts';
 import type { ExecutorDeps } from '../analysis/executor.ts';
 import type { StepResult } from '../orchestrator/graph.ts';
 import { buildLabCode, getLabEngine } from './engines.ts';
+import { benchLibraries, PROVEBENCH_ENGINE } from './provebench.ts';
 
 /**
  * Lines a person can read: native libraries (e.g. the CAD kernel) print colour codes and
@@ -40,10 +41,15 @@ export async function runLab(
       detail: `Unknown lab engine "${step.recipe?.name ?? ''}".`,
     };
   }
+  // The bench also mounts the libraries its bot fetched (get_library), for its script to import.
+  const wanted = [
+    ...engine.requires,
+    ...(engine === PROVEBENCH_ENGINE ? benchLibraries(step.recipe?.params) : []),
+  ];
   const resolved =
-    engine.requires.length === 0
+    wanted.length === 0
       ? { ok: true as const, mounts: [], paths: [] }
-      : await deps.capabilities.mountsFor(engine.requires);
+      : await deps.capabilities.mountsFor(wanted);
   if (!resolved.ok) {
     return {
       stepId: step.id,
@@ -114,7 +120,7 @@ export async function runLab(
           exec.summary,
         )
         .catch(() => undefined);
-    if (engine.requires.length > 0) await deps.capabilities.recordUse?.(engine.requires);
+    if (wanted.length > 0) await deps.capabilities.recordUse?.(wanted);
     // A board that held a draft chip pack's rules is that pack's trial (its review is the other half).
     const packs = (
       exec.summary as

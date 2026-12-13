@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { BotView, Presence } from '@reality/schemas';
+import type { BotView, ChatBench, Presence } from '@reality/schemas';
 import { api } from '../api.ts';
 import { BotAvatar } from '../bots/BotAvatar.tsx';
 import { Icon } from '../ui/Icon.tsx';
+import { BenchView, benchState } from './BenchView.tsx';
 import { ComputerPanel } from './ComputerPanel.tsx';
 
 /** A bot mid-turn: anything a live turn sets except the end states. */
@@ -58,23 +59,30 @@ function useSize<T extends HTMLElement>(): [(el: T | null) => void, { w: number;
 }
 
 /**
- * This chat's computers: every bot's screen side by side, all at once, as large as the panel
- * allows. A click makes one big, the same plain tile with its live desktop in it, and a computer
- * picked that way starts itself. The grid button or Escape goes back to the wall.
+ * This chat's computers and its lab: every bot's screen and every bench at work side by side, all
+ * at once, as large as the panel allows. A bench is a window like a screen, with the bot's work in
+ * 3D, set in place as it builds and every number measured twice. A click makes one big, the same
+ * plain tile with its live desktop or the full bench in it, and a computer picked that way starts
+ * itself. The grid button or Escape goes back to the wall.
  */
 export function ComputersOverview({
   team,
   presence,
   chatId,
+  benches = [],
 }: {
   team: BotView[];
   presence: Record<string, { state: Presence; activity: string }>;
   chatId?: string;
+  /** The lab benches of this chat, oldest first. */
+  benches?: ChatBench[];
 }) {
   const [fresh, setFresh] = useState<BotView[]>([]);
   const [running, setRunning] = useState<string[]>([]);
   const [tick, setTick] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
+  // A bench picked to be big (its task id); picking a computer clears it.
+  const [bigBench, setBigBench] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(true);
   const [waking, setWaking] = useState<string[]>([]);
   // The window bar of the big screen, where its live buttons go.
@@ -120,8 +128,14 @@ export function ComputersOverview({
   const picked = selected ? ordered.find((b) => b.id === selected) : undefined;
   const shown = picked ?? ordered[0];
 
-  // One bot alone has nothing to compare with: its screen is simply big.
-  const wall = showAll && ordered.length > 1;
+  // The benches that take a window: those at work, and the newest one; older ones wait as chips.
+  const newest = benches.at(-1);
+  const benchTiles = benches.filter((b) => benchState(b) === 'working' || b === newest);
+  const benchRest = benches.filter((b) => !benchTiles.includes(b)).reverse();
+  const benchBig = bigBench ? benches.find((b) => b.taskId === bigBench) : undefined;
+
+  // One window alone has nothing to compare with: it is simply big.
+  const wall = showAll && ordered.length + benchTiles.length > 1;
 
   // Escape goes back from one big screen to all of them.
   useEffect(() => {
@@ -155,8 +169,8 @@ export function ComputersOverview({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shown?.id, running, selected, wall]);
 
-  if (ordered.length === 0) return <p className="muted">No computers in this chat yet.</p>;
-  if (!shown) return null;
+  if (ordered.length === 0 && benches.length === 0)
+    return <p className="muted">No computers in this chat yet.</p>;
 
   const stateOf = (b: BotView) => {
     const on = running.includes(b.id);
@@ -194,12 +208,69 @@ export function ComputersOverview({
   };
   const tiles = ordered.filter(active);
   const resting = ordered.filter((b) => !active(b));
-  const wallNow = wall && tiles.length > 1;
+  const wallNow = wall && tiles.length + benchTiles.length > 1;
   const one = (wallNow ? undefined : (picked ?? tiles[0])) ?? shown;
+  // Big: the bench picked, else the computer picked, else the only window there is.
+  const bench = wallNow
+    ? undefined
+    : (benchBig ?? (!picked && tiles.length === 0 ? (benchTiles.at(-1) ?? newest) : undefined));
 
   // Measured: every screen (or the one picked) as large as the panel allows, never scrolling.
-  const count = wallNow ? tiles.length : 1;
+  const count = wallNow ? tiles.length + benchTiles.length : 1;
   const fit = wallSize.w > 0 && wallSize.h > 0 ? wallLayout(count, wallSize.w, wallSize.h) : null;
+
+  const pickBot = (id: string) => {
+    setSelected(id);
+    setBigBench(null);
+    setShowAll(false);
+  };
+  const pickBench = (id: string) => {
+    setBigBench(id);
+    setShowAll(false);
+  };
+  const back = (big: boolean) =>
+    big && ordered.length + benches.length > 1 ? (
+      <span
+        role="button"
+        tabIndex={0}
+        className="pc-bar-back"
+        onClick={() => setShowAll(true)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') setShowAll(true);
+        }}
+        title="All windows (Esc)"
+        aria-label="All windows"
+      >
+        <Icon name="panel" size={14} />
+      </span>
+    ) : null;
+
+  /** The window bar over a bench: the lab, whose bench it is, what it builds and how far. */
+  const benchBar = (b: ChatBench, isBig: boolean) => {
+    const st = benchState(b);
+    const who = ordered.find((x) => x.id === b.botId)?.name;
+    return (
+      <span className="pc-bar bench-bar">
+        {back(isBig)}
+        <span
+          className={`dot ${st === 'working' ? 'tone-info live' : st === 'done' ? 'tone-ok' : 'tone-warn'}`}
+        />
+        <strong className="pc-bar-name">Lab</strong>
+        <span className="pc-bar-act" title={b.title}>
+          {who ? `${who} · ` : ''}
+          {b.title}
+        </span>
+        <span className="grow" />
+        <span className={`bench-state bench-${st}`}>
+          {st === 'working'
+            ? 'building, checked as it goes'
+            : st === 'done'
+              ? 'measured twice'
+              : 'stopped'}
+        </span>
+      </span>
+    );
+  };
 
   /** The window bar over a screen: who, what it does now, and (big) what you can do. */
   const bar = (b: BotView, isBig: boolean) => {
@@ -215,21 +286,7 @@ export function ComputersOverview({
             : 'off';
     return (
       <span className="pc-bar">
-        {isBig && ordered.length > 1 && (
-          <span
-            role="button"
-            tabIndex={0}
-            className="pc-bar-back"
-            onClick={() => setShowAll(true)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') setShowAll(true);
-            }}
-            title="All screens (Esc)"
-            aria-label="All screens"
-          >
-            <Icon name="panel" size={14} />
-          </span>
-        )}
+        {back(isBig)}
         <span className={`dot ${st.tone}`} />
         <strong className="pc-bar-name">{b.name}</strong>
         <span className="pc-bar-act" title={act}>
@@ -259,22 +316,32 @@ export function ComputersOverview({
   };
 
   const restingRow =
-    resting.length > 0 ? (
-      <div className="pcs-resting" aria-label="Computers that are off">
+    resting.length + benchRest.length > 0 ? (
+      <div className="pcs-resting" aria-label="Computers that are off, and earlier benches">
         {resting.map((b) => (
           <button
             key={b.id}
             type="button"
             className="pcs-rest"
-            onClick={() => {
-              setSelected(b.id);
-              setShowAll(false);
-            }}
+            onClick={() => pickBot(b.id)}
             title={`Start and watch ${b.name}'s computer`}
           >
             <BotAvatar bot={b} size={18} />
             <span>{b.name}</span>
             <span className="muted">off</span>
+          </button>
+        ))}
+        {benchRest.map((b) => (
+          <button
+            key={b.taskId}
+            type="button"
+            className="pcs-rest bench-rest"
+            onClick={() => pickBench(b.taskId)}
+            title={`Open the bench: ${b.title}`}
+          >
+            <Icon name="flask" size={14} />
+            <span>{b.title}</span>
+            <span className="muted">{benchState(b) === 'done' ? 'lab' : 'stopped'}</span>
           </button>
         ))}
       </div>
@@ -294,18 +361,15 @@ export function ComputersOverview({
   );
 
   if (wallNow) {
-    return grid(
-      tiles.map((b) => {
+    return grid([
+      ...tiles.map((b) => {
         const st = stateOf(b);
         return (
           <button
             key={b.id}
             type="button"
             className={`pc-tile ${st.on ? 'on' : ''} ${st.busy ? 'busy' : ''} ${st.needsYou ? 'needs-you' : ''}`}
-            onClick={() => {
-              setSelected(b.id);
-              setShowAll(false);
-            }}
+            onClick={() => pickBot(b.id)}
             title={`Watch ${b.name}'s computer`}
           >
             {bar(b, false)}
@@ -321,8 +385,39 @@ export function ComputersOverview({
           </button>
         );
       }),
+      ...benchTiles.map((b) => (
+        <div
+          key={b.taskId}
+          role="button"
+          tabIndex={0}
+          className={`pc-tile bench-tile on ${benchState(b) === 'working' ? 'busy' : ''}`}
+          onClick={() => pickBench(b.taskId)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') pickBench(b.taskId);
+          }}
+          title={`Open the bench: ${b.title}`}
+        >
+          {benchBar(b, false)}
+          <span className="pc-screen bench-screen">
+            <BenchView bench={b} panel={false} />
+          </span>
+        </div>
+      )),
+    ]);
+  }
+
+  // A bench big: the full bench, with its checks and parts beside the model.
+  if (bench) {
+    return grid(
+      <div className="pc-tile pc-big bench-tile on">
+        {benchBar(bench, true)}
+        <span className="pc-screen bench-screen">
+          <BenchView key={bench.taskId} bench={bench} panel />
+        </span>
+      </div>,
     );
   }
+  if (!shown || !one) return null;
 
   // One computer big: the same window, with its live desktop in it.
   const s = stateOf(one);

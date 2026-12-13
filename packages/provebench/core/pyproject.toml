@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "provebench"
+version = "0.1.0"
+description = "A 3D lab for AI agents: build physical designs, measure every number twice, show them as explorable 3D scenes."
+license = { text = "Apache-2.0" }
+requires-python = ">=3.11,<3.13"
+dependencies = ["build123d==0.14.0", "trimesh==5.2.5", "jsonschema", "mcp==2.3.0"]
+
+[project.scripts]
+provebench = "provebench.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["provebench*"]

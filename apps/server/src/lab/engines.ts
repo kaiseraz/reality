@@ -6,6 +6,7 @@ import { INSTRUMENT_ENGINE } from './instruments.ts';
 import { PHYSICS_ENGINES } from './physics.ts';
 import { PCB_ENGINE, PCB_RECHECK_ENGINE } from './pcb.ts';
 import { PCB_KICAD_ENGINE } from './pcb-kicad.ts';
+import { PROVEBENCH_ENGINE } from './provebench.ts';
 import { ROCKET_ENGINES } from './rocket.ts';
 
 /**
@@ -46,6 +47,11 @@ export interface LabEngine {
   body: string;
   /** Runs in the image of a calibrated instrument the run names (see instruments.ts). */
   instrument?: true;
+  /**
+   * Fetched libraries go after the image's own packages on the path, so none of them can replace
+   * a pinned one (the bench's numbers depend on its exact kernel and numpy).
+   */
+  librariesLast?: true;
   /** Another sandbox image than the default, under the same lockdown (the board lab runs in KiCad 9). */
   image?: string;
   /** Sandbox limits beyond the defaults (CAD needs more time, memory and output). */
@@ -100,10 +106,14 @@ const stack = {
 };
 
 /** Shared Python helpers: params, capability paths, the stack builder and the TMM. */
-export function labPrelude(params: unknown, capabilityPaths: readonly string[] = []): string {
+export function labPrelude(
+  params: unknown,
+  capabilityPaths: readonly string[] = [],
+  last = false,
+): string {
   return [
     'import json, sys, math, csv',
-    `sys.path[:0] = json.loads(${JSON.stringify(JSON.stringify(capabilityPaths))})`,
+    `sys.path${last ? ' += ' : '[:0] = '}json.loads(${JSON.stringify(JSON.stringify(capabilityPaths))})`,
     'import numpy as np',
     `P = json.loads(${JSON.stringify(JSON.stringify(params))})`,
     `MATERIALS = json.loads(${JSON.stringify(JSON.stringify(MATERIALS))})`,
@@ -612,6 +622,7 @@ const CAD_LIMITS = {
   ...PHYSICS_ENGINES,
   FEM_ENGINE,
   INSTRUMENT_ENGINE,
+  PROVEBENCH_ENGINE,
 );
 
 export const getLabEngine = (name: string): LabEngine | undefined =>
@@ -626,5 +637,8 @@ export function buildLabCode(
   const parsed = engine.params.safeParse(params ?? {});
   if (!parsed.success)
     return { error: `Invalid params for ${engine.name}: ${parsed.error.message}` };
-  return { code: labPrelude(parsed.data, capabilityPaths) + engine.body, params: parsed.data };
+  return {
+    code: labPrelude(parsed.data, capabilityPaths, engine.librariesLast) + engine.body,
+    params: parsed.data,
+  };
 }

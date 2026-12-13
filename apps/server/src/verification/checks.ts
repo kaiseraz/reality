@@ -3,6 +3,7 @@ import { LAB_CHECKS } from '../lab/checks.ts';
 import { CAD_CHECK } from '../lab/cad-check.ts';
 import { DESIGN_CHECK } from '../lab/design.ts';
 import { FEM_CHECK } from '../lab/fem.ts';
+import { PROVEBENCH_CHECK } from '../lab/provebench.ts';
 import { INSTRUMENT_CHECK } from '../lab/instruments.ts';
 import { PCB_CHECK_DEF } from '../lab/pcb.ts';
 import { PCB_KICAD_CHECK_DEF } from '../lab/pcb-kicad.ts';
@@ -369,6 +370,7 @@ verdict(passed, len(claims), 0.0, mismatches,
   PCB_CHECK_DEF,
   PCB_KICAD_CHECK_DEF,
   FEM_CHECK,
+  PROVEBENCH_CHECK,
   INSTRUMENT_CHECK,
 ];
 
