@@ -3,7 +3,9 @@ import './index.ts';
 import type { ProvebenchViewerElement } from './index.ts';
 
 const picker = document.querySelector<HTMLSelectElement>('#bundle')!;
-const viewer = document.querySelector<ProvebenchViewerElement>('provebench-viewer')!;
+// The 3D view is made when there is a bench to show: starting it holds the page for a while on a
+// computer without a graphics card, and the list should come first.
+const viewer = document.createElement('provebench-viewer') as ProvebenchViewerElement;
 
 // The list comes from a small server that may still be starting (on a bot's computer): ask again.
 const list = async (): Promise<string[]> => {
@@ -22,8 +24,15 @@ picker.innerHTML = names.map((n) => `<option value="${n}">${n.replace(/[_-]/g, '
 const show = (name: string) => {
   picker.value = name;
   viewer.setAttribute('src', `/bundles/${name}/`);
-  // The view says how far it is from here on.
-  document.querySelector<HTMLElement>('#opening')?.setAttribute('hidden', '');
+  if (viewer.isConnected) return;
+  // One frame first, so the bench's name and 'Opening the bench…' are on screen while the view starts.
+  requestAnimationFrame(() =>
+    setTimeout(() => {
+      document.querySelector('.bar')!.after(viewer);
+      // The view says how far it is from here on.
+      document.querySelector<HTMLElement>('#opening')?.setAttribute('hidden', '');
+    }, 50),
+  );
 };
 if (wanted && !names.includes(wanted) && /^[\w-]+$/.test(wanted)) {
   // Asked for by name but not there yet: a live job about to start. Wait up to a minute.
