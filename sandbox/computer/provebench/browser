@@ -11,5 +11,11 @@ for w in $(xdotool search --class chromium 2>/dev/null) $(xdotool search --class
   xdotool getwindowname "$w" 2>/dev/null | grep -q . || continue
   [ "$act" = "windowactivate" ] && xdotool windowmap "$w" 2>/dev/null
   xdotool "$act" "$w" 2>/dev/null && done=0
+  # On its own desk page the address bar holds the focus with the path selected in blue: one click
+  # into the empty page lets it rest. Never on any other page, where a click could press something.
+  if [ "$act" = "windowactivate" ] && xdotool getwindowname "$w" 2>/dev/null | grep -q " · Reality"; then
+    sleep 0.3
+    xdotool mousemove --window "$w" 200 300 click 1 2>/dev/null
+  fi
 done
 exit 0
