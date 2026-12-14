@@ -867,7 +867,7 @@ export class BotComputers {
           `sudo sed -i '0,/<name>Clearlooks<\\/name>/s//<name>Onyx<\\/name>/' ${OPENBOX}; ` +
           `sudo sed -i '0,/<\\/applications>/s//    <!-- reality-desk --><application type="normal"><maximized>true<\\/maximized><\\/application>\\n<\\/applications>/' ${OPENBOX}; }; ` +
           'DISPLAY=:99 openbox --reconfigure 2>/dev/null; ' +
-          DESK_ICONS,
+          deskIcons(rows[0]?.name ?? 'Bot'),
         timeout: 10,
       },
       15_000,
@@ -1600,18 +1600,40 @@ const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt
 
 /**
  * The desk a computer starts on (images with PCManFM): icons for Browser, Provebench, FreeCAD and
- * KiCad on the dark background, opened with a double click. Settings and icons come from the image.
+ * KiCad on the dark background, opened with a double click. Behind them a picture says whose
+ * computer it is, in the look of the browser's own desk page. Settings and icons come from the image.
  */
-const DESK_ICONS =
-  'if command -v pcmanfm >/dev/null && [ -d /opt/reality/desktop ]; then ' +
-  'mkdir -p ~/Desktop ~/.config/pcmanfm/default ~/.config/libfm ~/workspace/lab; ' +
-  'rm -f ~/Desktop/*.desktop; cp /opt/reality/desktop/*.desktop ~/Desktop/; chmod +x ~/Desktop/*.desktop; ' +
-  // In the order of their names (Browser, Provebench, FreeCAD, KiCad): the desk sorts by age.
-  'i=0; for f in ~/Desktop/*.desktop; do i=$((i+1)); touch -d "2026-01-01 00:00:0$i" "$f"; done; ' +
-  'cp /opt/reality/desktop/desktop-items-0.conf ~/.config/pcmanfm/default/; ' +
-  'cp /opt/reality/desktop/libfm.conf ~/.config/libfm/; ' +
-  'pgrep -f "pcmanfm --desktop" >/dev/null || (DISPLAY=:99 nohup pcmanfm --desktop >/tmp/pcmanfm.log 2>&1 &); ' +
-  'fi; true';
+export function deskIcons(name: string): string {
+  // The name goes into a shell line: only letters, digits and a few marks, never quotes or $.
+  const who =
+    name
+      .replace(/[^A-Za-z0-9 ._-]/g, '')
+      .trim()
+      .slice(0, 40) || 'Bot';
+  // Drawn shapes take screen positions, only text follows -gravity: the middle is worked out first.
+  const wall =
+    "S=$(DISPLAY=:99 xdpyinfo 2>/dev/null | awk '/dimensions/{print $2}'); S=${S:-1280x1024}; " +
+    'X=$((${S%x*}/2)); Y=$((${S#*x}/2)); ' +
+    'convert -size "$S" xc:\'#0e0f13\' ' +
+    '-fill "#f4f5f8" -draw "roundrectangle $((X-28)),$((Y-80)) $((X+28)),$((Y-24)) 16,16" ' +
+    '-fill "#0e0f13" -draw "roundrectangle $((X-9)),$((Y-60)) $((X-3)),$((Y-44)) 3,3" ' +
+    '-draw "roundrectangle $((X+3)),$((Y-60)) $((X+9)),$((Y-44)) 3,3" -gravity center ' +
+    `-font DejaVu-Sans-Bold -pointsize 22 -fill '#e9ebf1' -annotate +0+6 "${who}'s computer" ` +
+    "-font DejaVu-Sans -pointsize 14 -fill '#8d93a3' -annotate +0+38 'Double-click an app to begin.' " +
+    '~/.reality/wall.png 2>/dev/null';
+  return (
+    'if command -v pcmanfm >/dev/null && [ -d /opt/reality/desktop ]; then ' +
+    'mkdir -p ~/Desktop ~/.config/pcmanfm/default ~/.config/libfm ~/workspace/lab ~/.reality; ' +
+    'rm -f ~/Desktop/*.desktop; cp /opt/reality/desktop/*.desktop ~/Desktop/; chmod +x ~/Desktop/*.desktop; ' +
+    // In the order of their names (Browser, Provebench, FreeCAD, KiCad): the desk sorts by age.
+    'i=0; for f in ~/Desktop/*.desktop; do i=$((i+1)); touch -d "2026-01-01 00:00:0$i" "$f"; done; ' +
+    'cp /opt/reality/desktop/desktop-items-0.conf ~/.config/pcmanfm/default/; ' +
+    'cp /opt/reality/desktop/libfm.conf ~/.config/libfm/; ' +
+    `${wall} && sed -i "s|^wallpaper_mode=color$|wallpaper_mode=center\\nwallpaper=$HOME/.reality/wall.png|" ~/.config/pcmanfm/default/desktop-items-0.conf; ` +
+    'pgrep -f "pcmanfm --desktop" >/dev/null || (DISPLAY=:99 nohup pcmanfm --desktop >/tmp/pcmanfm.log 2>&1 &); ' +
+    'fi; true'
+  );
+}
 
 /** The desktop's window manager settings, from the computer image. */
 const OPENBOX = '/opt/gem/openbox.xml';

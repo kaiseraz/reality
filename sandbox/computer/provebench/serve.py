@@ -64,7 +64,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with open(path, "rb") as f:
             body = f.read()
         kind = TYPES.get(os.path.splitext(path)[1].lower(), "application/octet-stream")
-        self.send(200, body, kind, "no-store" if root != APP else "max-age=3600")
+        # Only the built files with a hash in their name keep: the page itself is asked for each time,
+        # so a new computer image never opens an old page that points at files it no longer has.
+        keep = root == APP and "/assets/" in rel
+        self.send(200, body, kind, "max-age=3600" if keep else "no-store")
 
 
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):

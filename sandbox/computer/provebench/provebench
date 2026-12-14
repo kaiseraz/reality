@@ -18,7 +18,7 @@ if [ -n "$1" ] || ! xdotool search --class provebench >/dev/null 2>&1; then
   for b in chromium chromium-browser google-chrome; do command -v "$b" >/dev/null && break; done
   nohup "$b" --class=provebench --user-data-dir="$HOME/.config/provebench-app" \
     --no-first-run --no-default-browser-check --no-proxy-server --start-maximized \
-    --disable-features=Translate --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader \
+    --disable-features=Translate --enable-logging=stderr --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader \
     --app="$url" >/tmp/provebench-window.log 2>&1 &
   exit 0
 fi

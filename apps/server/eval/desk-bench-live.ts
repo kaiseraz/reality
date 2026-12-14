@@ -102,6 +102,13 @@ try {
   );
   await sleep(35_000);
   await picture(bot.id, '3-provebench');
+  const pb = await computers.exec(
+    bot.id,
+    'pgrep -fc class=provebench; grep -iE "console|error|fail" /tmp/provebench-window.log | tail -15',
+    10,
+    false,
+  );
+  console.log('  provebench window:', String(pb.output ?? JSON.stringify(pb)).slice(0, 3000));
   console.log('Opening the part in FreeCAD …');
   const preset = await new LabPresets(pool).get(task.id);
   console.log(
