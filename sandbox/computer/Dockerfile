@@ -4,7 +4,17 @@
 # computer re-installs ~1.5 GB of CAD packages through the gateway before a demo can
 # start (see "warm computers" in docs). Build:
 #   docker build -t reality-computer:dev sandbox/computer
-# and set COMPUTER_IMAGE=reality-computer:dev.
+# and set COMPUTER_IMAGE=reality-computer:dev. (npm run computer:build passes the Provebench
+# viewer as the build context "provebench".)
+
+# Provebench, the lab bench app on the desktop: its viewer built once into static files.
+FROM node:22-slim AS provebench-viewer
+WORKDIR /viewer
+COPY --from=provebench viewer/ ./
+RUN npm install --no-save --no-package-lock --no-audit --no-fund three@0.170.0 vite@6.3.5 \
+    && npx vite build --outDir /app \
+    && test -s /app/index.html
+
 FROM ghcr.io/agent-infra/sandbox:1.11.0
 
 USER root
@@ -88,3 +98,18 @@ COPY browser-search.json /etc/chromium/policies/managed/reality-search.json
 # OpenCASCADE. A build that lost either fails here, not on a bot's screen.
 RUN kicad-cli version | grep -q '^9\.' \
     && python3 -c "import sys; sys.path.append('/usr/lib/freecad-python3/lib'); import FreeCAD, Part; print('FreeCAD', FreeCAD.Version()[:2])"
+
+# A desk to start from: icons for the programs (Browser, Provebench, FreeCAD, KiCad) on a dark
+# background, drawn by PCManFM. A bot opens what it needs; nothing sits in front at the start.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pcmanfm librsvg2-common x11-utils \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=provebench-viewer /app /opt/reality/provebench/app
+COPY provebench/serve.py provebench/icon.svg /opt/reality/provebench/
+COPY provebench/provebench /usr/local/bin/provebench
+COPY provebench/browser /usr/local/bin/reality-browser
+COPY desktop /opt/reality/desktop
+RUN chmod 755 /usr/local/bin/provebench /usr/local/bin/reality-browser \
+    && sed -i 's/\r$//' /usr/local/bin/provebench /usr/local/bin/reality-browser /opt/reality/provebench/serve.py \
+    && python3 -c "import ast; ast.parse(open('/opt/reality/provebench/serve.py').read())" \
+    && command -v pcmanfm

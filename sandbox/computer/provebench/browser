@@ -1,0 +1,15 @@
+#!/bin/sh
+# The browser is always running (Reality drives it); its icon brings it to the front.
+# `reality-browser --hide` puts it behind its icon instead, so the computer starts on the desk.
+export DISPLAY="${DISPLAY:-:99}"
+act="windowactivate"
+[ "$1" = "--hide" ] && act="windowminimize"
+done=1
+for w in $(xdotool search --class chromium 2>/dev/null) $(xdotool search --class chrome 2>/dev/null); do
+  xprop -id "$w" WM_CLASS 2>/dev/null | grep -qi provebench && continue
+  # Only real windows: they have a name and a size the screen shows.
+  xdotool getwindowname "$w" 2>/dev/null | grep -q . || continue
+  [ "$act" = "windowactivate" ] && xdotool windowmap "$w" 2>/dev/null
+  xdotool "$act" "$w" 2>/dev/null && done=0
+done
+exit 0

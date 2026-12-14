@@ -866,7 +866,8 @@ export class BotComputers {
           `grep -q reality-desk ${OPENBOX} || { ` +
           `sudo sed -i '0,/<name>Clearlooks<\\/name>/s//<name>Onyx<\\/name>/' ${OPENBOX}; ` +
           `sudo sed -i '0,/<\\/applications>/s//    <!-- reality-desk --><application type="normal"><maximized>true<\\/maximized><\\/application>\\n<\\/applications>/' ${OPENBOX}; }; ` +
-          'DISPLAY=:99 openbox --reconfigure 2>/dev/null; true',
+          'DISPLAY=:99 openbox --reconfigure 2>/dev/null; ' +
+          DESK_ICONS,
         timeout: 10,
       },
       15_000,
@@ -881,6 +882,18 @@ export class BotComputers {
         15_000,
       ).catch(() => null);
       if (opened && opened.success !== false) {
+        // On a computer with the desk the browser waits behind its icon until the bot opens it.
+        await this.api(
+          live,
+          'POST',
+          '/v1/shell/exec',
+          {
+            command:
+              'pgrep -f "pcmanfm --desktop" >/dev/null && DISPLAY=:99 reality-browser --hide; true',
+            timeout: 10,
+          },
+          15_000,
+        ).catch(() => null);
         // The address bar keeps its focus and shows the path selected in blue: one click into the
         // page lets it rest.
         await this.api(
@@ -1222,6 +1235,55 @@ export class BotComputers {
     return computerPath(p);
   }
 
+  /** Whether the bot's computer is on now (without starting it). */
+  isOn(botId: string): boolean {
+    return this.live.has(botId);
+  }
+
+  /**
+   * Copies a file from Reality's disk into a computer that is on, owned by its user: a bench's
+   * files land there as they are made. Docker copies it, so even a large model takes a moment.
+   */
+  async copyIn(botId: string, hostPath: string, path: string): Promise<void> {
+    const l = this.live.get(botId);
+    if (!l) throw new ComputerError('The computer is off.');
+    const file = this.path(path);
+    if (!/^\/home\/gem\/[A-Za-z0-9._/-]+$/.test(file) || file.includes('..')) {
+      throw new ComputerError(`Not a place for a file: ${path}`);
+    }
+    const dir = file.slice(0, file.lastIndexOf('/'));
+    await this.api(l, 'POST', '/v1/shell/exec', { command: `mkdir -p '${dir}'`, timeout: 10 });
+    const cp = await this.run(['cp', hostPath, `${l.container}:${file}`], 120_000);
+    if (cp.code !== 0) throw new ComputerError(`Could not copy ${path}: ${cp.stderr.trim()}`);
+    await this.api(l, 'POST', '/v1/shell/exec', {
+      command: `sudo chown gem:gem '${file}' 2>/dev/null; true`,
+      timeout: 10,
+    }).catch(() => null);
+  }
+
+  /**
+   * Brings a program on the desktop to the front, as a click on its icon would: the browser, or
+   * Provebench on a bench of ~/workspace/lab. Computers from an image without the desk do nothing.
+   */
+  async show(botId: string, app: 'browser' | 'provebench', bench?: string): Promise<void> {
+    const l = this.live.get(botId);
+    if (!l) return;
+    if (bench !== undefined && !/^[a-z0-9][a-z0-9-]{0,60}$/.test(bench)) {
+      throw new ComputerError(`Not a bench: ${bench}`);
+    }
+    const program = app === 'browser' ? 'reality-browser' : 'provebench';
+    await this.api(
+      l,
+      'POST',
+      '/v1/shell/exec',
+      {
+        command: `command -v ${program} >/dev/null && DISPLAY=:99 ${program}${bench ? ` ${bench}` : ''} >/dev/null 2>&1; true`,
+        timeout: 15,
+      },
+      20_000,
+    ).catch(() => null);
+  }
+
   async readFile(botId: string, path: string): Promise<string> {
     const l = await this.ensure(botId);
     try {
@@ -1379,6 +1441,7 @@ export class BotComputers {
   ): Promise<{ title: string; url: string; text: string; blocked?: string }> {
     if (!/^https?:\/\//i.test(url)) throw new ComputerError('Give a full http(s) URL.');
     const l = await this.ensure(botId);
+    await this.show(botId, 'browser');
     const mark = await this.cursor();
     let failed = '';
     await this.api(l, 'POST', '/v1/browser/page/navigate', { url, timeout: 30 }, 45_000).catch(
@@ -1534,6 +1597,21 @@ export class BotComputers {
 }
 
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+/**
+ * The desk a computer starts on (images with PCManFM): icons for Browser, Provebench, FreeCAD and
+ * KiCad on the dark background, opened with a double click. Settings and icons come from the image.
+ */
+const DESK_ICONS =
+  'if command -v pcmanfm >/dev/null && [ -d /opt/reality/desktop ]; then ' +
+  'mkdir -p ~/Desktop ~/.config/pcmanfm/default ~/.config/libfm ~/workspace/lab; ' +
+  'rm -f ~/Desktop/*.desktop; cp /opt/reality/desktop/*.desktop ~/Desktop/; chmod +x ~/Desktop/*.desktop; ' +
+  // In the order of their names (Browser, Provebench, FreeCAD, KiCad): the desk sorts by age.
+  'i=0; for f in ~/Desktop/*.desktop; do i=$((i+1)); touch -d "2026-01-01 00:00:0$i" "$f"; done; ' +
+  'cp /opt/reality/desktop/desktop-items-0.conf ~/.config/pcmanfm/default/; ' +
+  'cp /opt/reality/desktop/libfm.conf ~/.config/libfm/; ' +
+  'pgrep -f "pcmanfm --desktop" >/dev/null || (DISPLAY=:99 nohup pcmanfm --desktop >/tmp/pcmanfm.log 2>&1 &); ' +
+  'fi; true';
 
 /** The desktop's window manager settings, from the computer image. */
 const OPENBOX = '/opt/gem/openbox.xml';

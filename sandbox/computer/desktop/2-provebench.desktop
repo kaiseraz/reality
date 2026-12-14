@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Provebench
+Comment=The lab bench: build, measure twice, prove
+Exec=/usr/local/bin/provebench
+Icon=/opt/reality/provebench/icon.svg
+Terminal=false

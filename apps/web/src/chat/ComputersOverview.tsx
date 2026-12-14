@@ -129,8 +129,12 @@ export function ComputersOverview({
   const shown = picked ?? ordered[0];
 
   // The benches that take a window: those at work, and the newest one; older ones wait as chips.
+  // A bench whose bot has its computer on shows there, in Provebench on its desk: no second window.
   const newest = benches.at(-1);
-  const benchTiles = benches.filter((b) => benchState(b) === 'working' || b === newest);
+  const onDesk = (b: ChatBench) => b.botId !== null && running.includes(b.botId);
+  const benchTiles = benches.filter(
+    (b) => !onDesk(b) && (benchState(b) === 'working' || b === newest),
+  );
   const benchRest = benches.filter((b) => !benchTiles.includes(b)).reverse();
   const benchBig = bigBench ? benches.find((b) => b.taskId === bigBench) : undefined;
 

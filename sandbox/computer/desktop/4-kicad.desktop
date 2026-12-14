@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=KiCad
+Comment=Boards and schematics
+Exec=kicad
+Icon=kicad
+Terminal=false

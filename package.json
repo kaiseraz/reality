@@ -26,7 +26,7 @@
     "db:up": "docker compose up -d postgres",
     "db:down": "docker compose down",
     "sandbox:build": "docker build -t reality-sandbox-python:dev sandbox/python && docker build -t reality-sandbox-node:dev sandbox/node",
-    "computer:build": "docker build -t reality-computer:dev sandbox/computer",
+    "computer:build": "docker build --build-context provebench=packages/provebench -t reality-computer:dev sandbox/computer",
     "board:build": "docker build -t reality-board:dev sandbox/board",
     "fem:build": "docker build -t reality-fem:dev sandbox/fem",
     "bench:build": "docker build -f sandbox/provebench/Dockerfile -t reality-provebench:dev packages/provebench",

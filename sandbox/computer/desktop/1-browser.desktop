@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Browser
+Comment=The web, through this computer's allowed sites
+Exec=/usr/local/bin/reality-browser
+Icon=/opt/browser/product_logo_128.png
+Terminal=false

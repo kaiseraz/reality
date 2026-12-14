@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=FreeCAD
+Comment=Parts and assemblies
+Exec=freecad
+Icon=freecad
+Terminal=false

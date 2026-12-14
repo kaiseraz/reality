@@ -1,0 +1,25 @@
+#!/bin/sh
+# Opens Provebench, the lab bench app, on this computer's screen: one window, full size.
+# `provebench <bench>` shows that bench; asked again, the window comes to the front with it.
+export DISPLAY="${DISPLAY:-:99}"
+if ! curl -s -o /dev/null --noproxy '*' http://127.0.0.1:7070/; then
+  nohup python3 /opt/reality/provebench/serve.py >/tmp/provebench.log 2>&1 &
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    curl -s -o /dev/null --noproxy '*' http://127.0.0.1:7070/ && break
+    sleep 0.3
+  done
+fi
+url="http://127.0.0.1:7070/"
+[ -n "$1" ] && url="${url}?bundle=$1"
+# A bench of its own: the window reopens on it (its page picks the bench once, when it loads).
+if [ -n "$1" ] || ! xdotool search --class provebench >/dev/null 2>&1; then
+  pkill -f -- '--class=provebench' 2>/dev/null
+  for b in chromium chromium-browser google-chrome; do command -v "$b" >/dev/null && break; done
+  nohup "$b" --class=provebench --user-data-dir="$HOME/.config/provebench-app" \
+    --no-first-run --no-default-browser-check --no-proxy-server --start-maximized \
+    --disable-features=Translate --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader \
+    --app="$url" >/tmp/provebench-window.log 2>&1 &
+  exit 0
+fi
+xdotool search --class provebench windowactivate 2>/dev/null
+exit 0

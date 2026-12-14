@@ -22,6 +22,7 @@ import { LiteratureError, searchLiterature } from '../research/openalex.ts';
 import type { TaskService } from '../tasks/task-service.ts';
 import { z } from 'zod';
 import { getLabEngine, LAB_ENGINES } from '../lab/engines.ts';
+import { benchFolder, followBench } from '../lab/bench-desk.ts';
 import { MAX_GEOMETRY } from '../lab/fem.ts';
 import type { CapabilityResolver } from '../analysis/executor.ts';
 import type { Mount, RunInput } from '../sandbox/docker-runner.ts';
@@ -455,7 +456,7 @@ export const TOOLS: ToolSpec[] = [
   },
   {
     name: 'computer_screen',
-    description: `Looks at your own desktop: returns a picture of the screen (${SCREEN_WIDTH} x ${SCREEN_HEIGHT} pixels, 0,0 is top left), the names of the open windows (the one in front marked with *) and the text read from the screen with the exact pixel position of each piece. Use those positions, not your impression of the picture, to aim. Use it before you operate a program with computer_input, and to see what a program shows.`,
+    description: `Looks at your own desktop: returns a picture of the screen (${SCREEN_WIDTH} x ${SCREEN_HEIGHT} pixels, 0,0 is top left), the names of the open windows (the one in front marked with *) and the text read from the screen with the exact pixel position of each piece. Use those positions, not your impression of the picture, to aim. Use it before you operate a program with computer_input, and to see what a program shows. Your computer starts on its desk: icons for Browser, Provebench (your lab benches, ~/workspace/lab), FreeCAD and KiCad; double-click one to open it.`,
     input_schema: obj({}, []),
   },
   {
@@ -858,6 +859,30 @@ export const TOOL_PRESENCE: Record<string, ['working' | 'searching' | 'reading',
   stop_routine: ['working', 'stops a routine'],
 };
 
+/**
+ * A bench built while the bot's computer is on shows there: in Provebench on its desktop, its
+ * files in ~/workspace/lab/<bench>. With the computer off it shows in the lab window instead.
+ */
+function benchOnDesk(deps: ToolDeps, botId: string, taskId: string, params: unknown): void {
+  const pc = deps.computers;
+  const files = deps.files;
+  const runner = deps.sandbox?.runner;
+  if (!pc?.isOn(botId) || !files || !runner) return;
+  const title = String((params as { title?: unknown }).title ?? 'bench');
+  void followBench(pc, botId, benchFolder(title, taskId), {
+    liveDir: () => runner.liveOutput(`${taskId}:simulate`),
+    stored: async () =>
+      (await files.forStep(taskId, 'simulate')).map((f) => ({
+        name: f.name,
+        path: files.filePath(f),
+      })),
+    over: async () => {
+      const t = await deps.tasks.get(taskId);
+      return !t || ['completed', 'rejected', 'failed', 'budget_exceeded'].includes(t.status);
+    },
+  }).catch(() => undefined);
+}
+
 export interface ToolDeps extends AttachDeps {
   store: ChatStore;
   tasks: TaskService;
@@ -1020,6 +1045,7 @@ export async function runTool(
       await deps.presets.set(task.id, engine.name, parsed.data);
       await deps.store.addRun(chat.id, task.id, bot.id);
       await deps.tasks.start(task.id);
+      if (engine.name === 'provebench') benchOnDesk(deps, bot.id, task.id, parsed.data);
       return {
         text: `Started lab task ${task.id} (${engine.title}). It runs automatically${engine.requires.length ? `; ${engine.requires.join(', ')} is acquired first if missing` : ''}. The checked result will appear in this chat. Do not state results before it does.`,
       };
