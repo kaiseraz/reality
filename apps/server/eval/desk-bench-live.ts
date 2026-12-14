@@ -109,6 +109,9 @@ try {
     false,
   );
   console.log('  provebench window:', String(pb.output ?? JSON.stringify(pb)).slice(0, 3000));
+  // Without a graphics card the first 3D view after a new computer image can take a minute.
+  await sleep(60_000);
+  await picture(bot.id, '3b-provebench-later');
   console.log('Opening the part in FreeCAD …');
   const preset = await new LabPresets(pool).get(task.id);
   console.log(

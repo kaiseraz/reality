@@ -22,6 +22,8 @@ picker.innerHTML = names.map((n) => `<option value="${n}">${n.replace(/[_-]/g, '
 const show = (name: string) => {
   picker.value = name;
   viewer.setAttribute('src', `/bundles/${name}/`);
+  // The view says how far it is from here on.
+  document.querySelector<HTMLElement>('#opening')?.setAttribute('hidden', '');
 };
 if (wanted && !names.includes(wanted) && /^[\w-]+$/.test(wanted)) {
   // Asked for by name but not there yet: a live job about to start. Wait up to a minute.
@@ -40,6 +42,7 @@ if (wanted && !names.includes(wanted) && /^[\w-]+$/.test(wanted)) {
 } else {
   const first = wanted && names.includes(wanted) ? wanted : names[0];
   if (first) show(first);
+  else document.querySelector<HTMLElement>('#opening')!.textContent = 'No bench here yet.';
 }
 picker.addEventListener('change', () => {
   history.replaceState(null, '', `?bundle=${picker.value}`);

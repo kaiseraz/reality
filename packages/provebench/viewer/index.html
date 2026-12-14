@@ -48,11 +48,23 @@
       provebench-viewer {
         min-height: 0;
       }
+      /* Plain HTML, so it shows at once: on a computer without a graphics card the 3D view can take
+         a minute to start the first time. */
+      .opening {
+        position: fixed;
+        inset: 50% 0 auto;
+        text-align: center;
+        color: #6c6c78;
+      }
+      .opening[hidden] {
+        display: none;
+      }
     </style>
   </head>
   <body>
     <div class="bar"><b>provebench</b><span>bundle</span><select id="bundle"></select></div>
     <provebench-viewer></provebench-viewer>
+    <div class="opening" id="opening">Opening the bench…</div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
