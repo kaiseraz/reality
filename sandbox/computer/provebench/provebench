@@ -4,9 +4,10 @@
 export DISPLAY="${DISPLAY:-:99}"
 if ! curl -s -o /dev/null --noproxy '*' http://127.0.0.1:7070/; then
   nohup python3 /opt/reality/provebench/serve.py >/tmp/provebench.log 2>&1 &
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
+  # Up to ten seconds: a busy computer starts Python slowly, and the page asks the server first.
+  for _ in $(seq 1 50); do
     curl -s -o /dev/null --noproxy '*' http://127.0.0.1:7070/ && break
-    sleep 0.3
+    sleep 0.2
   done
 fi
 url="http://127.0.0.1:7070/"

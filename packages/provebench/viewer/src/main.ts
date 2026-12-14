@@ -5,7 +5,18 @@ import type { ProvebenchViewerElement } from './index.ts';
 const picker = document.querySelector<HTMLSelectElement>('#bundle')!;
 const viewer = document.querySelector<ProvebenchViewerElement>('provebench-viewer')!;
 
-const names = (await fetch('/bundles/index.json').then((r) => r.json())) as string[];
+// The list comes from a small server that may still be starting (on a bot's computer): ask again.
+const list = async (): Promise<string[]> => {
+  for (let i = 0; ; i++) {
+    try {
+      return (await fetch('/bundles/index.json').then((r) => r.json())) as string[];
+    } catch (err) {
+      if (i >= 20) throw err;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+};
+const names = await list();
 const wanted = new URLSearchParams(location.search).get('bundle');
 picker.innerHTML = names.map((n) => `<option value="${n}">${n.replace(/[_-]/g, ' ')}</option>`).join('');
 const show = (name: string) => {

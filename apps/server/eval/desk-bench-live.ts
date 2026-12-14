@@ -13,6 +13,7 @@ const { buildApp } = await import('../src/app.ts');
 const { createRuntime } = await import('../src/runtime.ts');
 const { LabPresets } = await import('../src/lab/plan.ts');
 const { benchFolder, followBench } = await import('../src/lab/bench-desk.ts');
+const { benchToDesk } = await import('../src/chat/tools.ts');
 const { RuleBasedPlanner } = await import('../src/planner/rule-planner.ts');
 const { resetTestDatabase, TEST_DATABASE_URL } = await import('../test/db.ts');
 const { mkdir, mkdtemp, rm, writeFile } = await import('node:fs/promises');
@@ -101,6 +102,21 @@ try {
   );
   await sleep(35_000);
   await picture(bot.id, '3-provebench');
+  console.log('Opening the part in FreeCAD …');
+  const preset = await new LabPresets(pool).get(task.id);
+  console.log(
+    '  ' +
+      (await benchToDesk(
+        computers,
+        runtime.files,
+        bot.id,
+        task.id,
+        preset?.params ?? {},
+        'freecad',
+      )),
+  );
+  await sleep(90_000);
+  await picture(bot.id, '4-freecad');
   const ls = await computers.exec(bot.id, 'ls ~/workspace/lab/*/', 10, false);
   console.log(ls.output);
 } finally {

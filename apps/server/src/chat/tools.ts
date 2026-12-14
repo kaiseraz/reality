@@ -22,7 +22,7 @@ import { LiteratureError, searchLiterature } from '../research/openalex.ts';
 import type { TaskService } from '../tasks/task-service.ts';
 import { z } from 'zod';
 import { getLabEngine, LAB_ENGINES } from '../lab/engines.ts';
-import { benchFolder, followBench } from '../lab/bench-desk.ts';
+import { benchFolder, followBench, type BenchScreen } from '../lab/bench-desk.ts';
 import { MAX_GEOMETRY } from '../lab/fem.ts';
 import type { CapabilityResolver } from '../analysis/executor.ts';
 import type { Mount, RunInput } from '../sandbox/docker-runner.ts';
@@ -451,8 +451,19 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'open_lab_result',
     description:
-      'Sends the result of a lab simulation to your own computer and opens it in the real program so the user watches it live: a board from pcb_design opens in KiCad (first as it stood after placement, with the ratsnest of what is still to connect, then routed), an assembly from turbofan, design_assembly or rocket_cad opens in FreeCAD. The files land in ~/workspace/lab-<first 8 characters of the task id>/. Give the task id from the lab result. A finished simulation already shows up on a running computer by itself; use this to start the computer and show it, or to show it again. Showing it again replaces the files in that folder, so a hand edit is lost: use recheck_board first.',
-    input_schema: obj({ task_id: { type: 'string' } }, ['task_id']),
+      'Sends the result of a lab simulation to your own computer and opens it in the real program so the user watches it live: a board from pcb_design opens in KiCad (first as it stood after placement, with the ratsnest of what is still to connect, then routed), an assembly from turbofan, design_assembly or rocket_cad opens in FreeCAD. A lab bench (provebench) result opens in Provebench, or its model.step in FreeCAD with app "freecad". The files land in ~/workspace/lab-<first 8 characters of the task id>/. Give the task id from the lab result. A finished simulation already shows up on a running computer by itself; use this to start the computer and show it, or to show it again. Showing it again replaces the files in that folder, so a hand edit is lost: use recheck_board first.',
+    input_schema: obj(
+      {
+        task_id: { type: 'string' },
+        app: {
+          type: 'string',
+          enum: ['provebench', 'freecad'],
+          description:
+            'For a lab bench (provebench) result: show it in Provebench (default), or open its model.step in FreeCAD to work on the part.',
+        },
+      },
+      ['task_id'],
+    ),
   },
   {
     name: 'computer_screen',
@@ -859,6 +870,77 @@ export const TOOL_PRESENCE: Record<string, ['working' | 'searching' | 'reading',
   stop_routine: ['working', 'stops a routine'],
 };
 
+/** A FreeCAD script that opens a STEP file shaded, seen from the corner and fitted to the window. */
+export function freecadStepScript(step: string): string {
+  return [
+    `step = ${JSON.stringify(step)}`,
+    'import FreeCAD, FreeCADGui, Import',
+    'prefs = FreeCAD.ParamGet("User parameter:BaseApp/Preferences/View")',
+    'prefs.SetBool("Simple", False)',
+    'prefs.SetBool("Gradient", True)',
+    'prefs.SetUnsigned("BackgroundColor2", 0x1a2233ff)',
+    'prefs.SetUnsigned("BackgroundColor3", 0x0b0e14ff)',
+    'doc = FreeCAD.newDocument("Bench")',
+    'Import.insert(step, doc.Name)',
+    'doc.recompute()',
+    'FreeCADGui.updateGui()',
+    'view = FreeCADGui.activeDocument().activeView()',
+    'view.viewIsometric()',
+    'view.fitAll()',
+    'FreeCADGui.updateGui()',
+    '',
+  ].join('\n');
+}
+
+/**
+ * Puts a finished bench on the bot's desktop: its files in ~/workspace/lab/<bench>/, then Provebench
+ * on it, or FreeCAD on its model (the STEP the bench wrote and measured).
+ */
+export async function benchToDesk(
+  pc: BotComputers,
+  files: FileStore,
+  botId: string,
+  taskId: string,
+  params: Record<string, unknown>,
+  app: unknown,
+): Promise<string> {
+  await pc.ensure(botId);
+  const folder = benchFolder(String(params.title ?? 'bench'), taskId);
+  const stored = (await files.forStep(taskId, 'simulate')).map((f) => ({
+    name: f.name,
+    path: files.filePath(f),
+  }));
+  if (stored.length === 0)
+    return 'That bench has no files yet: wait until its result is in the chat.';
+  const quiet: BenchScreen = { copyIn: (b, h, to) => pc.copyIn(b, h, to), show: async () => {} };
+  await followBench(quiet, botId, folder, {
+    liveDir: () => undefined,
+    over: async () => true,
+    stored: async () => stored,
+  });
+  const dir = `~/workspace/lab/${folder}`;
+  if (app === 'freecad') {
+    if (!stored.some((f) => f.name === 'model.step')) return 'That bench wrote no model.step.';
+    // A script, not the bare file: FreeCAD then opens on the part, fitted and seen from the corner.
+    const script = `/home/gem/workspace/lab/${folder}/open_in_freecad.py`;
+    await pc.writeFile(
+      botId,
+      script,
+      freecadStepScript(`/home/gem/workspace/lab/${folder}/model.step`),
+    );
+    await pc.exec(
+      botId,
+      `DISPLAY=:99 nohup freecad ${script} >/tmp/open.log 2>&1 & echo opened`,
+      30,
+      false,
+    );
+    await pc.log(botId, 'command', `Opened ${dir}/model.step in FreeCAD`, {});
+    return `Opened ${dir}/model.step in FreeCAD on your desktop; the user watches it live. Provebench still has the bench with its checks. If more was asked of you, go on with the next step now.`;
+  }
+  await pc.show(botId, 'provebench', folder);
+  return `Provebench shows the bench on your desktop (files in ${dir}/: scene, model.glb, model.step, checks). To work on the part in FreeCAD, call open_lab_result with app "freecad". If more was asked of you, go on with the next step now.`;
+}
+
 /**
  * A bench built while the bot's computer is on shows there: in Provebench on its desktop, its
  * files in ~/workspace/lab/<bench>. With the computer off it shows in the lab window instead.
@@ -1068,6 +1150,19 @@ export async function runTool(
               text: `It is already open on your desktop. Windows:\n${open.output.trim()}\nIf more was asked of you, go on with the next step now.`,
             };
           }
+        }
+        const preset = await deps.presets.get(taskId);
+        if (preset?.engine === 'provebench') {
+          return {
+            text: await benchToDesk(
+              deps.computers,
+              deps.files,
+              bot.id,
+              taskId,
+              preset.params,
+              input.app,
+            ),
+          };
         }
         const shown = await new LabDesktop({ computers: deps.computers, files: deps.files }).show(
           bot.id,

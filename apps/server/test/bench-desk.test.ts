@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { freecadStepScript } from '../src/chat/tools.ts';
 import { benchFolder, followBench, type BenchScreen } from '../src/lab/bench-desk.ts';
 
 describe('a bench on the bot computer', () => {
@@ -93,5 +94,12 @@ describe('a bench on the bot computer', () => {
     );
     expect(got).toEqual({ copied: 0, shown: false });
     expect(shown).toEqual([]);
+  });
+
+  it('opens the bench model in FreeCAD shaded and fitted, the path quoted as data', () => {
+    const s = freecadStepScript('/home/gem/workspace/lab/a"b/model.step');
+    expect(s).toContain('step = "/home/gem/workspace/lab/a\\"b/model.step"');
+    expect(s).toMatch(/Import\.insert\(step, doc\.Name\)/);
+    expect(s).toMatch(/viewIsometric\(\)[\s\S]*fitAll\(\)/);
   });
 });
