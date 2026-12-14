@@ -153,6 +153,15 @@ describe.skipIf(!hasImage)('the lab bench (database, provebench image)', () => {
       });
       const glb = await app.inject({ url: `/api/tasks/${taskId}/bench/simulate/model.glb` });
       expect(glb.headers['content-type']).toBe('model/gltf-binary');
+      // Opening it on the bot's desktop needs a bot whose computer is on.
+      const desk = await app.inject({ method: 'POST', url: `/api/tasks/${taskId}/bench/desk` });
+      expect(desk.statusCode).toBe(409);
+      const other = await runtime.tasks.create('Not a bench', { start: false });
+      const notBench = await app.inject({
+        method: 'POST',
+        url: `/api/tasks/${other.id}/bench/desk`,
+      });
+      expect(notBench.statusCode).toBe(404);
       const none = await app.inject({ url: `/api/tasks/${taskId}/bench/simulate/nothing.json` });
       expect(none.statusCode).toBe(404);
       const bad = await app.inject({ url: `/api/tasks/${taskId}/bench/simulate/..%2Fsecret` });

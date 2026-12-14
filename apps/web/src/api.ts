@@ -574,6 +574,9 @@ export const api = {
   computers: () => fetch('/api/computers').then((r) => json<{ running: string[] }>(r)),
   computer: (botId: string) =>
     fetch(`/api/bots/${botId}/computer`).then((r) => json<ComputerView>(r)),
+  /** Shows a finished lab bench on its bot's desktop, in Provebench. */
+  benchToDesk: (taskId: string) =>
+    post(`/api/tasks/${taskId}/bench/desk`).then((r) => json<{ botId: string }>(r)),
   startComputer: (botId: string) =>
     post(`/api/bots/${botId}/computer/start`).then((r) => json<unknown>(r)),
   stopComputer: (botId: string) =>

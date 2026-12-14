@@ -232,6 +232,16 @@ export function ComputersOverview({
     setBigBench(id);
     setShowAll(false);
   };
+  // A bench whose bot's computer is on opens where the lab lives: in Provebench on that screen,
+  // shown big. If that fails (the computer just went off), it opens in the lab window instead.
+  const openBench = (b: ChatBench) => {
+    if (!onDesk(b) || !b.botId) return pickBench(b.taskId);
+    const botId = b.botId;
+    api
+      .benchToDesk(b.taskId)
+      .then(() => pickBot(botId))
+      .catch(() => pickBench(b.taskId));
+  };
   const back = (big: boolean) =>
     big && ordered.length + benches.length > 1 ? (
       <span
@@ -340,8 +350,12 @@ export function ComputersOverview({
             key={b.taskId}
             type="button"
             className="pcs-rest bench-rest"
-            onClick={() => pickBench(b.taskId)}
-            title={`Open the bench: ${b.title}`}
+            onClick={() => openBench(b)}
+            title={
+              onDesk(b)
+                ? `Open the bench on its computer: ${b.title}`
+                : `Open the bench: ${b.title}`
+            }
           >
             <Icon name="flask" size={14} />
             <span>{b.title}</span>

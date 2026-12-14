@@ -20,6 +20,7 @@ import { registerKnowledgeRoutes } from './research/knowledge-routes.ts';
 import { registerPageRoutes } from './pages/page-routes.ts';
 import { registerRoutineRoutes } from './routines/routine-routes.ts';
 import { registerChatRoutes } from './chat/routes.ts';
+import { benchToDesk } from './chat/tools.ts';
 import { registerComputerRoutes } from './computer/routes.ts';
 import { registerMissionRoutes } from './missions/routes.ts';
 import { ArtifactRejectedError, MAX_CSV_BYTES } from './artifacts/artifact-store.ts';
@@ -367,6 +368,25 @@ function registerWorkspaceRoutes(app: FastifyInstance, runtime: Runtime, config:
       .header('cache-control', 'private, max-age=31536000, immutable')
       .header('content-disposition', `${download ? 'attachment' : 'inline'}; filename="${safe}"`)
       .send(createReadStream(runtime.files.filePath(file)));
+  });
+
+  /**
+   * Shows a finished bench on its bot's desktop, in Provebench, when the person opens it while that
+   * computer is on: the lab lives on the bot's screen, so the screen is where it opens.
+   */
+  app.post('/api/tasks/:id/bench/desk', async (req, reply) => {
+    const { id } = z.object({ id: z.uuid() }).parse(req.params);
+    const pc = runtime.computers;
+    const task = await runtime.tasks.get(id);
+    const preset = await runtime.presets.get(id);
+    if (!task || preset?.engine !== 'provebench')
+      return reply.code(404).send({ error: 'not_found' });
+    const botId = task.botId;
+    if (!pc || !botId || !pc.isOn(botId)) {
+      return reply.code(409).send({ error: 'computer_off', message: "The bot's computer is off." });
+    }
+    const said = await benchToDesk(pc, runtime.files, botId, id, preset.params, 'provebench');
+    return { botId, said };
   });
 
   /**

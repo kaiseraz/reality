@@ -119,6 +119,8 @@ export interface Runtime {
   team: TeamService;
   /** Each bot's own computer; null when switched off or Docker is missing. */
   computers: BotComputers | null;
+  /** The lab engine and parameters each lab task runs with. */
+  presets: LabPresets;
   /** null when Docker/the image is available; otherwise why runs will fail. */
   sandboxProblem: string | null;
   close(): Promise<void>;
@@ -583,6 +585,7 @@ export async function createRuntime(
     teamMemory,
     learning: { lessons: checkLessons, tools: sharedTools, instruments },
     computers,
+    presets: labPresets,
     team,
     async close() {
       projects.stop();
