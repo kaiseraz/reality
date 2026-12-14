@@ -23,6 +23,8 @@ const wanted = new URLSearchParams(location.search).get('bundle');
 picker.innerHTML = names.map((n) => `<option value="${n}">${n.replace(/[_-]/g, ' ')}</option>`).join('');
 const show = (name: string) => {
   picker.value = name;
+  // The window's title bar says which bench it shows.
+  document.title = `${name.replace(/[_-]/g, ' ')} · provebench`;
   viewer.setAttribute('src', `/bundles/${name}/`);
   if (viewer.isConnected) return;
   // One frame first, so the bench's name and 'Opening the bench…' are on screen while the view starts.
