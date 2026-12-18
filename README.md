@@ -56,11 +56,11 @@ Built for the Meta Global AI Developer Hackathon, on Meta's Muse Spark.
 
 **And:** research with citations checked against the source (OpenAlex, your notes), versioned pages, routines on a schedule, projects with dependencies and budgets, accounts.
 
-**The interface.** A dark, calm workspace: the sidebar folds with Ctrl+B, the chat in the middle, the bots' computers on the right. Each bot is a [blobatar](https://blobatar.dev/) made from its name, so the same name is the same creature everywhere, and its face shows what it is doing (thinking, searching, working, waiting for you, done). The lead wears the interface's own white; a bot that joins a chat splits off it at the top of that chat, the way the two dots in the logo pull apart.
+**The interface.** A dark, calm workspace: the sidebar folds with Ctrl+B, the chat in the middle, the bots' computers on the right. Each bot is a [blobatar](https://blobatar.dev/) made from its name, so the same name is the same creature everywhere, and its face shows what it is doing (thinking, searching, working, waiting for you, done). Every bot wears the interface's black and white; they differ by silhouette (ten of them, spread evenly over names) and eyes; a bot that joins a chat splits off it at the top of that chat, the way the two dots in the logo pull apart.
 
-## The model: Kimi K3
+## The model: Kimi K3 by default
 
-Reality's bots run on Moonshot's Kimi K3, through its Anthropic-compatible endpoint (`https://api.moonshot.ai/anthropic`). It drives the **bots' conversations and tool use**, the **independent reviewer**, the **planner** (structured output via a forced tool call) and **research answers**. Set `KIMI_API_KEY` (and `KIMI_MODEL` if yours is not `kimi-k3.1-pro`; `kimi-k3` is the other current id). `PLANNER=auto` picks Kimi whenever its key is set, then DeepSeek (`DEEPSEEK_API_KEY`), then Meta's Muse Spark (`META_MODEL_API_KEY`, what Reality was first built and tested on), then Claude (`ANTHROPIC_API_KEY`), then built-in rules. Without any key, Reality still runs fully with deterministic planners.
+Reality's bots are set up for Moonshot's Kimi K3, through its Anthropic-compatible endpoint (`https://api.moonshot.ai/anthropic`). It drives the **bots' conversations and tool use**, the **independent reviewer**, the **planner** (structured output via a forced tool call) and **research answers**. Set `KIMI_API_KEY` (and `KIMI_MODEL` if yours is not `kimi-k3.1-pro`; `kimi-k3` is the other current id). `PLANNER=auto` picks Kimi whenever its key is set, then DeepSeek (`DEEPSEEK_API_KEY`), then Meta's Muse Spark (`META_MODEL_API_KEY`, what Reality was first built and tested on), then Claude (`ANTHROPIC_API_KEY`), then built-in rules. Without any key, Reality still runs fully with deterministic planners. The live runs so far were on Muse Spark; Kimi K3 is not yet tested against its real endpoint (see Status).
 
 Check a key in seconds:
 
@@ -91,6 +91,8 @@ npm install
 npm run setup   # Postgres + sandbox images (Docker must be running)
 npm run dev     # API on :8787, UI on http://localhost:5173
 ```
+
+Keep the checkout out of a synced folder (OneDrive, Dropbox, iCloud). A sync client that frees up space leaves the files in `node_modules` in the cloud only, and `npm run dev` then fails with `UNKNOWN: unknown error, read` as soon as the sync client is not running. A folder such as `C:\dev\reality` avoids it.
 
 As a desktop app instead of a browser tab: `npm run desktop` opens Reality in its own
 window, starts the server if it is not running, and asks for a chat's project folder
@@ -163,12 +165,12 @@ Opt-in tests: `RUN_NETWORK_TESTS=1` (real capability acquisition, CAD kernel), `
 
 ## Status and known gaps
 
-- Muse Spark runs live: `npm run check:model` passes 4/4 against the real endpoint, and bot teams have planned, hired specialists and completed code-checked contracts on it. The 14/14 evaluation was measured with the rule-based planner; a Muse Spark run of that set is still to come.
+- Live models: on Muse Spark `npm run check:model` passes 4/4 against the real endpoint, and bot teams have planned, hired specialists and completed code-checked contracts on it. Kimi K3, the default, and DeepSeek are wired the same way and covered by tests, but not yet run live. The 14/14 evaluation was measured with the rule-based planner; a run of that set with a model is still to come.
 - Results on the bot desktop are tested on a real computer: board in KiCad (placed, routed, 3D), turbofan in FreeCAD (part by part, under a minute for ~1,900 parts), and Muse Spark operating KiCad (DRC from the menu, save, re-check). On a desktop without a graphics card several parts can land in one repaint late in the build. Screen text comes from OCR: small or unusual labels can be misread, then the bot aims by the picture, which is less exact. The re-check after a hand edit does not judge copper zones and arcs: it says so and the board does not pass. Custom footprints get a generic body with pins, not the real shape of the part.
 - Provebench on the bot desk draws 3D without a graphics card: the bench shows after about half a minute, the first time after a new computer image after about a minute (the window says it is opening meanwhile).
 - Bot computers relax seccomp for the browser (as the AIO Sandbox documents) and give the bot `sudo` inside; isolation rests on the network, no host mounts and limits.
 - Instruments with bot teams: one evaluation of three missions (a subwoofer filter, the water molecule, solid argon) times three ways of staffing reached all goals in 9 of 9 runs; a second run to confirm it is still to come, as is a first run of the germanium mission (`npm run eval:deep` in `apps/server`; it needs a model API key). Report: [docs/eval/instruments-report.md](docs/eval/instruments-report.md). The GPAW test is opt-in (`RUN_DFT_TESTS=1`: a 1.2 GB image and about five minutes).
-- Passwords: each account changes its own in the account menu (with the current one); an admin sets a forgotten one anew through the API (`POST /api/auth/users/:id/password`; there is no members page yet); a locked-out admin runs `npm run reset-password -- you@example.com` on the server, which prints a random password once. Every change ends the account's other sessions. Reality sends no mail, so there is no reset link.
+- Passwords: each account changes its own in the account menu (with the current one); an admin gives someone who forgot theirs a new one on the Accounts page (a random password, shown once; or through the API, `POST /api/auth/users/:id/password`); a locked-out admin runs `npm run reset-password -- you@example.com` on the server, which prints a random password once. Every change ends the account's other sessions. Reality sends no mail, so there is no reset link.
 - Not yet: gVisor in a real run, SSO.
 
 ## License and credits
