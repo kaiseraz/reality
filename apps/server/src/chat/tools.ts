@@ -43,10 +43,12 @@ import {
   describeInput,
   findText,
   InputError,
-  parseScreenText,
-  READ_SCREEN_COMMAND,
+  buildStepCode,
+  desktopActions,
+  parseStep,
   SCREEN_HEIGHT,
   SCREEN_WIDTH,
+  type StepResult,
   WINDOWS_COMMAND,
 } from '../computer/desktop-input.ts';
 import { alreadyShown, desktopReady, LabDesktop, KICAD_MENUS_BACK } from '../lab/desktop.ts';
@@ -122,6 +124,32 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
   required,
   additionalProperties: false,
 });
+
+/** One mouse or keyboard action on the desktop, as computer_input takes it. */
+const DESKTOP_ACTION = {
+  action: {
+    type: 'string',
+    enum: [
+      'click_text',
+      'click',
+      'double_click',
+      'right_click',
+      'move',
+      'drag',
+      'scroll',
+      'type',
+      'key',
+    ],
+  },
+  x: { type: 'integer' },
+  y: { type: 'integer' },
+  x2: { type: 'integer' },
+  y2: { type: 'integer' },
+  direction: { type: 'string', enum: ['up', 'down'] },
+  amount: { type: 'integer' },
+  text: { type: 'string' },
+  keys: { type: 'string' },
+};
 
 export const TOOLS: ToolSpec[] = [
   {
@@ -473,33 +501,13 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'computer_input',
     description:
-      'Operates your desktop with mouse and keyboard like a person, in programs such as KiCad, FreeCAD or the file manager; the user watches the pointer move. One action per call; it returns a new picture of the screen and the text on it, so check that it did what you meant before the next one. To press a labelled button or menu item use click_text (text: its label, e.g. "Run DRC"): it finds the label on the screen and clicks exactly there, so prefer it. Actions: click_text (text); click, double_click, right_click, move (x, y); drag (x, y to x2, y2; rotates KiCad 3D views); scroll (x, y, direction up|down, amount); type (text, into the focused field); key (keys, xdotool names, e.g. "ctrl+s", "Return", "alt+3", "Escape"). Click a window first to bring it to the front. Menus open and close slowly: look before you click again.',
+      'Operates your desktop with mouse and keyboard like a person, in programs such as KiCad, FreeCAD or the file manager; the user watches the pointer move. It returns a new picture of the screen and the text on it once the screen has settled, so check that it did what you meant. One action (action and its fields), or several in order (actions: a list of them, at most 10) when you know the next steps without looking, e.g. click a field, type, press Return: that is one turn instead of three. Look again after anything that opens a menu or a dialog you have not seen. To press a labelled button or menu item use click_text (text: its label, e.g. "Run DRC"): it finds the label on the screen and clicks exactly there, so prefer it. Actions: click_text (text); click, double_click, right_click, move (x, y); drag (x, y to x2, y2; rotates KiCad 3D views); scroll (x, y, direction up|down, amount); type (text, into the focused field); key (keys, xdotool names, e.g. "ctrl+s", "Return", "alt+3", "Escape"). Click a window first to bring it to the front.',
     input_schema: obj(
       {
-        action: {
-          type: 'string',
-          enum: [
-            'click_text',
-            'click',
-            'double_click',
-            'right_click',
-            'move',
-            'drag',
-            'scroll',
-            'type',
-            'key',
-          ],
-        },
-        x: { type: 'integer' },
-        y: { type: 'integer' },
-        x2: { type: 'integer' },
-        y2: { type: 'integer' },
-        direction: { type: 'string', enum: ['up', 'down'] },
-        amount: { type: 'integer' },
-        text: { type: 'string' },
-        keys: { type: 'string' },
+        ...DESKTOP_ACTION,
+        actions: { type: 'array', items: obj(DESKTOP_ACTION, ['action']), maxItems: 10 },
       },
-      ['action'],
+      [],
     ),
   },
   {
@@ -1189,50 +1197,78 @@ export async function runTool(
         await pc.ensure(bot.id);
         // A result on its way to the desktop would change the screen under the bot's hands.
         await desktopReady(bot.id);
-        let did = '';
-        const readScreen = async () => {
-          const out = await pc.exec(bot.id, READ_SCREEN_COMMAND, 45, false);
-          return out.exitCode === 0 ? parseScreenText(out.output) : [];
+        const items = name === 'computer_input' ? desktopActions(input) : [];
+        // Checked before anything moves: a bad item further down must not leave half a list done.
+        const commands = items.map((a) =>
+          a.action === 'click_text' ? null : buildInputCommand(a),
+        );
+        let pre: string | undefined = name === 'computer_input' ? KICAD_MENUS_BACK : undefined;
+        const step = async (actions: string[], show: string | false): Promise<StepResult> => {
+          const out = await pc.desktop(
+            bot.id,
+            buildStepCode({
+              ...(pre ? { pre } : {}),
+              actions,
+              settle: actions.length > 0,
+              read: true,
+            }),
+            45,
+            show,
+          );
+          pre = undefined;
+          return parseStep(out);
         };
-        if (name === 'computer_input') {
-          await pc.exec(bot.id, KICAD_MENUS_BACK, 15, false);
-          let action = input;
-          if (input.action === 'click_text') {
-            const wanted = str(input.text, 200);
-            const seen = await readScreen();
+        const did: string[] = [];
+        let pending: string[] = [];
+        let pendingSaid: string[] = [];
+        let last: StepResult | null = null;
+        const flush = async () => {
+          if (!pending.length && last) return last;
+          const ran = pending.length;
+          last = await step(pending, pendingSaid.length ? pendingSaid.join(', then ') : false);
+          if (last.failed) {
+            const at = did.length - ran + last.failed.index;
+            throw new InputError(
+              `${did.slice(0, Math.max(0, at)).join(' ')} Action ${at + 1} failed (exit code ${last.failed.code}): ${last.failed.output}`.trim(),
+            );
+          }
+          pending = [];
+          pendingSaid = [];
+          return last;
+        };
+        for (const [i, item] of items.entries()) {
+          let command = commands[i] ?? null;
+          if (item.action === 'click_text') {
+            const wanted = str(item.text, 200);
+            const seen = (await flush()).text;
             const hit = findText(seen, wanted);
             if (!hit) {
               return {
-                text: `"${wanted}" is not on the screen as text. Look at the picture and use click with x, y if you see it there. Read from the screen: ${seen
+                text: `${did.join(' ')} "${wanted}" is not on the screen as text. Look at the picture and use click with x, y if you see it there. Read from the screen: ${seen
                   .map((t) => t.text)
                   .join(' | ')
-                  .slice(0, 1500)}`,
+                  .slice(0, 1500)}`.trim(),
                 isError: true,
               };
             }
-            action = { action: 'click', x: hit.x, y: hit.y };
-            did = `Clicked "${hit.text}" at ${hit.x}, ${hit.y}. `;
+            command = buildInputCommand({ action: 'click', x: hit.x, y: hit.y });
+            did.push(`Clicked "${hit.text}" at ${hit.x}, ${hit.y}.`);
+          } else {
+            did.push(`Done: ${str(item.action, 20)}.`);
           }
-          const out = await pc.exec(bot.id, buildInputCommand(action), 30, describeInput(input));
-          if (out.exitCode !== 0) {
-            return {
-              text: `The action failed (exit code ${out.exitCode}): ${out.output.slice(-500)}`,
-              isError: true,
-            };
-          }
-          // Programs need a moment to answer before the picture means anything.
-          await new Promise((r) => setTimeout(r, 900));
-          did ||= `Done: ${str(input.action, 20)}. `;
+          pending.push(command ?? '');
+          pendingSaid.push(describeInput(item));
         }
-        const windows = await pc.exec(bot.id, WINDOWS_COMMAND, 15, false);
+        const now = await flush();
         const frame = await pc.thumbnail(bot.id);
-        if (!frame) return { text: `${did}The screen could not be read.`, isError: true };
-        const onScreen = (await readScreen())
+        if (!frame)
+          return { text: `${did.join(' ')} The screen could not be read.`, isError: true };
+        const onScreen = now.text
           .slice(0, 160)
           .map((t) => `${t.text} @${t.x},${t.y}`)
           .join('\n');
         return {
-          text: `${did}Screen ${SCREEN_WIDTH} x ${SCREEN_HEIGHT}. Windows:\n${windows.output.trim() || '(none)'}\nText on the screen, with its centre in pixels:\n${onScreen || '(none read: aim by the picture and check the result)'}`,
+          text: `${did.length ? `${did.join(' ')} ` : ''}Screen ${SCREEN_WIDTH} x ${SCREEN_HEIGHT}. Windows:\n${now.windows.trim() || '(none)'}\nText on the screen, with its centre in pixels:\n${onScreen || '(none read: aim by the picture and check the result)'}`,
           image: frame.toString('base64'),
         };
       } catch (err) {

@@ -4,10 +4,14 @@ import { forgetOldScreens } from '../src/chat/engine.ts';
 import { TOOLS } from '../src/chat/tools.ts';
 import {
   buildInputCommand,
+  buildStepCode,
   describeInput,
   findText,
   InputError,
-  parseScreenText,
+  desktopActions,
+  parseStep,
+  phrasesFromWords,
+  type ScreenWord,
 } from '../src/computer/desktop-input.ts';
 
 describe('a bot operating its desktop', () => {
@@ -45,28 +49,69 @@ describe('a bot operating its desktop', () => {
   });
 
   it('reads the text on the screen into phrases with the centre of each', () => {
-    const head =
-      'level~page_num~block_num~par_num~line_num~word_num~left~top~width~height~conf~text';
-    const word = (block: number, l: number, left: number, w: number, text: string, conf = 90) =>
-      `5~1~${block}~1~${l}~1~${left * 3}~${770 * 3}~${w * 3}~${20 * 3}~${conf}~${text}`;
-    const tsv = [
-      head,
-      '4~1~1~1~1~0~0~0~100~100~-1~',
-      word(1, 1, 910, 26, 'Run'),
-      word(1, 1, 942, 26, 'DRC'),
-      word(1, 1, 700, 40, 'Close'),
-      word(2, 1, 400, 40, '|||', 90),
-      word(3, 1, 500, 40, 'noise', 10),
-    ].join('\n');
-    const found = parseScreenText(tsv);
+    const word = (key: string, left: number, w: number, text: string): ScreenWord => [
+      key,
+      left,
+      770,
+      w,
+      20,
+      text,
+    ];
+    const found = phrasesFromWords([
+      word('1.1.1.1', 910, 26, 'Run'),
+      word('1.1.1.1', 942, 26, 'DRC'),
+      word('1.1.1.1', 700, 40, 'Close'),
+      word('1.2.1.1', 760, 40, 'Other'),
+    ]);
     expect(found).toEqual([
       { text: 'Run DRC', x: 939, y: 780 },
       { text: 'Close', x: 720, y: 780 },
+      { text: 'Other', x: 780, y: 780 },
     ]);
     expect(findText(found, 'run drc')).toEqual({ text: 'Run DRC', x: 939, y: 780 });
     expect(findText(found, 'DRC')?.x).toBe(939);
     expect(findText(found, 'Inspect')).toBeUndefined();
     expect(findText(found, '  ')).toBeUndefined();
+  });
+
+  it('runs a step in one call and reads its one line of result', () => {
+    const code = buildStepCode({ actions: ["xdotool key -- 'a'"], settle: true, read: true });
+    expect(code).toContain('def reality_desk_step(job):');
+    // The job travels as base64: nothing the model wrote is read as code.
+    const job = /b64decode\('([^']*)'\)/.exec(code)?.[1] ?? '';
+    expect(/^[A-Za-z0-9+/=]+$/.test(job)).toBe(true);
+    expect(JSON.parse(Buffer.from(job, 'base64').toString())).toMatchObject({ settle: true });
+
+    const r = parseStep(
+      'noise\n' +
+        JSON.stringify({
+          windows: '* KiCad 9.0\n',
+          words: [['a', 10, 10, 20, 10, 'File']],
+          ms: { all: 300 },
+        }),
+    );
+    expect(r).toMatchObject({ windows: '* KiCad 9.0\n', text: [{ text: 'File', x: 20, y: 15 }] });
+    expect(() => parseStep('Traceback: no PIL')).toThrow(/no result/);
+  });
+
+  it('takes one action or a list of them, and checks the list first', () => {
+    expect(desktopActions({ action: 'click', x: 1, y: 2 })).toEqual([
+      { action: 'click', x: 1, y: 2 },
+    ]);
+    expect(
+      desktopActions({
+        actions: [
+          { action: 'click', x: 1, y: 2 },
+          { action: 'type', text: 'hi' },
+        ],
+      }),
+    ).toHaveLength(2);
+    expect(() => desktopActions({})).toThrow(InputError);
+    expect(() => desktopActions({ actions: Array(11).fill({ action: 'key', keys: 'a' }) })).toThrow(
+      /At most 10/,
+    );
+    expect(() => desktopActions({ actions: ['click'] })).toThrow(InputError);
+    expect(() => desktopActions({ actions: [{ action: 'click_text' }] })).toThrow(/click_text/);
   });
 
   it('says in words what it does, for the person watching', () => {

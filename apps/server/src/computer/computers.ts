@@ -1150,6 +1150,50 @@ export class BotComputers {
     return { output, exitCode, blocked };
   }
 
+  /**
+   * Python code for the bot's own desktop (mouse, keyboard, reading the screen), in a Python
+   * session kept on its computer: about 50 ms a call, where a shell command took 400 ms and
+   * starting Python another 200. Nothing in it leaves the computer, so it skips what exec does
+   * around a command (the gateway's log of blocked domains, installs). Returns what it printed.
+   */
+  async desktop(
+    botId: string,
+    code: string,
+    timeoutS = 45,
+    /** What the activity list says; false leaves it out (only looking). */
+    show: string | false = false,
+  ): Promise<string> {
+    const l = await this.ensure(botId);
+    const res = await this.api(
+      l,
+      'POST',
+      '/v1/jupyter/execute',
+      { code, timeout: timeoutS, session_id: 'reality-desk' },
+      (timeoutS + 15) * 1000,
+    ).catch((err: unknown) => {
+      throw new ComputerError(`The desktop did not answer: ${String(err).slice(0, 300)}`);
+    });
+    const data = (res.data ?? {}) as {
+      status?: string;
+      outputs?: {
+        output_type?: string;
+        text?: string | null;
+        ename?: string | null;
+        evalue?: string | null;
+      }[];
+    };
+    const outputs = data.outputs ?? [];
+    const failed = outputs.find((o) => o.output_type === 'error');
+    if (data.status !== 'ok' || failed) {
+      throw new ComputerError(
+        `The desktop step failed: ${failed ? `${failed.ename ?? ''}: ${failed.evalue ?? ''}` : (data.status ?? 'no answer')}`,
+      );
+    }
+    if (show !== false)
+      await this.log(botId, 'command', show.slice(0, 300), { exitCode: 0, output: '' });
+    return outputs.map((o) => (o.output_type === 'stream' ? (o.text ?? '') : '')).join('');
+  }
+
   /** Notes what a bot installed: in its workspace for the next start, and for the next bot. */
   private async rememberInstalls(botId: string, l: Live, installs: Install[]): Promise<void> {
     const add = installs

@@ -4,6 +4,8 @@
  * the model sends is checked here and quoted, since it ends up in a shell.
  */
 
+import { readFileSync } from 'node:fs';
+
 export const SCREEN_WIDTH = 1280;
 export const SCREEN_HEIGHT = 1024;
 
@@ -30,6 +32,35 @@ const coord = (v: unknown, max: number, name: string): number => {
 };
 
 export class InputError extends Error {}
+
+/** At most this many actions in one call: after that the bot should look again. */
+export const MAX_ACTIONS = 10;
+
+/**
+ * The actions of one computer_input call: one (action and its fields) or a list (actions), so a
+ * bot that knows the next steps (click a field, type, press Return) does them in one model turn.
+ */
+export function desktopActions(input: Record<string, unknown>): Record<string, unknown>[] {
+  const list: unknown[] = Array.isArray(input.actions)
+    ? input.actions
+    : input.action !== undefined
+      ? [input]
+      : [];
+  if (list.length === 0) throw new InputError('Give an action, or actions: a list of them.');
+  if (list.length > MAX_ACTIONS) {
+    throw new InputError(`At most ${MAX_ACTIONS} actions at once; look at the screen in between.`);
+  }
+  return list.map((a) => {
+    if (!a || typeof a !== 'object' || Array.isArray(a)) {
+      throw new InputError('Each action is an object with an action field.');
+    }
+    const item = a as Record<string, unknown>;
+    if (item.action === 'click_text' && !(typeof item.text === 'string' && item.text.trim())) {
+      throw new InputError('click_text needs the text of the label to click.');
+    }
+    return item;
+  });
+}
 
 /** One action in words, for the activity list the user watches. */
 export function describeInput(input: Record<string, unknown>): string {
@@ -111,14 +142,30 @@ export function buildInputCommand(input: Record<string, unknown>): string {
   }
 }
 
-/** Menu text is too small for OCR at its real size, so the picture is enlarged first. */
-const OCR_SCALE = 3;
-
 /**
- * Text on the screen with its position: words as tesseract sees them, one per line of its table.
- * The columns travel with ~ between them, since the computer's shell turns tabs into spaces.
+ * One step on the desktop runs on the computer in a single call (desk-step.py, in a Python
+ * session kept there): the actions, a wait until the screen is calm, the window list and the text
+ * on the screen. Six shell calls with a fixed wait and a full-screen OCR each time took 8.4 s per
+ * action; text is now read only where the screen changed.
  */
-export const READ_SCREEN_COMMAND = `DISPLAY=:99 scrot -o /tmp/reality-screen.png && convert /tmp/reality-screen.png -resize ${OCR_SCALE * 100}% /tmp/reality-screen-big.png && tesseract /tmp/reality-screen-big.png stdout --psm 11 tsv 2>/dev/null | tr '\\t' '~'`;
+const STEP_SCRIPT = readFileSync(new URL('./desk-step.py', import.meta.url), 'utf8');
+
+export interface StepJob {
+  /** A shell command run first (e.g. bringing KiCad's menus back). */
+  pre?: string;
+  /** Commands from buildInputCommand, run in order. */
+  actions: string[];
+  /** Wait after the actions until the screen is calm. */
+  settle: boolean;
+  /** Read the text on the screen. */
+  read: boolean;
+}
+
+/** The Python code for one step. The job travels as base64, so nothing in it is read as code. */
+export function buildStepCode(job: StepJob): string {
+  const arg = Buffer.from(JSON.stringify(job), 'utf8').toString('base64');
+  return `${STEP_SCRIPT}\nprint(json.dumps(reality_desk_step(json.loads(base64.b64decode('${arg}')))))\n`;
+}
 
 export interface ScreenText {
   text: string;
@@ -126,45 +173,53 @@ export interface ScreenText {
   y: number;
 }
 
+/** A word as the step reads it: [line key, left, top, width, height, text], in screen pixels. */
+export type ScreenWord = [string, number, number, number, number, string];
+
+export interface StepResult {
+  windows: string;
+  text: ScreenText[];
+  failed?: { index: number; code: number; output: string };
+  ms: Record<string, number>;
+}
+
+/** The step's one line of JSON; throws if there is none (the computer could not run it). */
+export function parseStep(output: string): StepResult {
+  const line = output
+    .trim()
+    .split('\n')
+    .reverse()
+    .find((l) => l.startsWith('{'));
+  if (!line) throw new Error(`The desktop step printed no result: ${output.slice(-300)}`);
+  const r = JSON.parse(line) as {
+    windows?: string;
+    words?: ScreenWord[];
+    failed?: StepResult['failed'];
+    ms?: Record<string, number>;
+  };
+  return {
+    windows: r.windows ?? '',
+    text: phrasesFromWords(r.words ?? []),
+    ...(r.failed ? { failed: r.failed } : {}),
+    ms: r.ms ?? {},
+  };
+}
+
 /**
- * Tesseract's TSV into phrases: neighbouring words on one line become one phrase ("Run DRC"), each
- * with the pixel centre of its words, which is where a click belongs.
+ * Words into phrases: neighbouring words on one line become one phrase ("Run DRC"), each with the
+ * pixel centre of its words, which is where a click belongs.
  */
-export function parseScreenText(tsv: string): ScreenText[] {
-  interface Word {
-    key: string;
-    left: number;
-    top: number;
-    width: number;
-    height: number;
-    text: string;
-  }
-  const words: Word[] = [];
-  for (const line of tsv.split('\n').slice(1)) {
-    const c = line.trim().split('~');
-    if (c.length < 12 || c[0] !== '5') continue;
-    const text = c.slice(11).join('~').trim();
-    const conf = Number(c[10]);
-    if (!/[A-Za-z0-9]/.test(text) || !(conf >= 30)) continue;
-    words.push({
-      key: `${c[2]}.${c[3]}.${c[4]}`,
-      left: Number(c[6]) / OCR_SCALE,
-      top: Number(c[7]) / OCR_SCALE,
-      width: Number(c[8]) / OCR_SCALE,
-      height: Number(c[9]) / OCR_SCALE,
-      text,
-    });
-  }
+export function phrasesFromWords(words: ScreenWord[]): ScreenText[] {
   const out: ScreenText[] = [];
-  let run: Word[] = [];
+  let run: ScreenWord[] = [];
   const flush = () => {
     if (run.length === 0) return;
-    const left = Math.min(...run.map((w) => w.left));
-    const right = Math.max(...run.map((w) => w.left + w.width));
-    const top = Math.min(...run.map((w) => w.top));
-    const bottom = Math.max(...run.map((w) => w.top + w.height));
+    const left = Math.min(...run.map((w) => w[1]));
+    const right = Math.max(...run.map((w) => w[1] + w[3]));
+    const top = Math.min(...run.map((w) => w[2]));
+    const bottom = Math.max(...run.map((w) => w[2] + w[4]));
     out.push({
-      text: run.map((w) => w.text).join(' '),
+      text: run.map((w) => w[5]).join(' '),
       x: Math.round((left + right) / 2),
       y: Math.round((top + bottom) / 2),
     });
@@ -172,8 +227,8 @@ export function parseScreenText(tsv: string): ScreenText[] {
   };
   for (const w of words) {
     const prev = run[run.length - 1];
-    const gap = prev ? w.left - (prev.left + prev.width) : 0;
-    const near = prev && prev.key === w.key && gap > -3 && gap < w.height * 1.2;
+    const gap = prev ? w[1] - (prev[1] + prev[3]) : 0;
+    const near = prev && prev[0] === w[0] && gap > -3 && gap < w[4] * 1.2;
     if (!near) flush();
     run.push(w);
   }
