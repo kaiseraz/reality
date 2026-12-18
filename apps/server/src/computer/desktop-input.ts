@@ -18,7 +18,29 @@ const ACTIONS = [
   'scroll',
   'type',
   'key',
+  'open',
 ] as const;
+
+/**
+ * The programs on the desk, opened by name instead of finding and double-clicking their icon:
+ * one call instead of a look and a click. Each waits until its window shows (KiCad and FreeCAD
+ * take most of a minute without a graphics card), or brings it to the front when it is open.
+ */
+export const DESK_APPS = {
+  browser: { run: '/usr/local/bin/reality-browser', window: 'Chromium', title: 'the browser' },
+  provebench: { run: '/usr/local/bin/provebench', window: 'provebench', title: 'Provebench' },
+  freecad: { run: 'freecad', window: 'FreeCAD', title: 'FreeCAD' },
+  kicad: { run: 'kicad', window: 'KiCad', title: 'KiCad' },
+} as const;
+export type DeskApp = keyof typeof DESK_APPS;
+
+/** How long opening a program may take before the bot is told it is still starting. */
+export const OPEN_WAIT_S = 75;
+
+const deskApp = (v: unknown): DeskApp => {
+  if (typeof v === 'string' && v in DESK_APPS) return v as DeskApp;
+  throw new InputError(`Give the program to open: ${Object.keys(DESK_APPS).join(', ')}.`);
+};
 export type InputAction = (typeof ACTIONS)[number];
 
 const quote = (s: string) => `'${s.replace(/'/g, `'"'"'`)}'`;
@@ -77,6 +99,10 @@ export function describeInput(input: Record<string, unknown>): string {
       return `Right-clicks ${at}`;
     case 'move':
       return `Moves the pointer ${at}`;
+    case 'open':
+      return typeof input.app === 'string' && input.app in DESK_APPS
+        ? `Opens ${DESK_APPS[input.app as DeskApp].title}`
+        : 'Opens a program';
     case 'drag':
       return `Drags from ${String(input.x)}, ${String(input.y)} to ${String(input.x2)}, ${String(input.y2)}`;
     case 'scroll':
@@ -131,6 +157,18 @@ export function buildInputCommand(input: Record<string, unknown>): string {
       if (!text) throw new InputError('Give the text to type.');
       if (text.length > 2000) throw new InputError('At most 2000 characters at once.');
       return xdo(`type --clearmodifiers --delay 15 -- ${quote(text)}`);
+    }
+    case 'open': {
+      const app = DESK_APPS[deskApp(input.app)];
+      const find = `xdotool search --onlyvisible --name '${app.window}' 2>/dev/null | tail -1`;
+      // Already open: to the front. Otherwise started apart from this call, and waited for.
+      return (
+        `export DISPLAY=:99; w=$(${find}); ` +
+        `if [ -n "$w" ] && [ '${app.run}' != '/usr/local/bin/reality-browser' ]; then xdotool windowactivate "$w"; exit 0; fi; ` +
+        `cd ~ && setsid ${app.run} >/dev/null 2>&1 < /dev/null & ` +
+        `i=0; while [ $i -lt ${OPEN_WAIT_S * 10} ]; do w=$(${find}); [ -n "$w" ] && exit 0; sleep 0.1; i=$((i+1)); done; ` +
+        `echo '${app.title} is still starting'; exit 0`
+      );
     }
     case 'key': {
       const keys = typeof input.keys === 'string' ? input.keys.trim() : '';

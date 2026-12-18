@@ -168,7 +168,7 @@ def reality_desk_step(job):
     frame = grab()
     before = sig(frame)
     for i, cmd in enumerate(job.get("actions", [])):
-        done = subprocess.run(cmd, shell=True, env=ENV, capture_output=True, text=True, timeout=60)
+        done = subprocess.run(cmd, shell=True, env=ENV, capture_output=True, text=True, timeout=110)
         if done.returncode != 0:
             result["failed"] = {
                 "index": i,

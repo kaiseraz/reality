@@ -105,14 +105,6 @@ try {
   console.log('Starting the computer …');
   await pc.ensure(bot.id);
   await sleep(45_000);
-  // KiCad: a program with menus and text, as bots operate it.
-  await pc.exec(
-    bot.id,
-    'DISPLAY=:99 xdotool mousemove 60 388 click --repeat 2 --delay 120 1',
-    10,
-    false,
-  );
-  await sleep(45_000);
   const step = (name: string, actions: string[]) =>
     time(name, async () => {
       const out = await pc.desktop(
@@ -123,13 +115,21 @@ try {
           settle: actions.length > 0,
           read: true,
         }),
-        45,
+        120,
       );
       const r = parseStep(out);
       if (process.env.VERBOSE) console.log(`  ${name}: ${JSON.stringify(r.ms)}`);
       return r;
     });
   const key = (k: string) => buildInputCommand({ action: 'key', keys: k });
+  // KiCad: a program with menus and text, as bots operate it, opened the way a bot opens it.
+  const opened = await step('open KiCad (starts it)', [
+    buildInputCommand({ action: 'open', app: 'kicad' }),
+  ]);
+  console.log(`  KiCad open: ${opened.windows.includes('KiCad') ? 'yes' : 'NO'}`);
+  await step('open KiCad again (to the front)', [
+    buildInputCommand({ action: 'open', app: 'kicad' }),
+  ]);
   await step('first look (whole screen read)', []);
   for (let i = 0; i < RUNS; i++) {
     await step('look again, nothing changed', []);

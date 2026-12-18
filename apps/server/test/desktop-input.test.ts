@@ -114,6 +114,16 @@ describe('a bot operating its desktop', () => {
     expect(() => desktopActions({ actions: [{ action: 'click_text' }] })).toThrow(/click_text/);
   });
 
+  it('opens a desk program by name and waits for its window', () => {
+    const cmd = buildInputCommand({ action: 'open', app: 'kicad' });
+    expect(cmd).toContain('setsid kicad');
+    expect(cmd).toContain("--name 'KiCad'");
+    expect(cmd).toContain('windowactivate');
+    expect(() => buildInputCommand({ action: 'open', app: 'rm -rf /' })).toThrow(InputError);
+    expect(() => buildInputCommand({ action: 'open' })).toThrow(/browser, provebench/);
+    expect(describeInput({ action: 'open', app: 'freecad' })).toBe('Opens FreeCAD');
+  });
+
   it('says in words what it does, for the person watching', () => {
     expect(describeInput({ action: 'click_text', text: 'Run DRC' })).toBe('Clicks “Run DRC”');
     expect(describeInput({ action: 'key', keys: 'ctrl+s' })).toBe('Presses ctrl+s');

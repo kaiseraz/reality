@@ -44,7 +44,9 @@ import {
   findText,
   InputError,
   buildStepCode,
+  DESK_APPS,
   desktopActions,
+  OPEN_WAIT_S,
   parseStep,
   SCREEN_HEIGHT,
   SCREEN_WIDTH,
@@ -139,6 +141,7 @@ const DESKTOP_ACTION = {
       'scroll',
       'type',
       'key',
+      'open',
     ],
   },
   x: { type: 'integer' },
@@ -149,6 +152,7 @@ const DESKTOP_ACTION = {
   amount: { type: 'integer' },
   text: { type: 'string' },
   keys: { type: 'string' },
+  app: { type: 'string', enum: Object.keys(DESK_APPS) },
 };
 
 export const TOOLS: ToolSpec[] = [
@@ -495,13 +499,13 @@ export const TOOLS: ToolSpec[] = [
   },
   {
     name: 'computer_screen',
-    description: `Looks at your own desktop: returns a picture of the screen (${SCREEN_WIDTH} x ${SCREEN_HEIGHT} pixels, 0,0 is top left), the names of the open windows (the one in front marked with *) and the text read from the screen with the exact pixel position of each piece. Use those positions, not your impression of the picture, to aim. Use it before you operate a program with computer_input, and to see what a program shows. Your computer starts on its desk: icons for Browser, Provebench (your lab benches, ~/workspace/lab), FreeCAD and KiCad; double-click one to open it.`,
+    description: `Looks at your own desktop: returns a picture of the screen (${SCREEN_WIDTH} x ${SCREEN_HEIGHT} pixels, 0,0 is top left), the names of the open windows (the one in front marked with *) and the text read from the screen with the exact pixel position of each piece. Use those positions, not your impression of the picture, to aim. Use it before you operate a program with computer_input, and to see what a program shows. Your computer starts on its desk: icons for Browser, Provebench (your lab benches, ~/workspace/lab), FreeCAD and KiCad; open one with computer_input (action open, app), which is quicker than finding its icon.`,
     input_schema: obj({}, []),
   },
   {
     name: 'computer_input',
     description:
-      'Operates your desktop with mouse and keyboard like a person, in programs such as KiCad, FreeCAD or the file manager; the user watches the pointer move. It returns a new picture of the screen and the text on it once the screen has settled, so check that it did what you meant. One action (action and its fields), or several in order (actions: a list of them, at most 10) when you know the next steps without looking, e.g. click a field, type, press Return: that is one turn instead of three. Look again after anything that opens a menu or a dialog you have not seen. To press a labelled button or menu item use click_text (text: its label, e.g. "Run DRC"): it finds the label on the screen and clicks exactly there, so prefer it. Actions: click_text (text); click, double_click, right_click, move (x, y); drag (x, y to x2, y2; rotates KiCad 3D views); scroll (x, y, direction up|down, amount); type (text, into the focused field); key (keys, xdotool names, e.g. "ctrl+s", "Return", "alt+3", "Escape"). Click a window first to bring it to the front.',
+      'Operates your desktop with mouse and keyboard like a person, in programs such as KiCad, FreeCAD or the file manager; the user watches the pointer move. It returns a new picture of the screen and the text on it once the screen has settled, so check that it did what you meant. One action (action and its fields), or several in order (actions: a list of them, at most 10) when you know the next steps without looking, e.g. click a field, type, press Return: that is one turn instead of three. Look again after anything that opens a menu or a dialog you have not seen. To press a labelled button or menu item use click_text (text: its label, e.g. "Run DRC"): it finds the label on the screen and clicks exactly there, so prefer it. Actions: open (app: browser, provebench, freecad or kicad; opens it, or brings it to the front, and waits until it shows: no need to find its icon); click_text (text); click, double_click, right_click, move (x, y); drag (x, y to x2, y2; rotates KiCad 3D views); scroll (x, y, direction up|down, amount); type (text, into the focused field); key (keys, xdotool names, e.g. "ctrl+s", "Return", "alt+3", "Escape"). Click a window first to bring it to the front.',
     input_schema: obj(
       {
         ...DESKTOP_ACTION,
@@ -1212,7 +1216,7 @@ export async function runTool(
               settle: actions.length > 0,
               read: true,
             }),
-            45,
+            items.some((a) => a.action === 'open') ? OPEN_WAIT_S + 30 : 45,
             show,
           );
           pre = undefined;
