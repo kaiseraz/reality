@@ -1,5 +1,5 @@
 /**
- * npx tsx eval/desk-speed-live.ts: how long one desktop action takes. Starts a bot's computer,
+ * npx tsx eval/desk-speed-live.ts [pictures folder]: how long one desktop action takes. Starts a bot's computer,
  * opens KiCad and times computer_input steps (the same call the tool makes) several times, then
  * prints the medians. No model is called, so the model's own time is not in it.
  * Uses its own scratch database (reality_deskeval); your bots are untouched.
@@ -15,11 +15,13 @@ const { resetTestDatabase, TEST_DATABASE_URL } = await import('../test/db.ts');
 const { buildInputCommand, buildStepCode, parseStep } =
   await import('../src/computer/desktop-input.ts');
 const { KICAD_MENUS_BACK } = await import('../src/lab/desktop.ts');
-const { mkdtemp, rm } = await import('node:fs/promises');
+const { mkdir, mkdtemp, rm, writeFile } = await import('node:fs/promises');
 const { tmpdir } = await import('node:os');
 const { join } = await import('node:path');
 
 const RUNS = Number(process.env.RUNS ?? 5);
+/** Where pictures of the screen go, if given: npx tsx eval/desk-speed-live.ts [pictures folder]. */
+const pictures = process.argv[2];
 
 /**
  * A model without a model: it plays a fixed list of desktop tool calls, so the whole path a bot
@@ -127,6 +129,13 @@ try {
     buildInputCommand({ action: 'open', app: 'kicad' }),
   ]);
   console.log(`  KiCad open: ${opened.windows.includes('KiCad') ? 'yes' : 'NO'}`);
+  const shoot = async (name: string) => {
+    if (!pictures) return;
+    await mkdir(pictures, { recursive: true });
+    const shot = await pc.thumbnail(bot.id);
+    if (shot) await writeFile(join(pictures, `${name}.jpg`), shot);
+  };
+  await shoot('speed-1-kicad-opened');
   await step('open KiCad again (to the front)', [
     buildInputCommand({ action: 'open', app: 'kicad' }),
   ]);
@@ -134,6 +143,7 @@ try {
   for (let i = 0; i < RUNS; i++) {
     await step('look again, nothing changed', []);
     await step('open a menu', [key('alt+f')]);
+    if (i === 0) await shoot('speed-2-menu-open');
     await step('close it', [key('Escape')]);
     await step('move the pointer', [buildInputCommand({ action: 'move', x: 640, y: 600 + i })]);
     await step('three actions in one call', [key('alt+f'), key('Escape'), key('alt+v')]);
