@@ -8,9 +8,22 @@ import { useResolvedTheme } from '../ui/hooks.ts';
 
 /**
  * A bot's figure: a blob figure (@blobatar) made from its name, so the same name is the same
- * creature everywhere. What the bot is doing shows in its face; figures big enough to see it
- * follow the pointer with their eyes.
+ * creature everywhere. Every bot is black and white like the interface; bots tell apart by
+ * their silhouette and eyes, not their colour. What the bot is doing shows in its face; figures
+ * big enough to see it follow the pointer with their eyes.
  */
+
+/**
+ * The ten silhouettes, one point inside each of blobatar's bands, so the name picks among them
+ * evenly. Left to the bands most bots would be round, which in one colour all look alike.
+ */
+const SHAPES = [0.11, 0.35, 0.54, 0.65, 0.745, 0.825, 0.8875, 0.9325, 0.965, 0.99];
+/** Eyes from round to tall, and upright or leaning, so bots of one shape still differ. */
+const TRAITS = { shape: SHAPES, 'eye.ratio': [0, 0.5, 1], 'eye.lean': [0, 0.5, 1] };
+const INK = {
+  dark: { head: '#ffffff', eye: '#0b0b0d' },
+  light: { head: '#111114', eye: '#ffffff' },
+} as const;
 
 export const PRESENCE_TEXT: Record<Presence, string> = {
   idle: 'free',
@@ -37,20 +50,15 @@ const FACE_OF: Record<Presence, typeof idle> = {
 type FigureProps = {
   /** Whose figure this is; the whole look follows from it. */
   name: string;
-  /** The main bot wears the interface's own colours instead of those from its name. */
+  /** The main bot. Kept for callers; every bot now wears the interface's black and white. */
   main?: boolean | undefined;
   state?: Presence;
   size?: number;
   title?: string;
 };
 
-export function BotFigure({ name, main, state = 'idle', size = 40, title }: FigureProps) {
-  const theme = useResolvedTheme();
-  const palette = main
-    ? theme === 'dark'
-      ? { head: '#ffffff', eye: '#0b0b0d' }
-      : { head: '#111114', eye: '#ffffff' }
-    : undefined;
+export function BotFigure({ name, state = 'idle', size = 40, title }: FigureProps) {
+  const palette = INK[useResolvedTheme() === 'dark' ? 'dark' : 'light'];
   const label = `${title ?? name}, ${PRESENCE_TEXT[state]}`;
   return (
     <span
@@ -65,7 +73,8 @@ export function BotFigure({ name, main, state = 'idle', size = 40, title }: Figu
         <Blobatar
           name={name}
           size={size}
-          {...(palette ? { palette } : {})}
+          palette={palette}
+          traits={TRAITS}
           expression={FACE_OF[state]}
           animate={state === 'idle' ? 'hover' : 'always'}
         />
@@ -80,7 +89,7 @@ function LookingFigure({
   size,
   palette,
 }: Required<Pick<FigureProps, 'name' | 'state' | 'size'>> & {
-  palette: { head: string; eye: string } | undefined;
+  palette: { head: string; eye: string };
 }) {
   const { ref } = useGaze({ travel: 3 });
   return (
@@ -88,7 +97,8 @@ function LookingFigure({
       ref={ref}
       name={name}
       size={size}
-      {...(palette ? { palette } : {})}
+      palette={palette}
+      traits={TRAITS}
       expression={FACE_OF[state]}
       animate="always"
     />
