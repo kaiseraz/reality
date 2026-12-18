@@ -3,7 +3,24 @@ import { api, type Account } from './api.ts';
 import { Icon } from './ui/Icon.tsx';
 import { relativeTime } from './ui/status.ts';
 
-/** Admins add accounts here; each person then sees only their own tasks. */
+/** A password nobody has to think up: 16 characters from a set without look-alikes. */
+export function newPassword(): string {
+  const set = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  // 256 is not a multiple of the set's size; dropping the top values keeps every character as likely.
+  const limit = 256 - (256 % set.length);
+  let out = '';
+  while (out.length < 16) {
+    for (const b of bytes) if (b < limit && out.length < 16) out += set[b % set.length];
+    crypto.getRandomValues(bytes);
+  }
+  return out;
+}
+
+/**
+ * Admins add accounts here and give a new password to someone who forgot theirs (Reality sends
+ * no mail); each person sees only their own tasks.
+ */
 export function TeamPage() {
   const [users, setUsers] = useState<Account[] | null>(null);
   const [email, setEmail] = useState('');
@@ -11,6 +28,8 @@ export function TeamPage() {
   const [role, setRole] = useState<'member' | 'admin'>('member');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  /** The password just set for an account, shown once beside it. */
+  const [issued, setIssued] = useState<{ id: string; password: string } | null>(null);
 
   const load = useCallback(() => {
     api
@@ -36,6 +55,24 @@ export function TeamPage() {
       setMessage({ ok: false, text: err instanceof Error ? err.message : String(err) });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const reset = async (u: Account) => {
+    if (
+      !window.confirm(
+        `Give ${u.email} a new password? Their current one stops working and they are signed out everywhere.`,
+      )
+    )
+      return;
+    setMessage(null);
+    setIssued(null);
+    const password = newPassword();
+    try {
+      await api.setUserPassword(u.id, password);
+      setIssued({ id: u.id, password });
+    } catch (err) {
+      setMessage({ ok: false, text: err instanceof Error ? err.message : String(err) });
     }
   };
 
@@ -94,6 +131,7 @@ export function TeamPage() {
                 <th>E-mail</th>
                 <th>Role</th>
                 <th>Created</th>
+                <th>Password</th>
               </tr>
             </thead>
             <tbody>
@@ -106,6 +144,25 @@ export function TeamPage() {
                     </span>
                   </td>
                   <td>{relativeTime(u.createdAt)}</td>
+                  <td>
+                    {issued?.id === u.id ? (
+                      <span className="issued-password">
+                        New password: <code>{issued.password}</code>{' '}
+                        <button
+                          type="button"
+                          className="btn-ghost"
+                          onClick={() => void navigator.clipboard?.writeText(issued.password)}
+                        >
+                          <Icon name="check" /> Copy
+                        </button>
+                        <small className="muted">Shown once. Give it to them safely.</small>
+                      </span>
+                    ) : (
+                      <button type="button" className="btn-ghost" onClick={() => void reset(u)}>
+                        <Icon name="lock" /> Set a new password
+                      </button>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

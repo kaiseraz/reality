@@ -5965,3 +5965,10 @@ body.bench-max .app {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.issued-password {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
