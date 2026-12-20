@@ -32,6 +32,7 @@ from .drawing import SCALES, SHEETS, Drawing, Group, View, VIEWS, _bounds, _proj
 from .drawing import _esc, text_width, write_pdf_pages
 
 ROWS_PER_SHEET = 26
+STEPS_PER_SHEET = 6  # making steps of a part per sheet, in a 3 × 2 grid
 ISO = (1.0, -1.0, 0.8)
 FIT_SCALES = sorted(set(SCALES + [0.125, 0.0667, 0.05, 0.04, 0.025, 0.02, 0.0125, 0.01]), reverse=True)
 
@@ -128,10 +129,13 @@ class BuildPlan:
 
         bom_sheets = max(1, -(-len(rows) // ROWS_PER_SHEET))
         n_draw = len(rows) if self.with_drawings else 0
-        total = 1 + bom_sheets + len(steps) + n_draw
+        made = {r["item"]: self.bench.parts[r["parts"][0]].history for r in rows} if self.with_drawings else {}
+        made = {n: h for n, h in made.items() if h is not None and h.steps}
+        n_make = sum(-(-len(h.steps) // STEPS_PER_SHEET) for h in made.values())
+        total = 1 + bom_sheets + len(steps) + n_draw + n_make
         pages: list = []
 
-        cover = self._cover(data, steps, bom_sheets, n_draw)
+        cover = self._cover(data, steps, bom_sheets, n_draw, n_make)
         pages.append(cover)
         for k in range(bom_sheets):
             pages.append(self._bom(data, rows[k * ROWS_PER_SHEET:(k + 1) * ROWS_PER_SHEET], k, bom_sheets))
@@ -149,9 +153,24 @@ class BuildPlan:
                 else:
                     drawn.append(r["drawing"])
                     pages.append(d)
+                h = made.get(r["item"])
+                if h is not None:
+                    of = -(-len(h.steps) // STEPS_PER_SHEET)
+                    for k in range(of):
+                        pages.append(self._making(r, h, k, of))
             b.note_check(f"{self.id}_drawings", f"{self.title}: every row of the parts list has its drawing",
                          not failed, "a production drawing built for each row",
                          f"{len(drawn)} of {len(rows)} drawn" + (f"; not drawn: {'; '.join(failed)}" if failed else ""))
+        if made:
+            by_item = {r["item"]: r for r in rows}
+            wrong = []
+            for n, h in made.items():
+                r = by_item[n]
+                wrong += [f"{r['name']}: {p}" for p in h.problems(self.bench.parts[r["parts"][0]].shape)]
+            b.note_check(f"{self.id}_making", f"{self.title}: every making step does what it says, and the last is the part",
+                         not wrong, "the volume after each step, measured on the B-rep, against the step's kind",
+                         f"{len(made)} parts made in {sum(len(h.steps) for h in made.values())} steps"
+                         + (f"; wrong: {'; '.join(wrong)}" if wrong else ""))
         for i, p in enumerate(pages, 1):
             p.sheet_text = f"{i} / {total}"
             if isinstance(p, Sheet):
@@ -164,7 +183,11 @@ class BuildPlan:
             "steps": [{"n": s["n"], "title": s["title"], "parts": s["parts"]} for s in steps],
             "rows": [{"item": r["item"], "name": r["name"], "qty": r["qty"], "material": r["material"],
                       "drawing": r["drawing"], "parts": r["parts"]} for r in rows],
-            "checks": [f"{self.id}_rows", f"{self.id}_steps"] + ([f"{self.id}_drawings"] if self.with_drawings else []),
+            "making": [{"item": n, "steps": [{"n": s.n, "op": s.op, "label": s.label, "what": s.what,
+                                               "volume_mm3": round(s.volume, 3)} for s in h.steps]}
+                       for n, h in made.items()],
+            "checks": [f"{self.id}_rows", f"{self.id}_steps"] + ([f"{self.id}_drawings"] if self.with_drawings else [])
+            + ([f"{self.id}_making"] if made else []),
         }
         b.extras["buildplan"] = info
         b.write_file("Build plan (PDF)", f"{self.filename}.pdf",
@@ -227,7 +250,7 @@ class BuildPlan:
         vis, _ = _project_shape(Compound(children=moved), view, self.center)
         return vis
 
-    def _cover(self, data, steps, bom_sheets, n_draw) -> Sheet:
+    def _cover(self, data, steps, bom_sheets, n_draw, n_make=0) -> Sheet:
         sh = Sheet("cover", "Cover", self.size)
         x0, y0, x1, y1 = self._frame(sh)
         split = x0 + (x1 - x0) * 0.58
@@ -265,7 +288,9 @@ class BuildPlan:
                      "Assembly steps")]
         if n_draw:
             a = first_step + len(steps)
-            contents.append((f"{a}–{a + n_draw - 1}" if n_draw > 1 else str(a), f"Part drawings ({n_draw})"))
+            n = n_draw + n_make
+            contents.append((f"{a}–{a + n - 1}" if n > 1 else str(a),
+                             f"Part drawings ({n_draw})" + (f" and how they are made ({n_make})" if n_make else "")))
         for k, v in contents:
             t.text(x, y, f"Sheet {k}", 3.0, color="#444")
             t.text(x + 42, y, v, 3.2)
@@ -415,6 +440,82 @@ class BuildPlan:
         except Exception as e:  # noqa: BLE001 — told to whoever reads the set, on its sheet
             return None, str(e)[:160] or type(e).__name__
 
+    def _making(self, r, h, k, of) -> Sheet:
+        """How a part is made: its steps in a grid, the solid after each, what the step adds or cuts, its sketch."""
+        title = f"{r['drawing']} {r['name']}: how it is made" + (f" ({k + 1} of {of})" if of > 1 else "")
+        sh = Sheet("making", title, self.size)
+        x0, y0, x1, y1 = self._frame(sh)
+        steps = h.steps[k * STEPS_PER_SHEET:(k + 1) * STEPS_PER_SHEET]
+        view = self._view()
+        lo, hi = _bbox_all([s.shape for s in h.steps])
+        center = (lo + hi) / 2
+        after = [_project(s.shape, view, center) for s in h.steps]
+        every = [poly for polys in after for poly in polys]
+        count = min(len(h.steps), STEPS_PER_SHEET)
+        cols = 2 if count == 4 else min(3, count)
+        rws = -(-count // cols)
+        pw, ph = (x1 - x0) / cols, (y1 - y0) / rws
+        sketches = any(s.sketch is not None for s in h.steps)
+        for i, s in enumerate(steps):
+            px, py = x0 + (i % cols) * pw, y0 + (i // cols) * ph
+            g = sh.group(f"making-step:{s.n}")
+            g.path([(px, py), (px + pw, py), (px + pw, py + ph), (px, py + ph)], "border", closed=True)
+            g.circle((px + 7, py + 7), 4.0, "thin")
+            g.text(px + 7, py + 8.2, str(s.n), 3.4, "middle", bold=True)
+            g.text(px + 14, py + 6.2, _short(s.label, 44), 3.2, bold=True)
+            g.text(px + 14, py + 10.8, _short(s.what, 50), 2.6, color="#333")
+            sign = "+" if s.change >= 0 else "–"
+            g.text(px + 4, py + ph - 4, f"{sign}{fmt(abs(s.change) / 1000)} cm³ · now {fmt(s.volume / 1000)} cm³", 2.6,
+                   color="#333")
+            area = (px + 4, py + 15, px + pw - (50 if sketches else 4), py + ph - 9)
+            inset = None
+            if s.sketch is not None:
+                inset = (px + pw - 46, py + ph - 42, px + pw - 3, py + ph - 3)
+            _, to = self._fit(every, area)
+            clip = (area[0] - 2, area[1] - 2, area[2] + 2, area[3] + 2)
+            first = s.n == 1
+            for poly in after[s.n - 1]:
+                g.path([to(*p) for p in poly], "visible" if first else "thin")
+            if not first and s.op in ("add", "cut"):
+                style = "visible" if s.op == "add" else "hidden"
+                for poly in _project(s.tool, view, center):
+                    for seg in _clip([to(*p) for p in poly], clip):
+                        g.path(seg, style)
+            if s.sketch is not None:
+                for poly in _sketch_polys(s.sketch, view, center):
+                    for seg in _clip([to(*p) for p in poly], clip):
+                        g.path(seg, "center")
+            if inset is not None:
+                self._sketch_inset(g, s.sketch, inset)
+        t = sh.group("making-key")
+        t.text(x0 + 2, y1 + 4.5, "Each step: the part after it (isometric). Thick: material the step adds. Dashed: material "
+               "it cuts away. Dash-dot: the sketch it starts from, shown true size in the box. Volumes measured on the model.",
+               2.4, color="#333")
+        return sh
+
+    def _sketch_inset(self, g, sketch, box) -> None:
+        """The sketch in true shape, looking straight at its plane, with its overall size."""
+        bx0, by0, bx1, by1 = box
+        g.path([(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1)], "thin", closed=True, fill="#fff")
+        g.text(bx0 + 1.5, by0 + 3.2, "SKETCH", 2.0, color="#444")
+        try:
+            face = sketch.faces()[0]
+            nrm = _xyz(face.normal_at())
+        except Exception:  # noqa: BLE001
+            return
+        up = np.array([0.0, 0.0, 1.0]) if abs(nrm[2]) < 0.9 else np.array([0.0, 1.0, 0.0])
+        up = up - nrm * (up @ nrm)
+        v = View("sketch", "Sketch", nrm, up / np.linalg.norm(up), kind="ortho", hidden=False)
+        c = _xyz(face.center())
+        polys = _sketch_polys(sketch, v, c)
+        if not polys:
+            return
+        (u0, w0), (u1, w1) = _bounds(_sketch_polys(sketch, v, c, fine=True))
+        s, to = self._fit(polys, (bx0 + 3, by0 + 5, bx1 - 3, by1 - 6))
+        for poly in polys:
+            g.path([to(*p) for p in poly], "visible")
+        g.text((bx0 + bx1) / 2, by1 - 1.6, f"{fmt(u1 - u0)} × {fmt(w1 - w0)}", 2.2, "middle", color="#333")
+
     def _missing_drawing(self, r, why) -> Sheet:
         sh = Sheet("drawing", f"{r['drawing']} {r['name']}: not drawn", self.size)
         x0, y0, x1, y1 = self._frame(sh)
@@ -435,6 +536,60 @@ def _bbox_all(shapes) -> tuple[np.ndarray, np.ndarray]:
         lo = np.minimum(lo, [bb.min.X, bb.min.Y, bb.min.Z])
         hi = np.maximum(hi, [bb.max.X, bb.max.Y, bb.max.Z])
     return lo, hi
+
+
+def _project(shape, view: View, center) -> list:
+    vis, _ = _project_shape(shape, view, center)
+    return vis
+
+
+def _sketch_polys(sketch, view: View, center, fine: bool = False) -> list:
+    """The edges of a sketch as polylines in view mm (fine: dense enough to measure its size on)."""
+    out = []
+    for e in sketch.edges():
+        n = 2 if e.geom_type.name == "LINE" else 1441 if fine else max(8, min(96, int(e.length / 0.6) + 2))
+        out.append([view.local(_xyz(e.position_at(float(t))), center) for t in np.linspace(0, 1, n)])
+    return out
+
+
+def _clip(pts, box) -> list:
+    """A polyline cut to a rectangle (x0, y0, x1, y1): the pieces inside."""
+    x0, y0, x1, y1 = box
+    out, cur = [], []
+    for a, b in zip(pts, pts[1:]):
+        (ax, ay), (bx, by) = a, b
+        dx, dy = bx - ax, by - ay
+        t0, t1 = 0.0, 1.0
+        ok = True
+        for p, q in ((-dx, ax - x0), (dx, x1 - ax), (-dy, ay - y0), (dy, y1 - ay)):
+            if p == 0:
+                if q < 0:
+                    ok = False
+                    break
+            else:
+                r = q / p
+                if p < 0:
+                    t0 = max(t0, r)
+                else:
+                    t1 = min(t1, r)
+        if not ok or t0 > t1:
+            if len(cur) > 1:
+                out.append(cur)
+            cur = []
+            continue
+        pa = (ax + t0 * dx, ay + t0 * dy)
+        pb = (ax + t1 * dx, ay + t1 * dy)
+        if not cur or cur[-1] != pa:
+            if len(cur) > 1:
+                out.append(cur)
+            cur = [pa]
+        cur.append(pb)
+        if t1 < 1.0:
+            out.append(cur)
+            cur = []
+    if len(cur) > 1:
+        out.append(cur)
+    return out
 
 
 def _scale_text(s: float) -> str:
@@ -470,3 +625,7 @@ def _write_svg(path: str, groups, size) -> None:
     out.append("</g></svg>")
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(out))
+
+
+def _xyz(v) -> np.ndarray:
+    return np.array([v.X, v.Y, v.Z], float)

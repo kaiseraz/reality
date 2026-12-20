@@ -62,7 +62,27 @@ BuildPlan(bench, title="Two-stage rocket", number="RK-100").build()
 - **Assembly steps:** in the order of the exploded view (what moves out last goes on first). Each step pulls its parts out along arrows with item balloons, onto what is already assembled, drawn thin.
 - **Part drawings:** a production drawing of every row, with its views, overall sizes and mass. Each of those numbers is measured twice.
 
-The checks say that every part is on exactly one row and in exactly one step, and that every row has its drawing. `examples/rocket.py` ends with one: 25 sheets for 27 parts.
+- **How each part is made:** for a part built with a `History`, the next sheets show its steps the way a CAD program keeps them. Each step shows the solid after it, the material it adds (thick) or cuts away (dashed), the sketch it starts from (true size, with its overall size), and how much volume it adds or removes.
+
+```python
+from build123d import Circle, Plane, Rectangle
+from provebench.history import History
+
+h = History()
+h.extrude(Plane.XY * Rectangle(80, 40), 6, label="Base plate")
+h.extrude(Plane.XY.offset(6) * Circle(10), 14, label="Boss")
+h.extrude(Plane.XY.offset(20) * Circle(4), -20, cut=True, label="Bore")
+bench.add("bracket", h, name="Bracket", material="aluminium")   # the part is the last step
+```
+
+Steps are `extrude` and `revolve` (from a sketch, `cut=True` to remove material), and `add`, `cut` and `keep` (with a solid).
+
+The checks say:
+- every part is on exactly one row and in exactly one step;
+- every row has its drawing;
+- every making step does what it says (an extrusion adds material, a cut removes some), and the last step is the part.
+
+`examples/rocket.py` ends with a build plan: 43 sheets for 27 parts, 18 kinds of part made in 46 steps.
 
 ## Circuit boards in layers (milestone 3)
 

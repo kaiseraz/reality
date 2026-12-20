@@ -40,6 +40,7 @@ class Part:
     color: str | None = None
     description: str = ""
     explode: dict | None = None
+    history: object | None = None  # how it is made, step by step (provebench.history)
 
 
 @dataclass
@@ -175,12 +176,22 @@ class Bench:
         description: str = "",
         at=None,
     ) -> Part:
-        """Put a solid on the bench, in its final place (or moved by `at`, a build123d Location)."""
+        """
+        Put a solid on the bench, in its final place (or moved by `at`, a build123d Location).
+        `shape` may be a History (provebench.history): the part is its last step, and the build
+        plan draws its steps.
+        """
         if not _ID.match(id):
             raise ValueError(f'Part id "{id}" must be lower case letters, digits, _ or -.')
         if id in self.parts:
             raise ValueError(f'There is already a part "{id}".')
         M.material(material)
+        from .history import History
+
+        history = None
+        if isinstance(shape, History):
+            history = shape.moved(at) if at is not None else shape
+            shape, at = history.shape, None
         if at is not None:
             shape = shape.moved(at)
         if not hasattr(shape, "wrapped") or kernel.volume(shape) <= 0:
@@ -191,7 +202,8 @@ class Bench:
                 "name": group.replace("_", " ").capitalize(),
                 "color": GROUP_COLORS[len(self.groups) % len(GROUP_COLORS)],
             }
-        part = Part(id, name or id.replace("_", " ").capitalize(), shape, group, material, color, description)
+        part = Part(id, name or id.replace("_", " ").capitalize(), shape, group, material, color, description,
+                    history=history)
         self.parts[id] = part
         self.step()
         return part
