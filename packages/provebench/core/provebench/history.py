@@ -39,8 +39,9 @@ class Step:
 
 
 class History:
-    def __init__(self, name: str = ""):
-        self.name = name
+    def __init__(self, name: str = "", material: str | None = None):
+        self.name = name  # what the part is called (standard parts carry their designation)
+        self.material = material
         self.steps: list[Step] = []
 
     @property
@@ -85,7 +86,7 @@ class History:
 
     def moved(self, location) -> "History":
         """The same history, every solid and sketch moved by a build123d Location."""
-        h = History(self.name)
+        h = History(self.name, self.material)
         for s in self.steps:
             h.steps.append(Step(s.n, s.op, s.label, s.tool.moved(location), s.shape.moved(location),
                                 s.sketch.moved(location) if s.sketch is not None else None, s.what, s.volume, s.change))

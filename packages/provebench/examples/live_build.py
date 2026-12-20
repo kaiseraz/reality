@@ -12,8 +12,8 @@ from provebench import Bench
 
 bench = globals().get("bench") or Bench()
 live = bench.live("out/live_build", who="Rocket bot")
-live.pace = 1.2  # slowed down to watch; a bot works at full speed
-live.say("Plan: booster, fins, upper stage, payload, fairing; then weigh and balance")
+live.pace = 0.1  # slowed down a little to watch; a bot works at full speed
+live.say("Plan: engine, aft section, tanks, pressurant, avionics, recovery, nose; then weigh and balance")
 exec(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "rocket.py"), encoding="utf-8").read())  # noqa: S102
 live.say("Parts list, masses and centre of gravity: computed two ways")
 live.done("Rocket built and checked")

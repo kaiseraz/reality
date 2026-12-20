@@ -54,7 +54,10 @@ class Assembly:
         self.unit = "kg"
 
     def stage(self, name: str, groups: list[str], claim: float | None = None):
-        """A stage: the groups it is made of. Its mass is checked two ways (claim in the assembly's unit)."""
+        """
+        A stage: the groups it is made of, each with the groups inside it (bench.group parent=).
+        Its mass is checked two ways (claim in the assembly's unit).
+        """
         self.stages.append({"name": name, "groups": list(groups), "claim": claim})
         return self
 
@@ -120,7 +123,8 @@ class Assembly:
                 unit=self.unit, rel=1e-9)
         stages = []
         for k, s in enumerate(self.stages):
-            sel = [i for i in ids if per[i]["group"] in s["groups"]]
+            inside = {g for top in s["groups"] if top in b.groups for g in b.subtree(top)}  # with its sub-assemblies
+            sel = [i for i in ids if per[i]["group"] in inside]
             unknown = [g for g in s["groups"] if g not in b.groups]
             if unknown or not sel:
                 b.note_check(f"{aid}_s{k}", f"{s['name']}: mass", False, "groups of the bench",

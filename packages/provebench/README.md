@@ -15,7 +15,7 @@ Licensed under Apache 2.0.
 - **Kinds of result besides solids**: molecules and crystals, simulations over time, circuits and signals (with ngspice), optics and photonics, data and statistics, quantum circuits, orbits, large assemblies and missions. Each has its own view and tour in the viewer and a second, independent method for every number.
 - **Viewer** (`viewer/`, TypeScript, three.js): `<provebench-viewer src="bundle/">` or `new ProvebenchViewer(el, { src })`. Explode slider with stages, section plane with a filled cut, labels as callouts in two columns with leader lines, face highlight on hover, parts by group with visibility, the checks with claim, kernel and mesh values, STEP and GLB downloads, turntable.
 - **Format** (`spec/scene.schema.json`): `provebench.scene/1`.
-- **Examples**: a rear bracket with its technical drawing, a bearing block assembly (10 parts, staged explosion, interference check), a spacer with wrong claims, a folded flex circuit, an 8-layer compute module, and one per kind of result: `molecules`, `simulations`, `circuits`, `optics`, `data`, `quantum`, `orbits`, `rocket` (27 parts), `mission` and `live_mission`.
+- **Examples**: a rear bracket with its technical drawing, a bearing block assembly (10 parts, staged explosion, interference check), a spacer with wrong claims, a folded flex circuit, an 8-layer compute module, and one per kind of result: `molecules`, `simulations`, `circuits`, `optics`, `data`, `quantum`, `orbits`, `rocket` (LR-1, 475 parts), `mission` and `live_mission`.
 
 ## Technical drawings (milestone 2)
 
@@ -54,7 +54,7 @@ The example `examples/rear_bracket.py` draws front, top, right, section A-A and 
 ```python
 from provebench.buildplan import BuildPlan
 
-BuildPlan(bench, title="Two-stage rocket", number="RK-100").build()
+BuildPlan(bench, title="LR-1 liquid sounding rocket", number="LR-1").build()
 ```
 
 - **Cover:** the assembled model, its mass and the contents of the set.
@@ -82,7 +82,38 @@ The checks say:
 - every row has its drawing;
 - every making step does what it says (an extrusion adds material, a cut removes some), and the last step is the part.
 
-`examples/rocket.py` ends with a build plan: 43 sheets for 27 parts, 18 kinds of part made in 46 steps.
+#### Sub-assemblies
+
+A real product is not one heap of parts: the engine is put together on its own, then goes into the aft section, which goes onto the rocket. Groups nest:
+
+```python
+bench.group("rocket", name="Rocket LR-1")
+bench.group("aft", name="Aft section", parent="rocket", explode=(0, 0, -1), distance=450)
+bench.group("engine", name="Engine", parent="aft", explode=(0, 0, -1), distance=260)
+```
+
+With a tree, the build plan assembles the deepest sub-assemblies first. Each step says which sub-assembly it builds, at what level, and what it goes into. A step that joins finished sub-assemblies pulls each one in along its group's arrow. "Product structure" sheets list the tree, indented, with the item numbers and quantities in each sub-assembly. The parts list still counts each kind of part once, and a stage's mass includes the sub-assemblies inside it. The tree is checked: every parent exists, and there are no loops.
+
+#### Standard parts
+
+`provebench.standard` makes the parts nobody draws from scratch, each as a named History with its ISO size:
+- fasteners: `socket_screw` (ISO 4762), `hex_bolt` (ISO 4017), `hex_nut` (ISO 4032), `washer` (ISO 7089), `rivet`, `eyebolt`, `standoff`;
+- seals and flanges: `o_ring`, `flange` (with an O-ring groove);
+- lines and valves: `tube` (bent along a path), `tube_nut`, `clamp`, `ball_valve`, `check_valve`, `regulator`, `pressure_sensor`.
+
+`fasten` puts in a whole bolt pattern at once: a washer, a screw and, with a grip, a washer and nut on the far side. Each one moves out along its own axis in the exploded view.
+
+```python
+from provebench import standard as S
+
+bench.add("seal", S.o_ring(71, 3), at=S.at((0, 0, 173.5)), group="engine")
+S.fasten(bench, "inj", [(x, y, 199) for x, y, _ in S.circle_points(90, 8)], size="M6", length=40, grip=34,
+         kind="hex", group="engine")
+```
+
+The interference check holds every screw to a real hole: a screw through a solid wall overlaps it, and the check fails.
+
+`examples/rocket.py` is a pressure-fed ethanol and liquid-oxygen sounding rocket, LR-1: 3.35 m tall, 200 mm in diameter, 475 parts of 68 kinds in 20 sub-assemblies, 4 levels deep. It has an engine with an injector of 28 orifices, a phenolic liner and two face seals, held by 8 bolts. It has tanks with sealed, bolted bulkheads, a helium system with regulator and check valves, the feed lines, four bolted fin assemblies, an avionics bay with boards on standoffs, the recovery system and a nose cone. Its build plan has 199 sheets, and no two of its parts overlap; building and checking all of it takes about 6 minutes.
 
 ## Circuit boards in layers (milestone 3)
 
@@ -256,7 +287,7 @@ publish("Fins done")                  -> checks so far, and any that failed
 finish("Heat sink checked")
 ```
 
-Whoever watches sees the work as it happens: each preview shows at once, new parts are set in place and glow, changed parts glow, and checks not run yet stay grey ("Checking N…") until the full check, running in a background thread, catches up and colours them. Simulations stream the same way (`heat_plate(..., live=live)`, `lennard_jones(..., live=live)`): the frames so far, marked running. `examples/live_build.py` builds the 27-part rocket part by part this way; a full check of it takes about 16 s.
+Whoever watches sees the work as it happens: each preview shows at once, new parts are set in place and glow, changed parts glow, and checks not run yet stay grey ("Checking N…") until the full check, running in a background thread, catches up and colours them. Simulations stream the same way (`heat_plate(..., live=live)`, `lennard_jones(..., live=live)`): the frames so far, marked running. `examples/live_build.py` builds the LR-1 rocket part by part this way.
 
 ## Layout
 

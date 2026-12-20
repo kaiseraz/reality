@@ -36,6 +36,11 @@ MATERIALS: dict[str, Material] = {
         Material("tin", "Tin-plated copper", 7.30, "#c9ccd2", True),
         Material("cfrp", "Carbon fibre (CFRP)", 1.55, "#2b2f36", False),
         Material("inconel", "Inconel 718", 8.19, "#8f8a83", True),
+        Material("gfrp", "Glass fibre (G10/FR4 laminate)", 1.85, "#d9d3b4", False),
+        Material("phenolic", "Silica phenolic (ablative)", 1.70, "#6b4b33", False),
+        Material("graphite", "Graphite", 1.80, "#3a3b3f", False),
+        Material("ptfe", "PTFE", 2.20, "#f2f2ee", False),
+        Material("nylon_fabric", "Nylon fabric, packed", 0.55, "#e2733b", False),
         Material("generic", "Unspecified", 0.0, "#b4bcc8", False),
     ]
 }

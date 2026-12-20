@@ -220,8 +220,106 @@ def _edge_points(e, center, view: View) -> list[tuple[float, float]]:
     return pts
 
 
+def _project_mesh(shape, view: View, center, hidden: bool = False, fine: bool = False):
+    """
+    The lines of a view by hidden-line removal on the mesh (OpenCascade's polygonal algorithm):
+    for hundreds of parts, or a part with many holes, minutes faster than the exact one and as
+    good to look at. Returns the visible polylines, or (visible, hidden) with hidden=True. The
+    sizes on a drawing are measured on the model, never on these lines.
+    """
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.BRepTools import BRepTools
+    from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt
+    from OCP.HLRAlgo import HLRAlgo_Projector
+    from OCP.HLRBRep import HLRBRep_PolyAlgo, HLRBRep_PolyHLRToShape
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS  # noqa: N811
+
+    w = shape.wrapped
+    bb = shape.bounding_box()
+    diag = float(np.linalg.norm([bb.max.X - bb.min.X, bb.max.Y - bb.min.Y, bb.max.Z - bb.min.Z]))
+    BRepMesh_IncrementalMesh(w, max(diag / (4000.0 if fine else 1500.0), 0.01), False, 0.15 if fine else 0.35, True)
+    eye = np.asarray(center, float) + view.n * 1000.0
+    ax = gp_Ax2()
+    ax.SetAxis(gp_Ax1(gp_Pnt(*map(float, eye)), gp_Dir(*map(float, view.n))))
+    ax.SetYDirection(gp_Dir(*map(float, view.up)))
+    algo = HLRBRep_PolyAlgo()
+    algo.Load(w)
+    algo.Projector(HLRAlgo_Projector(ax))
+    algo.Update()
+    hlr = HLRBRep_PolyHLRToShape()
+    hlr.Update(algo)
+    # The polygonal algorithm measures from the world origin, the exact one from the point looked at.
+    xd, yd = ax.XDirection(), ax.YDirection()
+    c = np.asarray(center, float)
+    du = float(c @ [xd.X(), xd.Y(), xd.Z()])
+    dv = float(c @ [yd.X(), yd.Y(), yd.Z()])
+
+    def lines(comps):
+        out = []
+        for comp in comps:
+            if comp.IsNull():
+                continue
+            ex = TopExp_Explorer(comp, TopAbs_EDGE)
+            while ex.More():
+                crv = BRepAdaptor_Curve(TopoDS.Edge(ex.Current()))
+                p, q = crv.Value(crv.FirstParameter()), crv.Value(crv.LastParameter())
+                out.append([(p.X() - du, p.Y() - dv), (q.X() - du, q.Y() - dv)])
+                ex.Next()
+        return _join_segments(out)
+
+    vis = lines([hlr.VCompound(), hlr.OutLineVCompound()] + ([hlr.Rg1LineVCompound()] if fine else []))
+    hid = lines([hlr.HCompound(), hlr.OutLineHCompound()]) if hidden else []
+    BRepTools.Clean_s(w)  # the mesh made here is not left on the parts
+    return (vis, hid) if hidden else vis
+
+
+def _join_segments(segs: list, digits: int = 4) -> list:
+    """Chain line segments that share end points into polylines: fewer, longer paths."""
+    key = lambda p: (round(p[0], digits), round(p[1], digits))  # noqa: E731
+    ends: dict = {}
+    for k, (a, b) in enumerate(segs):
+        ends.setdefault(key(a), []).append(k)
+        ends.setdefault(key(b), []).append(k)
+    used = [False] * len(segs)
+    out = []
+
+    def grow(line):
+        while True:
+            nxt = next((k for k in ends.get(key(line[-1]), []) if not used[k]), None)
+            if nxt is None:
+                return
+            used[nxt] = True
+            a, b = segs[nxt]
+            line.append(b if key(a) == key(line[-1]) else a)
+
+    for k, (a, b) in enumerate(segs):
+        if used[k]:
+            continue
+        used[k] = True
+        line = [a, b]
+        grow(line)
+        line.reverse()
+        grow(line)
+        out.append(line)
+    return out
+
+
+# A part with more faces, or more free-form edges (where holes cut curved walls), than these is projected on
+# its mesh: the exact hidden-line removal takes a minute or more on such a part.
+MESH_FACES = 40
+MESH_SPLINES = 8
+
+
 def _project_shape(shape, view: View, center: np.ndarray):
     from build123d import Vector
+
+    if len(shape.faces()) > MESH_FACES or sum(e.geom_type.name == "BSPLINE" for e in shape.edges()) > MESH_SPLINES:
+        if view.hidden:
+            return _project_mesh(shape, view, center, hidden=True, fine=True)
+        return _project_mesh(shape, view, center, fine=True), []
 
     eye = center + view.n * 1000.0
     out = shape.drawing_view(Vector(*eye), Vector(*view.up), Vector(*center))

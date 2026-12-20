@@ -171,7 +171,7 @@ class Bench:
         *,
         name: str | None = None,
         group: str = "main",
-        material: str = "generic",
+        material: str | None = None,
         color: str | None = None,
         description: str = "",
         at=None,
@@ -185,13 +185,16 @@ class Bench:
             raise ValueError(f'Part id "{id}" must be lower case letters, digits, _ or -.')
         if id in self.parts:
             raise ValueError(f'There is already a part "{id}".')
-        M.material(material)
         from .history import History
 
         history = None
         if isinstance(shape, History):
             history = shape.moved(at) if at is not None else shape
             shape, at = history.shape, None
+            name = name or history.name or None
+            material = material or history.material
+        material = material or "generic"
+        M.material(material)
         if at is not None:
             shape = shape.moved(at)
         if not hasattr(shape, "wrapped") or kernel.volume(shape) <= 0:
@@ -208,12 +211,48 @@ class Bench:
         self.step()
         return part
 
-    def group(self, id: str, *, name: str | None = None, color: str | None = None) -> None:
+    def group(self, id: str, *, name: str | None = None, color: str | None = None, parent: str | None = None,
+              explode=None, distance: float = 0.0) -> None:
+        """
+        A group of parts: a sub-assembly. With `parent` it sits inside another group, so the model
+        is a tree (rocket → stage → tank section → tank). With `explode` (a direction) and `distance`
+        the whole sub-assembly moves in that way when its parent is put together.
+        """
         g = self.groups.setdefault(id, {"id": id, "name": id, "color": GROUP_COLORS[len(self.groups) % 8]})
         if name:
             g["name"] = name
         if color:
             g["color"] = color
+        if parent is not None:
+            if parent == id:
+                raise ValueError(f'Group "{id}" cannot be its own parent.')
+            self.groups.setdefault(parent, {"id": parent, "name": parent.replace("_", " ").capitalize(),
+                                            "color": GROUP_COLORS[len(self.groups) % 8]})
+            g["parent"] = parent
+        if explode is not None:
+            d = np.array(explode, dtype=float)
+            if np.linalg.norm(d) == 0:
+                raise ValueError("The explode direction must not be zero.")
+            g["explode"] = {"dir": [round(float(x), 6) for x in d / np.linalg.norm(d)], "distance": float(distance)}
+
+    def subtree(self, group: str) -> list[str]:
+        """The group and every group inside it, depth first."""
+        out, todo = [], [group]
+        while todo:
+            g = todo.pop(0)
+            if g in out:
+                continue
+            out.append(g)
+            todo[:0] = [c for c, v in self.groups.items() if v.get("parent") == g]
+        return out
+
+    def level(self, group: str) -> int:
+        """How deep a group sits in the tree: 1 for a top-level group."""
+        n, seen = 1, {group}
+        while (p := self.groups.get(group, {}).get("parent")) and p not in seen:
+            n, group = n + 1, p
+            seen.add(p)
+        return n
 
     def explode(self, part: str, direction=(0, 0, 1), distance: float = 20.0, order: int = 0) -> None:
         """How a part moves out in the exploded view: a direction, how far (mm) and in which stage."""

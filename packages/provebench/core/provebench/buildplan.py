@@ -28,10 +28,11 @@ import datetime as _dt
 import numpy as np
 
 from .assembly import Assembly
-from .drawing import SCALES, SHEETS, Drawing, Group, View, VIEWS, _bounds, _project_shape, _short, _svg_item, fmt
+from .drawing import SCALES, SHEETS, Drawing, Group, View, VIEWS, _bounds, _project_mesh, _project_shape, _short, _svg_item, fmt
 from .drawing import _esc, text_width, write_pdf_pages
 
 ROWS_PER_SHEET = 26
+STRUCTURE_LINES = 2 * 46  # lines of the product structure per sheet, in two columns
 STEPS_PER_SHEET = 6  # making steps of a part per sheet, in a 3 × 2 grid
 ISO = (1.0, -1.0, 0.8)
 FIT_SCALES = sorted(set(SCALES + [0.125, 0.0667, 0.05, 0.04, 0.025, 0.02, 0.0125, 0.01]), reverse=True)
@@ -71,8 +72,58 @@ class BuildPlan:
 
     # ── the order of assembly ────────────────────────────────────────────────
 
+    def tree(self) -> bool:
+        """Whether the bench is a tree of sub-assemblies (some group has a parent)."""
+        return any(g.get("parent") for g in self.bench.groups.values())
+
     def steps(self) -> list[dict]:
-        """The assembly steps in order: what moves out last in the exploded view goes on first."""
+        """
+        The assembly steps in order. A flat bench: what moves out last in the exploded view goes on
+        first. A tree of sub-assemblies: each sub-assembly is put together before the one it goes
+        into, deepest first; within one, its parts go on in the order of the exploded view, and its
+        first step joins the sub-assemblies inside it.
+        """
+        return self._tree_steps() if self.tree() else self._flat_steps()
+
+    def _tree_steps(self) -> list[dict]:
+        b = self.bench
+        groups = b.groups
+        kids = {g: [c for c, v in groups.items() if v.get("parent") == g] for g in groups}
+        roots = [g for g, v in groups.items() if not v.get("parent") or v["parent"] not in groups]
+        used = {p.group for p in b.parts.values()}
+        has = {g: any(x in used for x in b.subtree(g)) for g in groups}
+        out: list[dict] = []
+        seen: set[str] = set()
+
+        def visit(g):
+            if g in seen:  # a cycle: reported by the tree check
+                return
+            seen.add(g)
+            joins = [c for c in kids[g] if has[c]]
+            for c in joins:
+                visit(c)
+            direct = [p for p in b.parts.values() if p.group == g]
+            name = groups[g]["name"]
+            if not direct:
+                if len(joins) > 1:
+                    out.append({"n": 0, "title": name, "group": g, "parts": [], "joins": joins})
+                return
+            # A part with no explode direction is the base of its sub-assembly: it goes first.
+            order = {p.id: p.explode["order"] if p.explode else float("inf") for p in direct}
+            for k, o in enumerate(sorted(set(order.values()), reverse=True)):
+                ids = [p.id for p in direct if order[p.id] == o]
+                out.append({"n": 0, "title": name, "group": g, "parts": ids, "joins": joins if k == 0 else []})
+
+        live = [r for r in roots if has[r]]
+        for r in live:
+            visit(r)
+        if len(live) > 1:
+            out.append({"n": 0, "title": f"{self.title}: final assembly", "group": None, "parts": [], "joins": live})
+        for k, st in enumerate(out, 1):
+            st["n"] = k
+        return out
+
+    def _flat_steps(self) -> list[dict]:
         parts = list(self.bench.parts.values())
         order: dict[str, float] = {}
         for p in parts:
@@ -127,18 +178,44 @@ class BuildPlan:
                      f"{len(b.parts)} parts in {len(steps)} steps" + (f"; wrong: {', '.join(bad)}" if bad else ""),
                      refs=bad)
 
+        structure = []
+        if self.tree():
+            wrong = []
+            for gid, v in b.groups.items():
+                p = v.get("parent")
+                if p and p not in b.groups:
+                    wrong.append(f"{gid}: its parent {p} is no group")
+                seen, q = {gid}, p
+                while q and q in b.groups:
+                    if q in seen:
+                        wrong.append(f"{gid}: in a loop")
+                        break
+                    seen.add(q)
+                    q = b.groups[q].get("parent")
+            used = {p.group for p in b.parts.values()}
+            live = [g for g in b.groups if any(x in used for x in b.subtree(g))]
+            depth = max((b.level(g) for g in live), default=1)
+            self.tree_facts = (len(live), depth)
+            b.note_check(f"{self.id}_tree", f"{self.title}: the sub-assemblies form one tree", not wrong,
+                         "the parent of every group, followed to the top",
+                         f"{len(live)} sub-assemblies in {depth} levels" + (f"; wrong: {'; '.join(wrong)}" if wrong else ""))
+            if not wrong:
+                structure = self._structure_lines(item, rows)
+        n_struct = -(-len(structure) // STRUCTURE_LINES) if structure else 0
         bom_sheets = max(1, -(-len(rows) // ROWS_PER_SHEET))
         n_draw = len(rows) if self.with_drawings else 0
         made = {r["item"]: self.bench.parts[r["parts"][0]].history for r in rows} if self.with_drawings else {}
         made = {n: h for n, h in made.items() if h is not None and h.steps}
         n_make = sum(-(-len(h.steps) // STEPS_PER_SHEET) for h in made.values())
-        total = 1 + bom_sheets + len(steps) + n_draw + n_make
+        total = 1 + bom_sheets + n_struct + len(steps) + n_draw + n_make
         pages: list = []
 
-        cover = self._cover(data, steps, bom_sheets, n_draw, n_make)
+        cover = self._cover(data, steps, bom_sheets, n_draw, n_make, n_struct)
         pages.append(cover)
         for k in range(bom_sheets):
             pages.append(self._bom(data, rows[k * ROWS_PER_SHEET:(k + 1) * ROWS_PER_SHEET], k, bom_sheets))
+        for k in range(n_struct):
+            pages.append(self._structure(structure[k * STRUCTURE_LINES:(k + 1) * STRUCTURE_LINES], k, n_struct))
         for s in steps:
             pages.append(self._step(s, steps, item, rows))
             b.step(f"Build plan: step {s['n']} of {len(steps)}")
@@ -180,14 +257,15 @@ class BuildPlan:
             "id": self.id, "title": self.title, "number": self.number, "file": f"{self.filename}.pdf",
             "sheets": [{"n": i, "kind": p.kind if isinstance(p, Sheet) else "drawing",
                         "title": p.title, "file": f"{self.filename}_{i:02d}.svg"} for i, p in enumerate(pages, 1)],
-            "steps": [{"n": s["n"], "title": s["title"], "parts": s["parts"]} for s in steps],
+            "steps": [{"n": s["n"], "title": s["title"], "parts": s["parts"],
+                       **({"group": s["group"], "joins": s["joins"]} if "group" in s else {})} for s in steps],
             "rows": [{"item": r["item"], "name": r["name"], "qty": r["qty"], "material": r["material"],
                       "drawing": r["drawing"], "parts": r["parts"]} for r in rows],
             "making": [{"item": n, "steps": [{"n": s.n, "op": s.op, "label": s.label, "what": s.what,
                                                "volume_mm3": round(s.volume, 3)} for s in h.steps]}
                        for n, h in made.items()],
             "checks": [f"{self.id}_rows", f"{self.id}_steps"] + ([f"{self.id}_drawings"] if self.with_drawings else [])
-            + ([f"{self.id}_making"] if made else []),
+            + ([f"{self.id}_making"] if made else []) + ([f"{self.id}_tree"] if self.tree() else []),
         }
         b.extras["buildplan"] = info
         b.write_file("Build plan (PDF)", f"{self.filename}.pdf",
@@ -215,7 +293,11 @@ class BuildPlan:
         x0 = W - 230.0
         g.path([(10, y0), (W - 10, y0)], "frame")
         g.line((x0, y0), (x0, y1), "frame")
-        g.text(14, y0 + 6.5, sheet.title.upper(), 4.2, bold=True)
+        # A long title (a step deep in the tree) gets smaller rather than run into the cells.
+        room, size = x0 - 18.0, 4.2
+        while size > 2.6 and text_width(sheet.title.upper(), size, bold=True) > room:
+            size -= 0.2
+        g.text(14, y0 + 6.5, sheet.title.upper(), size, bold=True)
         g.text(14, y0 + 13.5, f"{self.title}: build plan", 2.8, color="#333")
         cells = [
             (x0, 110, "TITLE", _short(self.title.upper(), 30), 3.4, True),
@@ -247,10 +329,9 @@ class BuildPlan:
         if not shapes_offsets:
             return []
         moved = [s.moved(Location(tuple(float(x) for x in off))) if np.any(off) else s for s, off in shapes_offsets]
-        vis, _ = _project_shape(Compound(children=moved), view, self.center)
-        return vis
+        return _project_mesh(Compound(children=moved), view, self.center)
 
-    def _cover(self, data, steps, bom_sheets, n_draw, n_make=0) -> Sheet:
+    def _cover(self, data, steps, bom_sheets, n_draw, n_make=0, n_struct=0) -> Sheet:
         sh = Sheet("cover", "Cover", self.size)
         x0, y0, x1, y1 = self._frame(sh)
         split = x0 + (x1 - x0) * 0.58
@@ -275,6 +356,8 @@ class BuildPlan:
             ("Mass", f"{fmt(data['mass'], 3)} {data['unit']}" if data.get("mass") is not None else "—"),
             ("Assembly steps", str(len(steps))),
         ]
+        if n_struct:
+            facts.append(("Sub-assemblies", f"{self.tree_facts[0]} in {self.tree_facts[1]} levels"))
         for k, v in facts:
             t.text(x, y, k, 3.0, color="#444")
             t.text(x + 42, y, v, 3.4, bold=True)
@@ -282,8 +365,12 @@ class BuildPlan:
         y += 6
         t.text(x, y, "CONTENTS", 3.2, bold=True)
         y += 6.5
-        first_step = 2 + bom_sheets
-        contents = [("1", "Cover"), (f"2–{1 + bom_sheets}" if bom_sheets > 1 else "2", "Parts list"),
+        first_step = 2 + bom_sheets + n_struct
+        contents = [("1", "Cover"), (f"2–{1 + bom_sheets}" if bom_sheets > 1 else "2", "Parts list")]
+        if n_struct:
+            a = 2 + bom_sheets
+            contents.append((f"{a}–{a + n_struct - 1}" if n_struct > 1 else str(a), "Product structure"))
+        contents += [
                     (f"{first_step}–{first_step + len(steps) - 1}" if len(steps) > 1 else str(first_step),
                      "Assembly steps")]
         if n_draw:
@@ -338,17 +425,61 @@ class BuildPlan:
             row(["", "Total", str(qty), "", "", fmt(data["mass"], 4), "", ""], bold=True)
         return sh
 
+    def _scope(self, step, steps) -> tuple[list, dict, list]:
+        """What a step's sheet shows: parts already together (thin), parts and sub-assemblies moving in, by offset."""
+        b, parts = self.bench, self.bench.parts
+
+        def part_off(pid):
+            e = parts[pid].explode
+            return np.array(e["dir"]) * e["distance"] if e else np.zeros(3)
+
+        if "group" not in step:
+            before = [pid for s in steps if s["n"] < step["n"] for pid in s["parts"]]
+            return before, {pid: part_off(pid) for pid in step["parts"]}, []
+        g = step["group"]
+        kids = step["joins"] if g is None else [c for c, v in b.groups.items() if v.get("parent") == g]
+        earlier = [pid for s in steps if s["n"] < step["n"] and s.get("group") == g and g is not None for pid in s["parts"]]
+        moving = []
+        before = list(earlier)
+        new = {pid: part_off(pid) for pid in step["parts"]}
+        for c in kids:
+            inside = set(b.subtree(c))
+            ids = [p.id for p in parts.values() if p.group in inside]
+            e = b.groups[c].get("explode")
+            if c in step["joins"] and e:
+                o = np.array(e["dir"]) * e["distance"]
+                for pid in ids:
+                    new[pid] = o
+                moving.append((c, ids, o))
+            else:
+                before += ids
+        return before, new, moving
+
     def _step(self, step, steps, item, rows) -> Sheet:
-        sh = Sheet("assembly-step", f"Assembly step {step['n']} of {len(steps)}: {step['title']}", self.size)
+        b = self.bench
+        if "group" in step:
+            g = step["group"]
+            where = "final assembly" if g is None else (
+                f"sub-assembly, level {b.level(g)}" + (f", goes into {b.groups[b.groups[g]['parent']]['name']}"
+                                                         if b.groups[g].get("parent") in b.groups else ""))
+            title = f"Assembly step {step['n']} of {len(steps)}: {step['title']} ({where})"
+        else:
+            title = f"Assembly step {step['n']} of {len(steps)}: {step['title']}"
+        sh = Sheet("assembly-step", title, self.size)
         x0, y0, x1, y1 = self._frame(sh)
         split = x1 - 108
         view = self._view()
-        before = [pid for s in steps if s["n"] < step["n"] for pid in s["parts"]]
         parts = self.bench.parts
-        off = {pid: (np.array(parts[pid].explode["dir"]) * parts[pid].explode["distance"]
-                     if parts[pid].explode else np.zeros(3)) for pid in step["parts"]}
-        old = self._project([(parts[p].shape, np.zeros(3)) for p in before], view)
-        new = self._project([(parts[p].shape, off[p]) for p in step["parts"]], view)
+        before, off, moving = self._scope(step, steps)
+        # Small parts already in place are left out of the thin context: it stays readable, and quick.
+        if before:
+            lo, hi = _bbox_all([parts[p].shape for p in before])
+            big = 0.03 * float(np.linalg.norm(hi - lo))
+            ctx = [p for p in before if float(np.linalg.norm(np.subtract(*_bbox_all([parts[p].shape])[::-1]))) >= big]
+        else:
+            ctx = []
+        old = self._project([(parts[p].shape, np.zeros(3)) for p in ctx], view)
+        new = self._project([(parts[p].shape, o) for p, o in off.items()], view)
         s, to = self._fit(old + new, (x0 + 4, y0 + 8, split - 8, y1 - 8))
         g = sh.group("view:before")
         for poly in old:
@@ -360,6 +491,19 @@ class BuildPlan:
         mid = np.array(to(*view.local(self.center, self.center)))
         a = sh.group("arrows")
         done = set()
+        for name, ids, o in moving:  # a sub-assembly moving in: one arrow and its name
+            lo, hi = _bbox_all([parts[p].shape for p in ids])
+            c = (lo + hi) / 2
+            here = np.array(to(*view.local(c + o, self.center)))
+            there = np.array(to(*view.local(c, self.center)))
+            if np.linalg.norm(here - there) > 3:
+                a.line(tuple(here), tuple(there), "center")
+                a.arrow(tuple(there), there - here, 3.2, 1.3)
+            label = _short(self.bench.groups[name]["name"], 30)
+            w = text_width(label, 3.0, True) + 4
+            a.path([(here[0] - w / 2, here[1] - 4), (here[0] + w / 2, here[1] - 4), (here[0] + w / 2, here[1] + 2),
+                    (here[0] - w / 2, here[1] + 2)], "thin", closed=True, fill="#fff")
+            a.text(here[0], here[1] + 0.2, label, 3.0, "middle", bold=True)
         for pid in step["parts"]:
             lo, hi = _bbox_all([parts[pid].shape])
             c = (lo + hi) / 2
@@ -369,7 +513,7 @@ class BuildPlan:
                 a.line(tuple(here), tuple(there), "center")
                 a.arrow(tuple(there), there - here, 2.6, 1.0)
             n = item.get(pid, 0)
-            if n in done or n <= 0:
+            if n in done or n <= 0 or pid not in step["parts"]:
                 continue
             done.add(n)
             d = here - mid
@@ -386,6 +530,9 @@ class BuildPlan:
         x = split
         t.line((x - 4, y0), (x - 4, y1), "border")
         t.text(x, y0 + 8, f"STEP {step['n']}", 6.0, bold=True)
+        if "group" in step:
+            t.text(x1 - 2, y0 + 8, "FINAL" if step["group"] is None else f"LEVEL {self.bench.level(step['group'])}",
+                   2.6, "end", color="#444")
         yy = y0 + 15
         for line in _wrap(step["title"], x1 - x - 2, 3.2, 2):
             t.text(x, yy, line, 3.2)
@@ -399,13 +546,29 @@ class BuildPlan:
         for pid in step["parts"]:
             counts[item.get(pid, 0)] = counts.get(item.get(pid, 0), 0) + 1
         by_item = {r["item"]: r for r in rows}
-        for n, q in counts.items():
+        room = int((y1 - 40 - yy) // 6.5) - (len(step.get("joins", [])) + 2 if step.get("joins") else 0)
+        shown = list(counts.items())
+        if len(shown) > room:
+            shown = shown[:max(room - 1, 0)]
+        for n, q in shown:
             r = by_item.get(n)
             t.circle((x + 3, yy - 1.0), 2.6, "thin")
             t.text(x + 3, yy, str(n), 2.4, "middle", bold=True)
             t.text(x + 17, yy, f"{q}×", 2.8, "middle")
             t.text(x + 26, yy, _short(r["name"] if r else "?", 26), 2.8)
             yy += 6.5
+        if len(shown) < len(counts):
+            t.text(x + 26, yy, f"… and {len(counts) - len(shown)} more kinds (parts list)", 2.6, color="#333")
+            yy += 6.5
+        if step.get("joins"):
+            yy += 2
+            t.text(x, yy, "SUB-ASSEMBLIES JOINED", 2.2, color="#444")
+            yy += 5
+            for c in step["joins"]:
+                gc = self.bench.groups[c]
+                n_parts = sum(1 for p in parts.values() if p.group in set(self.bench.subtree(c)))
+                t.text(x + 2, yy, f"{_short(gc['name'], 34)} ({n_parts} parts)", 2.8)
+                yy += 5.5
         yy += 4
         notes = ["Fit each part along its arrow into place.",
                  "Thin lines: assembled in earlier steps." if before else "This is the first step.",
@@ -419,8 +582,8 @@ class BuildPlan:
 
     def _drawing(self, r, sheet_text: str) -> tuple[Drawing | None, str]:
         pid = r["parts"][0]
-        lo, hi = _bbox_all([self.bench.parts[pid].shape])
-        size = hi - lo
+        bb = self.bench.parts[pid].shape.bounding_box(optimal=True)  # tight, the way the bench measures it
+        size = np.array([bb.max.X - bb.min.X, bb.max.Y - bb.min.Y, bb.max.Z - bb.min.Z])
         try:
             d = Drawing(self.bench, pid, title=r["name"], number=r["drawing"], material=r["material"],
                         drawn_by=self.drawn_by, sheet=self.sheet_name,
@@ -431,14 +594,62 @@ class BuildPlan:
             d.view("right")
             d.iso("iso", "Isometric")
             d.step("Overall size")
-            d.length(front, f"{r['name']}: overall x", axis="x", claim=round(float(size[0]), 2), side="bottom")
-            d.length(front, f"{r['name']}: overall z", axis="z", claim=round(float(size[2]), 2), side="left")
-            d.length(top, f"{r['name']}: overall y", axis="y", claim=round(float(size[1]), 2), side="right")
+            d.length(front, f"{r['name']}: overall x", axis="x", claim=_size_claim(size[0]), side="bottom")
+            d.length(front, f"{r['name']}: overall z", axis="z", claim=_size_claim(size[2]), side="left")
+            d.length(top, f"{r['name']}: overall y", axis="y", claim=_size_claim(size[1]), side="right")
             d.mass()
             d.build(files=False)
             return d, ""
         except Exception as e:  # noqa: BLE001 — told to whoever reads the set, on its sheet
             return None, str(e)[:160] or type(e).__name__
+
+    def _structure_lines(self, item, rows) -> list[tuple]:
+        """The tree as lines: (level, text, bold), each sub-assembly followed by the parts fitted in it."""
+        b = self.bench
+        used = {p.group for p in b.parts.values()}
+        roots = [g for g, v in b.groups.items() if not v.get("parent")]
+        by_item = {r["item"]: r for r in rows}
+        lines = []
+
+        def visit(g, level):
+            inside = set(b.subtree(g))
+            if not used & inside:
+                return
+            n = sum(1 for p in b.parts.values() if p.group in inside)
+            lines.append((level, f"{b.groups[g]['name']}  ({n} parts)", True))
+            counts: dict[int, int] = {}
+            for p in b.parts.values():
+                if p.group == g:
+                    counts[item.get(p.id, 0)] = counts.get(item.get(p.id, 0), 0) + 1
+            for k, q in counts.items():
+                r = by_item.get(k)
+                lines.append((level + 1, f"{q}×  {r['name'] if r else '?'}   [item {k}, {r['drawing'] if r else ''}]", False))
+            for c in [c for c, v in b.groups.items() if v.get("parent") == g]:
+                visit(c, level + 1)
+
+        for r in roots:
+            visit(r, 0)
+        return lines
+
+    def _structure(self, lines, k, of) -> Sheet:
+        sh = Sheet("structure", "Product structure" + (f" ({k + 1} of {of})" if of > 1 else ""), self.size)
+        x0, y0, x1, y1 = self._frame(sh)
+        g = sh.group("structure")
+        per = STRUCTURE_LINES // 2
+        colw = (x1 - x0) / 2
+        g.text(x0 + 2, y0 + 6, "Each sub-assembly is put together first, then fitted into the one above it. "
+               "Indented: what goes into it.", 2.8, color="#333")
+        for i, (level, text, bold) in enumerate(lines):
+            col, row = divmod(i, per)
+            x = x0 + 4 + col * colw + level * 6
+            y = y0 + 16 + row * ((y1 - y0 - 22) / per)
+            if bold:
+                g.circle((x - 2.2, y - 1.0), 0.9, "thin", fill="#000")
+            g.text(x, y, _short(text, int((colw - level * 6 - 8) / 1.75)), 3.0 if bold else 2.7, bold=bold,
+                   color="#000" if bold else "#222")
+        if of > 1 or len(lines) > per:
+            g.line((x0 + colw, y0 + 12), (x0 + colw, y1 - 4), "thin")
+        return sh
 
     def _making(self, r, h, k, of) -> Sheet:
         """How a part is made: its steps in a grid, the solid after each, what the step adds or cuts, its sketch."""
@@ -528,13 +739,28 @@ class BuildPlan:
 # ── helpers ──────────────────────────────────────────────────────────────────
 
 
+_BOXES: dict = {}  # id(shape) -> (shape, lo, hi): a part's box is asked for in many steps
+
+
+def _size_claim(x) -> float:
+    """A size to two decimals, or to one where it lies on the edge of rounding (79.175 is not 79.18)."""
+    x = float(x)
+    return round(x, 2) if abs(round(x, 2) - x) < 0.004 else round(x, 1)
+
+
 def _bbox_all(shapes) -> tuple[np.ndarray, np.ndarray]:
     lo = np.full(3, np.inf)
     hi = np.full(3, -np.inf)
     for s in shapes:
-        bb = s.bounding_box()
-        lo = np.minimum(lo, [bb.min.X, bb.min.Y, bb.min.Z])
-        hi = np.maximum(hi, [bb.max.X, bb.max.Y, bb.max.Z])
+        hit = _BOXES.get(id(s))
+        if hit is None or hit[0] is not s:
+            bb = s.bounding_box()
+            hit = (s, np.array([bb.min.X, bb.min.Y, bb.min.Z]), np.array([bb.max.X, bb.max.Y, bb.max.Z]))
+            if len(_BOXES) > 20000:
+                _BOXES.clear()
+            _BOXES[id(s)] = hit
+        lo = np.minimum(lo, hit[1])
+        hi = np.maximum(hi, hit[2])
     return lo, hi
 
 
