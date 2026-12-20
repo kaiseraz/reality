@@ -271,6 +271,7 @@ class Drawing:
         self.scale = 1.0
         self._built = False
         self._mass = None
+        self.sheet_text = "1 / 1"  # a sheet of a larger set says which one
 
     # ── authoring ────────────────────────────────────────────────────────────
 
@@ -363,8 +364,11 @@ class Drawing:
 
     # ── building ─────────────────────────────────────────────────────────────
 
-    def build(self) -> None:
-        """Project the views, lay out the sheet, place the dimensions; the files are written on save."""
+    def build(self, *, files: bool = True) -> None:
+        """
+        Project the views, lay out the sheet, place the dimensions; the files are written on save.
+        With files=False the sheet is only drawn (it is one sheet of a larger set, see buildplan).
+        """
         if self._built:
             raise ValueError("This drawing is already built.")
         self._built = True
@@ -393,6 +397,8 @@ class Drawing:
         for v in self.views.values():
             self._draw_view_label(v)
         self._draw_title_block()
+        if not files:
+            return
         self.bench.extras["drawing"] = {
             "file": f"{self.filename}.svg",
             "pdf": f"{self.filename}.pdf",
@@ -1023,7 +1029,7 @@ class Drawing:
             (x_tb + 70, y0 + 14, 25, 9, "SCALE", self.scale_text, 2.8, False),
             (x_tb + 95, y0 + 14, 25, 9, "SIZE", self.sheet_name, 2.8, False),
             (x_tb + 120, y0 + 14, 30, 9, "REV", self.revision, 2.8, False),
-            (x_tb + 150, y0 + 14, 30, 9, "SHEET", "1 / 1", 2.8, False),
+            (x_tb + 150, y0 + 14, 30, 9, "SHEET", self.sheet_text, 2.8, False),
             (x_tb, y0 + 23, 40, 9, "DRAWN", self.drawn_by, 2.6, False),
             (x_tb + 40, y0 + 23, 30, 9, "DATE", _dt.date.today().isoformat(), 2.5, False),
             (x_tb + 70, y0 + 23, 50, 9, "UNITS", "mm", 2.8, False),
@@ -1069,94 +1075,109 @@ class Drawing:
             f.write("\n".join(out))
 
     def write_pdf(self, path: str) -> None:
-        W, H = self.size
-        k = 72 / 25.4
-        ops: list[str] = ["1 J 1 j"]
+        write_pdf_pages(path, [(self.groups, self.size)], self.title)
 
-        def P(x, y):
-            return f"{x * k:.2f} {(H - y) * k:.2f}"
 
-        for g in self.groups:
-            for it in g.items:
-                d = it.data
-                if it.kind == "path":
-                    w, dash = STYLE[d["style"]]
-                    ops.append(f"{w * k:.2f} w " + (f"[{' '.join(f'{x * k:.2f}' for x in dash)}] 0 d" if dash else "[] 0 d"))
-                    pts = d["pts"]
-                    seg = f"{P(*pts[0])} m " + " ".join(f"{P(*p)} l" for p in pts[1:])
-                    if d["closed"]:
-                        seg += " h"
-                    if d["fill"]:
-                        ops.append(("1 g " if d["fill"] == "#fff" else "0 g ") + seg + " B 0 g")
-                    else:
-                        ops.append(seg + " S")
-                elif it.kind == "circle":
-                    w, dash = STYLE[d["style"]]
-                    ops.append(f"{w * k:.2f} w " + (f"[{' '.join(f'{x * k:.2f}' for x in dash)}] 0 d" if dash else "[] 0 d"))
-                    cx, cy, r = d["c"][0], d["c"][1], d["r"]
-                    pts = [(cx + r * math.cos(a), cy + r * math.sin(a)) for a in np.linspace(0, 2 * math.pi, 49)]
-                    seg = f"{P(*pts[0])} m " + " ".join(f"{P(*p)} l" for p in pts[1:]) + " h"
-                    if d["fill"]:
-                        ops.append(("1 g " if d["fill"] == "#fff" else "0 g ") + seg + " B 0 g")
-                    else:
-                        ops.append(seg + " S")
-                elif it.kind == "text":
-                    s = d["s"]
-                    size = d["size"]
-                    w = text_width(s, size, d["bold"])
-                    dx = {"start": 0, "middle": -w / 2, "end": -w}[d["anchor"]]
-                    font = "/F2" if d["bold"] else "/F1"
-                    rot = math.radians(-d["rot"])  # SVG rotates clockwise with y down
-                    c, sn = math.cos(rot), math.sin(rot)
-                    x = d["x"] + dx * math.cos(math.radians(d["rot"]))
-                    y = d["y"] + dx * math.sin(math.radians(d["rot"]))
-                    gray = "0.2 g " if d["color"] not in ("#000", "#000000") else "0 g "
-                    ops.append(f"BT {gray}{font} {size * k:.2f} Tf {c:.4f} {sn:.4f} {-sn:.4f} {c:.4f} {P(x, y)} Tm "
-                               f"({_pdf_str(s)}) Tj ET 0 g")
-                elif it.kind == "hatch":
-                    rings = d["rings"]
-                    clip = " ".join(f"{P(*r[0])} m " + " ".join(f"{P(*p)} l" for p in r[1:]) + " h" for r in rings)
-                    xs = [p[0] for r in rings for p in r]
-                    ys = [p[1] for r in rings for p in r]
-                    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
-                    lines = []
-                    sp = d["spacing"]
-                    span = (x1 - x0) + (y1 - y0)
-                    t = -span
-                    while t < span:
-                        a = (x0 + t, y1)
-                        b = (x0 + t + (y1 - y0), y0)
-                        lines.append(f"{P(*a)} m {P(*b)} l")
-                        t += sp * math.sqrt(2)
-                    ops.append(f"q {clip} W* n {STYLE['hatch'][0] * k:.2f} w [] 0 d " + " ".join(lines) + " S Q")
-                    # The outline of the cut face.
-                    for r in rings:
-                        ops.append(f"{STYLE['visible'][0] * k:.2f} w [] 0 d {P(*r[0])} m " +
-                                   " ".join(f"{P(*p)} l" for p in r[1:]) + " h S")
-        content = "\n".join(ops).encode("latin-1", "replace")
-        objs = [
-            b"<< /Type /Catalog /Pages 2 0 R >>",
-            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {W * k:.2f} {H * k:.2f}] "
-            f"/Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>".encode(),
-            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
-            b"<< /Length " + str(len(content)).encode() + b" >>\nstream\n" + content + b"\nendstream",
-        ]
-        info = f"<< /Title ({_pdf_str(self.title)}) /Producer (provebench) >>".encode("latin-1", "replace")
-        objs.append(info)
-        buf = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
-        offsets = []
-        for i, o in enumerate(objs, 1):
-            offsets.append(len(buf))
-            buf += f"{i} 0 obj\n".encode() + o + b"\nendobj\n"
-        xref = len(buf)
-        buf += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
-        for off in offsets:
-            buf += f"{off:010d} 00000 n \n".encode()
-        buf += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R /Info {len(objs)} 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
-        with open(path, "wb") as f:
-            f.write(bytes(buf))
+def pdf_content(groups, size) -> bytes:
+    """The drawing operators of one sheet: its groups of paths, circles, texts and hatches."""
+    W, H = size
+    k = 72 / 25.4
+    ops: list[str] = ["1 J 1 j"]
+
+    def P(x, y):
+        return f"{x * k:.2f} {(H - y) * k:.2f}"
+
+    for g in groups:
+        for it in g.items:
+            d = it.data
+            if it.kind == "path":
+                w, dash = STYLE[d["style"]]
+                ops.append(f"{w * k:.2f} w " + (f"[{' '.join(f'{x * k:.2f}' for x in dash)}] 0 d" if dash else "[] 0 d"))
+                pts = d["pts"]
+                seg = f"{P(*pts[0])} m " + " ".join(f"{P(*p)} l" for p in pts[1:])
+                if d["closed"]:
+                    seg += " h"
+                if d["fill"]:
+                    ops.append(("1 g " if d["fill"] == "#fff" else "0 g ") + seg + " B 0 g")
+                else:
+                    ops.append(seg + " S")
+            elif it.kind == "circle":
+                w, dash = STYLE[d["style"]]
+                ops.append(f"{w * k:.2f} w " + (f"[{' '.join(f'{x * k:.2f}' for x in dash)}] 0 d" if dash else "[] 0 d"))
+                cx, cy, r = d["c"][0], d["c"][1], d["r"]
+                pts = [(cx + r * math.cos(a), cy + r * math.sin(a)) for a in np.linspace(0, 2 * math.pi, 49)]
+                seg = f"{P(*pts[0])} m " + " ".join(f"{P(*p)} l" for p in pts[1:]) + " h"
+                if d["fill"]:
+                    ops.append(("1 g " if d["fill"] == "#fff" else "0 g ") + seg + " B 0 g")
+                else:
+                    ops.append(seg + " S")
+            elif it.kind == "text":
+                s = d["s"]
+                size = d["size"]
+                w = text_width(s, size, d["bold"])
+                dx = {"start": 0, "middle": -w / 2, "end": -w}[d["anchor"]]
+                font = "/F2" if d["bold"] else "/F1"
+                rot = math.radians(-d["rot"])  # SVG rotates clockwise with y down
+                c, sn = math.cos(rot), math.sin(rot)
+                x = d["x"] + dx * math.cos(math.radians(d["rot"]))
+                y = d["y"] + dx * math.sin(math.radians(d["rot"]))
+                gray = "0.2 g " if d["color"] not in ("#000", "#000000") else "0 g "
+                ops.append(f"BT {gray}{font} {size * k:.2f} Tf {c:.4f} {sn:.4f} {-sn:.4f} {c:.4f} {P(x, y)} Tm "
+                           f"({_pdf_str(s)}) Tj ET 0 g")
+            elif it.kind == "hatch":
+                rings = d["rings"]
+                clip = " ".join(f"{P(*r[0])} m " + " ".join(f"{P(*p)} l" for p in r[1:]) + " h" for r in rings)
+                xs = [p[0] for r in rings for p in r]
+                ys = [p[1] for r in rings for p in r]
+                x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+                lines = []
+                sp = d["spacing"]
+                span = (x1 - x0) + (y1 - y0)
+                t = -span
+                while t < span:
+                    a = (x0 + t, y1)
+                    b = (x0 + t + (y1 - y0), y0)
+                    lines.append(f"{P(*a)} m {P(*b)} l")
+                    t += sp * math.sqrt(2)
+                ops.append(f"q {clip} W* n {STYLE['hatch'][0] * k:.2f} w [] 0 d " + " ".join(lines) + " S Q")
+                # The outline of the cut face.
+                for r in rings:
+                    ops.append(f"{STYLE['visible'][0] * k:.2f} w [] 0 d {P(*r[0])} m " +
+                               " ".join(f"{P(*p)} l" for p in r[1:]) + " h S")
+    return "\n".join(ops).encode("cp1252", "replace")
+
+
+def write_pdf_pages(path: str, pages, title: str) -> None:
+    """One PDF with a page per sheet: pages are (groups, (width, height) mm) in order."""
+    k = 72 / 25.4
+    n = len(pages)
+    # 1 catalog, 2 pages, 3-4 fonts, then per page: page and its contents; info last.
+    kids = " ".join(f"{5 + 2 * i} 0 R" for i in range(n))
+    objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Pages /Kids [{kids}] /Count {n} >>".encode(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
+    ]
+    for i, (groups, size) in enumerate(pages):
+        W, H = size
+        content = pdf_content(groups, size)
+        objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {W * k:.2f} {H * k:.2f}] "
+                    f"/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {6 + 2 * i} 0 R >>".encode())
+        objs.append(b"<< /Length " + str(len(content)).encode() + b" >>\nstream\n" + content + b"\nendstream")
+    objs.append(f"<< /Title ({_pdf_str(title)}) /Producer (provebench) >>".encode("cp1252", "replace"))
+    buf = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(buf))
+        buf += f"{i} 0 obj\n".encode() + o + b"\nendobj\n"
+    xref = len(buf)
+    buf += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    for off in offsets:
+        buf += f"{off:010d} 00000 n \n".encode()
+    buf += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R /Info {len(objs)} 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    with open(path, "wb") as f:
+        f.write(bytes(buf))
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────

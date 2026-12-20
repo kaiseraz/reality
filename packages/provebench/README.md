@@ -47,6 +47,23 @@ d.build()
 The example `examples/rear_bracket.py` draws front, top, right, section A-A and two isometric views with 13 checked dimensions, datums A, B, C and four geometric tolerances.
 `examples/pivot_bracket.py` is a busier part — a stepped, reamed bore on a tapered boss, a countersunk tab, a slot and two dowel holes — with 20 dimensions and tolerances such as Ø24 H7 or 2× Ø4.000 +0.012/0, every one measured twice on the model.
 
+### Build plans
+
+`provebench.buildplan` makes the whole set for an assembly, as one PDF (and an SVG per sheet):
+
+```python
+from provebench.buildplan import BuildPlan
+
+BuildPlan(bench, title="Two-stage rocket", number="RK-100").build()
+```
+
+- **Cover:** the assembled model, its mass and the contents of the set.
+- **Parts list:** one row per kind of part, with item number, quantity, material, mass and drawing number.
+- **Assembly steps:** in the order of the exploded view (what moves out last goes on first). Each step pulls its parts out along arrows with item balloons, onto what is already assembled, drawn thin.
+- **Part drawings:** a production drawing of every row, with its views, overall sizes and mass. Each of those numbers is measured twice.
+
+The checks say that every part is on exactly one row and in exactly one step, and that every row has its drawing. `examples/rocket.py` ends with one: 25 sheets for 27 parts.
+
 ## Circuit boards in layers (milestone 3)
 
 `provebench.pcb` places, routes and checks a multilayer board, and shows it the way a board is explained: the stack fanned out, every layer with its copper.

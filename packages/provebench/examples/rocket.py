@@ -12,6 +12,7 @@ from build123d import Align, Axis, Box, Cone, Cylinder, Plane, Polyline, Pos, Ro
 
 from provebench import Bench
 from provebench.assembly import Assembly
+from provebench.buildplan import BuildPlan
 
 bench = globals().get("bench") or Bench()
 bench.title = "Two-stage rocket"
@@ -131,4 +132,7 @@ a.stage("Booster with fins", ["stage1", "fins"])
 a.stage("Upper stage", ["stage2"])
 a.stage("Payload and fairing", ["payload", "fairing"])
 a.mass(unit="kg")
-a.build()
+rocket = a.build()
+
+# The build plan: cover, parts list, assembly steps from the exploded view, a drawing per part, one PDF.
+BuildPlan(bench, title="Two-stage rocket", number="RK-100", assembly=rocket).build()
