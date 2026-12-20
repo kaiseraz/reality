@@ -183,7 +183,7 @@ describe('ready deep-tech experts', () => {
   it('a key brings the field, tools and check; the proposal gives the job', async () => {
     const { out, cards } = await propose([{ ...job, expert: 'power_electronics' }]);
     expect(out?.isError, out?.text).toBeFalsy();
-    const m = cards[0]?.members?.[0];
+    const m = cards[0]?.members?.at(-1);
     expect(m).toMatchObject({
       name: 'Mira',
       role: 'engineer',
@@ -201,7 +201,7 @@ describe('ready deep-tech experts', () => {
         check: { type: 'command', command: 'pytest -q' },
       },
     ]);
-    expect(own.cards[0]?.members?.[0]).toMatchObject({
+    expect(own.cards[0]?.members?.at(-1)).toMatchObject({
       name: 'Tom',
       check: { command: 'pytest -q' },
     });
@@ -245,8 +245,9 @@ describe('ready deep-tech experts', () => {
       ],
     });
     expect(out?.isError, out?.text).toBeFalsy();
-    expect(forged).toEqual(['X']);
-    const m = cards[0]?.members?.[0];
+    // The researcher a build team gets is forged for its job too.
+    expect(forged).toEqual(['Ines', 'X']);
+    const m = cards[0]?.members?.at(-1);
     expect(m?.expert).toBeUndefined();
     expect((m?.expertise as { field: string }).field).toBe('power-board designer for 6S drones');
   });

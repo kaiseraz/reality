@@ -212,6 +212,55 @@ export class Library {
     return rows.length ? rows.map((r) => r.text).join('\n\n') : null;
   }
 
+  /**
+   * Puts a teammate's sources into this bot's library, passage for passage: what a researcher
+   * read for the team, its engineers then find with consult. A source the bot has (same
+   * origin) stays as it is; the library's size still holds. Returns how many were added.
+   */
+  async share(fromBotId: string, toBotId: string): Promise<number> {
+    if (fromBotId === toBotId) return 0;
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows: have } = await client.query<{ n: string }>(
+        'SELECT count(*) AS n FROM bot_library_sources WHERE bot_id = $1',
+        [toBotId],
+      );
+      const room = Math.max(0, MAX_SOURCES - Number(have[0]?.n ?? 0));
+      const { rows } = await client.query<{
+        id: string;
+        title: string;
+        origin: string;
+        chars: number;
+      }>(
+        `SELECT s.id, s.title, s.origin, s.chars FROM bot_library_sources s
+          WHERE s.bot_id = $1
+            AND NOT EXISTS (SELECT 1 FROM bot_library_sources t WHERE t.bot_id = $2 AND t.origin = s.origin)
+          ORDER BY s.id LIMIT $3`,
+        [fromBotId, toBotId, room],
+      );
+      for (const s of rows) {
+        const { rows: made } = await client.query<{ id: string }>(
+          `INSERT INTO bot_library_sources (bot_id, title, origin, chars)
+           VALUES ($1, $2, $3, $4) RETURNING id`,
+          [toBotId, s.title, s.origin, s.chars],
+        );
+        await client.query(
+          `INSERT INTO bot_library_chunks (source_id, bot_id, n, text)
+           SELECT $1, $2, n, text FROM bot_library_chunks WHERE source_id = $3 ORDER BY n`,
+          [made[0]?.id, toBotId, s.id],
+        );
+      }
+      await client.query('COMMIT');
+      return rows.length;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
   async proofs(botId: string): Promise<Proof[]> {
     const { rows } = await this.pool.query<{
       task: string;

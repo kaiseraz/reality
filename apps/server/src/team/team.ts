@@ -14,6 +14,8 @@ import type { BotComputers } from '../computer/computers.ts';
 import type { CheckResult } from '../orchestrator/graph.ts';
 import type { TaskService } from '../tasks/task-service.ts';
 import type { Experience } from './forge.ts';
+import type { Library } from '../bots/library.ts';
+import { DOSSIER_PATH } from './research.ts';
 
 /**
  * The team behind the lead. The lead proposes specialists for a job; once the person hires
@@ -194,6 +196,8 @@ export class TeamService {
       store: ChatStore;
       tasks: TaskService;
       computers: BotComputers | null;
+      /** Where a researcher's sources go to the teammates who build on its dossier. */
+      library?: Library;
       log?: { error: (obj: unknown, msg?: string) => void };
     },
   ) {}
@@ -495,6 +499,18 @@ export class TeamService {
       if (!bot) continue;
       if (x.after.includes(c.botId)) {
         if ((await this.waitingOn(x)).length) continue;
+        if (author.role === 'researcher') {
+          // What the researcher found is the team's: its sources go into the library of each
+          // teammate who builds on it, so consult finds them there and they are cited.
+          const shared = this.deps.library
+            ? await this.deps.library.share(c.botId, x.botId).catch(() => 0)
+            : 0;
+          out.push({
+            botId: x.botId,
+            text: `@${bot.name}: ${author.name}'s research is done (${c.evidence}). Read ${DOSSIER_PATH} in the project folder before you design anything${shared ? `; its ${shared} sources are in your library now, look things up with consult` : ''}. Start from the reference designs and take every design value from the dossier or from a source you cite ([n] or [L…]); where you depart from it, say why. Then do your part: ${x.deliverable}. Ask @${author.name} what the dossier does not answer.`,
+          });
+          continue;
+        }
         out.push({
           botId: x.botId,
           text: `@${bot.name}: ${author.name}'s work you build on is met (${c.deliverable}; ${c.evidence}). Open it in the project folder and do your part on that result now: ${x.deliverable}. Tell @${author.name} what does not fit.`,

@@ -100,6 +100,8 @@ import { describeInput } from '../computer/desktop-input.ts';
  * finishes, its verified result appears in the chat and the bot that started it reports.
  */
 
+/** Sources an expert must have read before it starts a job. */
+export const MIN_ONBOARD_SOURCES = 3;
 const PASS = '[PASS]';
 /** Steps whose output answers the question, most specific first (as in the conversation view). */
 const ANSWER_ORDER = [
@@ -2258,6 +2260,18 @@ export class ChatEngine {
       return { text: 'Written in your notebook.' };
     }
     if (name === 'finish_onboarding' && equipment) {
+      // An expert starts from the sources of its field, not from what the model half
+      // remembers: without a library to look things up in, it would build "something".
+      const library = this.deps.library;
+      if (library && this.deps.computers) {
+        const have = (await library.sources(bot.id).catch(() => [])).length;
+        if (have < MIN_ONBOARD_SOURCES) {
+          return {
+            text: `Not yet: your library has ${have} source${have === 1 ? '' : 's'}, and you start the job with at least ${MIN_ONBOARD_SOURCES}. Search for what this work stands on (the standard, the handbook chapter, data of real designs of this kind, the manual of your program), fetch each on your computer and put it in with study. Then finish_onboarding again.`,
+            isError: true,
+          };
+        }
+      }
       await this.deps.bots.markOnboarded(bot.id);
       const summary = String(input.summary ?? '').slice(0, 1500);
       await this.deps.store.add(chat.id, {

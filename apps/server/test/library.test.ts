@@ -142,6 +142,23 @@ describe('an expert has a library and proves itself on it (database)', () => {
     });
     expect(await library.proofs(bot)).toMatchObject([{ task, got: 50.27, passed: true }]);
   });
+
+  it("puts a researcher's sources into a teammate's library, once", async () => {
+    const mate = 'b0000000-0000-4000-8000-000000000003';
+    await pool.query(
+      `INSERT INTO bots (id, owner_id, name, role, color, persona, figure)
+       VALUES ($1, NULL, 'Ada', 'engineer', '#7a1f35', '', 'cube')`,
+      [mate],
+    );
+    expect(await library.consult(mate, 'characteristic impedance')).toEqual([]);
+    expect(await library.share(bot, mate)).toBe(1);
+    const hit = await library.consult(mate, 'characteristic impedance of a microstrip trace');
+    expect(hit.map((p) => p.text).join(' ')).toContain('50.3 ohm');
+    // Shared again, nothing doubles; and a bot shares nothing with itself.
+    expect(await library.share(bot, mate)).toBe(0);
+    expect(await library.share(mate, mate)).toBe(0);
+    expect((await library.sources(mate)).length).toBe(1);
+  });
 });
 
 describe('an independent senior reviews the work', () => {

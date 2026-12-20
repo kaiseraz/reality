@@ -456,8 +456,10 @@ export async function createRuntime(
         ),
     );
   }
+  const library = new Library(pool);
   const team = new TeamService({
     pool,
+    library,
     bots,
     store: chatStore,
     tasks,
@@ -494,7 +496,6 @@ export async function createRuntime(
     refuseInstalls: (c) => equipment.refuseInstalls(c),
   });
   const notebook = new Notebook(pool);
-  const library = new Library(pool);
   const teamMemory = new TeamMemory(pool);
   const sheet = new TeamSheet({
     pool,

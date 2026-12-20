@@ -157,6 +157,16 @@ if claim.get("mode") == "optimize" and len(st) > 1:
             s = list(base); s[i] += 10; s[j] -= 10
             if liftoff(s) < m_base * (1 - 1e-6):
                 mismatches.append({"problem": "split not optimal", "move_10_m_s_from_stage": j + 1, "to_stage": i + 1, "liftoff": liftoff(s), "claimed": m_base})
+# 5. Against what has flown: arithmetic that adds up is not yet a rocket that could exist.
+# Per-stage limits just past the best flown hardware (published figures): RL10B-2 465.5 s,
+# the best chemical engine; Falcon 9's second stage, dry mass about 3.5% of the stage. The
+# payload fraction follows from these two and the orbit, so it needs no limit of its own.
+for r in st:
+    if num(r["isp_effective_s"]) > 470:
+        mismatches.append({"problem": "stage %s Isp above any flown chemical engine" % r["stage"], "isp_s": r["isp_effective_s"], "best_flown_s": 465.5, "reference": "RL10B-2"})
+    f = num(r["dry_kg"]) / (num(r["dry_kg"]) + num(r["propellant_kg"]))
+    if f < 0.03:
+        mismatches.append({"problem": "stage %s lighter than any flown stage" % r["stage"], "structural_fraction": round(f, 4), "lightest_flown": 0.035, "reference": "Falcon 9 second stage"})
 verdict(not mismatches, len(st), worst, mismatches,
         "%d stages: masses add up from the payload; delta-v integrated numerically %.1f m/s (claimed %.1f)%s" % (
             len(st), total, num(claim.get("delta_v_total_m_s")), "; split optimal against 10 m/s moves" if claim.get("mode") == "optimize" else ""))

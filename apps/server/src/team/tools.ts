@@ -6,6 +6,7 @@ import type { Chat, ChatStore } from '../chat/store.ts';
 import { normalizeDomain, type BotComputers } from '../computer/computers.ts';
 import { describeCheck, TeamError, weakCheck, type TeamService } from './team.ts';
 import { expertByKey } from './experts.ts';
+import { withResearch } from './research.ts';
 import type { ExpertForge } from './forge.ts';
 
 /**
@@ -148,7 +149,7 @@ export const LEAD_TOOLS: ToolSpec[] = [
   {
     name: 'propose_team',
     description:
-      'Proposes specialists for a job the user gave you. The user hires the team once with a card; then every specialist works under a contract that code checks. One specialist per part of the job that stands on its own: one when one is enough, ten when the job has ten parts; each with one clear deliverable on its own computer. Reality forges each specialist for its job: name the job precisely (mission, deliverable, check); a sketch of its expertise is welcome but not needed. Reuse resting bots with a good record (see team_status) via reuseBotId.',
+      'Proposes specialists for a job the user gave you. The user hires the team once with a card; then every specialist works under a contract that code checks. One specialist per part of the job that stands on its own: one when one is enough, ten when the job has ten parts; each with one clear deliverable on its own computer. Reality forges each specialist for its job: name the job precisely (mission, deliverable, check); a sketch of its expertise is welcome but not needed. Reuse resting bots with a good record (see team_status) via reuseBotId. A team that builds something researches first: a researcher writes the dossier (real designs of this kind with their figures, requirements, key numbers with sources, risks) and every engineer builds on it; Reality adds one when you leave it out.',
     input_schema: obj(
       {
         goal: { type: 'string', description: 'The job in one sentence' },
@@ -348,6 +349,15 @@ export async function teamTool(
           .safeParse(withExperts(input));
         if (!parsed.success) {
           return { text: `Invalid team: ${parsed.error.message}`, isError: true };
+        }
+        // A team that builds researches first: a researcher writes the dossier with sources,
+        // and the engineers start on it instead of on what the model half remembers.
+        // Research happens on a computer (its browser, its library); without one there is none.
+        if (deps.computers) {
+          parsed.data.members = withResearch(parsed.data.goal, parsed.data.members);
+        }
+        if (parsed.data.members.length > MAX_TEAM) {
+          return { text: `A team has at most ${MAX_TEAM} members.`, isError: true };
         }
         // A lead once hired a member with the mission "Not needed" and the deliverable "none":
         // a seat in the team that costs a forge, a computer and turns, and does nothing.
