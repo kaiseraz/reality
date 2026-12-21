@@ -3,8 +3,8 @@ import type { BotView, Presence } from '@reality/schemas';
 import { BotFigure, PRESENCE_TEXT } from './BotFigure.tsx';
 
 /**
- * The team at the top of a chat. A bot that joins is born from the first one, the way the two dots in
- * the logo pull apart: a drop stretches out of it on a thinning neck, tears off, lands in its place and
+ * The team at the top of a chat. A bot that joins is born from the first one, the way the drop in
+ * the logo has split off its shape: a drop stretches out of it on a thinning neck, tears off, lands in its place and
  * becomes the new bot. The neck is real: plain circles through a blur and a hard alpha cut melt together
  * wherever they come close.
  */

@@ -16,7 +16,16 @@ import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
 /** A bot that runs the copper simulation, then claims success with a made-up number. */
 class OverclaimingModel implements AgentModel {
   readonly name = 'overclaiming';
-  async turn(req: { messages: AgentMessage[] }): Promise<TurnResult> {
+  /** What each call while the mission ran offered the bot: its rules and its tools. */
+  readonly offered: { system: string; tools: string[] }[] = [];
+  async turn(req: {
+    system: string;
+    messages: AgentMessage[];
+    tools: { name: string }[];
+  }): Promise<TurnResult> {
+    // While the mission runs the bot can close it (finish_mission); after that the chat is a chat again.
+    const open = req.tools.some((t) => t.name === 'finish_mission');
+    if (open) this.offered.push({ system: req.system, tools: req.tools.map((t) => t.name) });
     const seen = JSON.stringify(req.messages);
     let content: Block[];
     if (!seen.includes('Started lab task') && !seen.includes('Lab simulation fcc_crystal')) {
@@ -54,6 +63,7 @@ class OverclaimingModel implements AgentModel {
 describe('research missions (database, sandbox)', () => {
   let rules: Runtime;
   let modelRt: Runtime;
+  const overclaiming = new OverclaimingModel();
   let app: FastifyInstance;
   let modelApp: FastifyInstance;
   let dir: string;
@@ -69,7 +79,7 @@ describe('research missions (database, sandbox)', () => {
       log: { error: () => {} },
     };
     rules = await createRuntime(config, { ...common, chatModel: null });
-    modelRt = await createRuntime(config, { ...common, chatModel: new OverclaimingModel() });
+    modelRt = await createRuntime(config, { ...common, chatModel: overclaiming });
     app = buildApp(config, rules);
     modelApp = buildApp(config, modelRt);
   }, 60_000);
@@ -157,6 +167,12 @@ describe('research missions (database, sandbox)', () => {
     expect(m.criteria[0]?.status).toBe('missed');
     const page = await modelRt.pages.get(m.reportPageId!, null);
     expect(page?.content).toContain('Numbers in the summary without evidence:** 250');
+    // The person is away during a mission: nobody is asked, the bot chooses and says so.
+    expect(overclaiming.offered.length).toBeGreaterThan(0);
+    for (const o of overclaiming.offered) {
+      expect(o.tools).not.toContain('ask_user');
+      expect(o.system).toContain('FULLY AUTONOMOUS');
+    }
   }, 180_000);
 
   it('closes at the end of the time budget, and can be stopped', async () => {

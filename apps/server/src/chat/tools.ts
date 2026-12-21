@@ -127,6 +127,27 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
   additionalProperties: false,
 });
 
+/**
+ * A question to the person, with answers to click. Only while the person is there: a mission
+ * runs while they are away, so there the bots choose a professional default instead.
+ */
+export const ASK_TOOL: ToolSpec = {
+  name: 'ask_user',
+  description:
+    'Asks the person a question that is theirs to decide and waits for the answer: what the thing is for, how big or how good it must be, a budget, a taste, a trade-off you explained. Give up to four short answers to click (the person can still write their own), the one you would choose first. Ask what changes the work, not what a professional would settle: a few questions at the start, together, not one per turn.',
+  input_schema: obj(
+    {
+      question: { type: 'string', description: 'The question, in the language of the chat' },
+      options: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Up to four short answers to click, your recommendation first',
+      },
+    },
+    ['question'],
+  ),
+};
+
 /** One mouse or keyboard action on the desktop, as computer_input takes it. */
 const DESKTOP_ACTION = {
   action: {

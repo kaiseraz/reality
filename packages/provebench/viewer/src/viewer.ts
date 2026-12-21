@@ -169,6 +169,8 @@ export class ProvebenchViewer {
   private radius = 50;
   private raycaster = new THREE.Raycaster();
   private anim?: { from: [THREE.Vector3, THREE.Vector3]; to: [THREE.Vector3, THREE.Vector3]; t0: number };
+  /** The camera is where the last fit put it: a resize fits again (the person has not moved it). */
+  private fitted = false;
   private frame = 0;
   private resize: ResizeObserver;
   private disposed = false;
@@ -203,6 +205,7 @@ export class ProvebenchViewer {
     this.camera.up.set(0, 0, 1);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
+    this.controls.addEventListener('start', () => (this.fitted = false));
     this.controls.dampingFactor = 0.12;
     this.controls.autoRotateSpeed = 1.2;
 
@@ -707,6 +710,7 @@ export class ProvebenchViewer {
   /** Place the camera now (stops any running camera animation). */
   setCamera(pos: THREE.Vector3, target: THREE.Vector3): void {
     this.anim = undefined;
+    this.fitted = false;
     this.controls.autoRotate = false;
     this.camera.position.copy(pos);
     this.controls.target.copy(target);
@@ -924,6 +928,7 @@ export class ProvebenchViewer {
 
   /** Move the camera to a standard view of the model as it is now; 'current' keeps the direction. */
   fit(view: ViewName | 'current' = 'iso', animate = true): void {
+    this.fitted = true;
     const { center, radius } = this.extent();
     const dir =
       view === 'current'
@@ -1500,6 +1505,8 @@ export class ProvebenchViewer {
     this.camera.updateProjectionMatrix();
     this.els.leaders.setAttribute('viewBox', `0 0 ${w} ${h}`);
     this.applyViewOffset();
+    // A pane or window that changes size keeps the whole model in view, unless the camera was moved.
+    if (this.fitted && this.scene && !this.anim && !this.root.classList.contains('pb-touring')) this.fit('current', false);
   }
 
   private viewW = 0;

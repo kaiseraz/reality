@@ -17,16 +17,25 @@ import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
 /** Plays a script per bot: each call returns the next step of that bot's script. */
 class ScriptedModel implements AgentModel {
   readonly name = 'scripted';
-  readonly calls: { bot: string; messages: AgentMessage[] }[] = [];
+  readonly calls: { bot: string; messages: AgentMessage[]; system: string; tools: string[] }[] = [];
   private readonly scripts = new Map<string, ((m: AgentMessage[]) => Block[])[]>();
 
   script(bot: string, steps: ((m: AgentMessage[]) => Block[])[]) {
     this.scripts.set(bot, [...(this.scripts.get(bot) ?? []), ...steps]);
   }
 
-  async turn(req: { system: string; messages: AgentMessage[] }): Promise<TurnResult> {
+  async turn(req: {
+    system: string;
+    messages: AgentMessage[];
+    tools: { name: string }[];
+  }): Promise<TurnResult> {
     const bot = /^You are (\S+),/.exec(req.system)?.[1] ?? '?';
-    this.calls.push({ bot, messages: req.messages });
+    this.calls.push({
+      bot,
+      messages: req.messages,
+      system: req.system,
+      tools: req.tools.map((t) => t.name),
+    });
     const next = this.scripts.get(bot)?.shift();
     const content = next ? next(req.messages) : [{ type: 'text' as const, text: '[PASS]' }];
     return {
@@ -376,6 +385,11 @@ describe('chats with bots', () => {
     const question = state.messages.find((m) => m.card?.kind === 'question');
     expect(question?.card).toMatchObject({ status: 'open', options: ['Yes', 'No'] });
     expect(question?.botId).toBe(theo.id);
+    // The person is here: the bot may ask, and is told to ask what is theirs to decide.
+    const theoCall = model.calls.find((c) => c.bot === 'Theo');
+    expect(theoCall?.tools).toContain('ask_user');
+    expect(theoCall?.system).toContain('The person is here');
+    expect(theoCall?.system).not.toContain('FULLY AUTONOMOUS');
     expect(state.presence[theo.id]?.state).toBe('waiting');
 
     const answered = await app.inject({

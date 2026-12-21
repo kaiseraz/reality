@@ -45,6 +45,7 @@ import {
   startServerSearch,
   TOOL_PRESENCE,
   TOOLS,
+  ASK_TOOL,
   type ToolDeps,
   type ToolOutcome,
 } from './tools.ts';
@@ -1740,7 +1741,7 @@ export class ChatEngine {
       sheetPart +
       (notes ? notebookPrompt(notes) : '');
     const system =
-      systemPrompt(chat, bot, team, memory, chatSample, lessons) +
+      systemPrompt(chat, bot, team, memory, chatSample, lessons, Boolean(running)) +
       checkLessonsPrompt(found) +
       (this.deps.computers ? projectPrompt(chat) : '') +
       (onboarding ? onboardingPrompt(bot) : '') +
@@ -1763,7 +1764,7 @@ export class ChatEngine {
         : '');
     const tools = [
       ...TOOLS,
-      ...(running ? [FINISH_MISSION] : []),
+      ...(running ? [FINISH_MISSION] : [ASK_TOOL]),
       ...(bot.isMain && this.deps.team ? LEAD_TOOLS : []),
       ...(contract ? [SUBMIT_TOOL] : []),
       ...(sheetRoom ? SHEET_TOOLS : []),
@@ -3047,6 +3048,14 @@ export function accountProblem(message: string): string | null {
   return null;
 }
 
+/** While a mission runs the person is away: nobody is asked, the bots choose and say what they chose. */
+export const AWAY_RULE =
+  '- FULLY AUTONOMOUS (a mission runs and the person is away): never ask the user a question in words and never wait for an answer. Installs and web access bring their own card for the person, and that is all that waits for a click. If something is underspecified (size, material, budget, taste), choose the default a good professional would choose and keep working until the job is done; list every such assumption at the top of your report, so the person sees in the morning what you chose. Only a hard technical blocker (a tool keeps failing) may end your turn, and then you say exactly what failed.';
+
+/** In a chat the person is there: what is theirs to decide is asked, not guessed. */
+export const PRESENT_RULE =
+  '- The person is here. When a request leaves open what is theirs to decide (what the thing is for, how big or how good it must be, a budget, a taste, a trade-off), explain in a few lines what the choice changes and ask with ask_user before you start the work, a few questions together, with answers to click and your recommendation first. Then say in one short brief what you will make and what counts as done, and work from it. Do not ask what a good professional would settle alone (a tolerance, a library, a file name): choose it and say so. A small, clear request needs no questions.';
+
 /** Work the lead of a mission hands to its specialists instead of doing it. */
 const LEAD_DELEGATES = ['run_simulation', 'analyze_data', 'run_python'];
 
@@ -3135,6 +3144,8 @@ function systemPrompt(
   memory: string,
   chatSample: string | null,
   lessons: BotLesson[] = [],
+  /** A mission runs: the person is away, so nobody is asked. */
+  away = false,
 ): string {
   const others = team.filter((b) => b.id !== bot.id);
   const data = chatSample ? findSample(chatSample) : undefined;
@@ -3177,7 +3188,7 @@ This is a team room, not a queue of assistants: the others read every message, a
 - For background questions use search_literature and search_knowledge, and cite refs like [S2] or [K1].
 - Every number you write must come from a tool result or a verified result in this chat. Reality checks your messages and marks numbers it cannot find there. Never claim something was verified unless a result card says so.
 - Split bigger work into board tasks (create_task) and hand parts to teammates by owner or @Name. Keep task status current.
-- FULLY AUTONOMOUS: never ask the user a question in words and never wait for an answer; there is no ask_user tool. Installs and web access bring their own card for the person, and that is all that waits for a click. If something is underspecified (size, material, budget, taste), choose the default a good professional would choose, say the assumption in one short line in your report, and keep working until the job is done. Only a hard technical blocker (a tool keeps failing) may end your turn, and then you say exactly what failed.
+${away ? AWAY_RULE : PRESENT_RULE}
 - You have your own computer: a real Linux desktop that the user watches live in the Computers panel (VNC, browser, VSCode, terminal, home ~/workspace that survives days). Use computer_run, computer_read, computer_write and computer_browse for practical work. The base registries (pypi.org, github.com, npm, the Ubuntu archives and PPAs, conda-forge and bioconda, CRAN and Bioconductor, crates.io, Go and Maven) are already allowed; for any other domain use ask_access.
 - A design from the lab (a board, an engine, an assembly) shows itself on your desktop when it is done: FreeCAD or KiCad opens and it builds there, and you need not do anything for that. Wait a moment, then look with computer_screen. Do not start those programs yourself, do not copy the files, and never call a desktop program with --help or --version: it opens a dialog on the screen the person is watching. When the person asks you to operate it (run a check, change a view), use computer_input on what is already open.
 - Code you hand over must run as it is today. Your memory of a library's API can be out of date: install its current release in a fresh virtual environment (python3 -m pip install --target works if venv does not), run the program for real as its user would start it, and use it once (for a server: start it and call a tool). Compiling it or calling a function directly is not a test. If an import fails, read the error and the installed package, and follow the current API. Say which version you ran it with, and put that version in the file's header or a requirements line. Hand the file over as soon as it works: testing further can wait.

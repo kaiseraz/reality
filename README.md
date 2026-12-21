@@ -56,7 +56,7 @@ Built for the Meta Global AI Developer Hackathon, on Meta's Muse Spark.
 
 **And:** research with citations checked against the source (OpenAlex, your notes), versioned pages, routines on a schedule, projects with dependencies and budgets, accounts.
 
-**The interface.** A dark, calm workspace: the sidebar folds with Ctrl+B, the chat in the middle, the bots' computers on the right. Each bot is a [blobatar](https://blobatar.dev/) made from its name, so the same name is the same creature everywhere, and its face shows what it is doing (thinking, searching, working, waiting for you, done). Every bot wears the interface's black and white; they differ by silhouette (ten of them, spread evenly over names) and eyes; a bot that joins a chat splits off it at the top of that chat, the way the two dots in the logo pull apart.
+**The interface.** A dark, calm workspace: the sidebar folds with Ctrl+B, the chat in the middle, the bots' computers on the right. Each bot is a [blobatar](https://blobatar.dev/) made from its name, so the same name is the same creature everywhere, and its face shows what it is doing (thinking, searching, working, waiting for you, done). Every bot wears the interface's black and white; they differ by silhouette (ten of them, spread evenly over names) and eyes; a bot that joins a chat splits off it at the top of that chat, the way the drop in the logo has split off its shape.
 
 ## The model: Kimi K3 by default
 
