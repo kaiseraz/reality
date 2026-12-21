@@ -217,7 +217,7 @@ export function sheetPrompt(lines: string[]): string {
 
 # Team sheet (the numbers this team's parts hang on)
 ${lines.length ? lines.join('\n') : '- empty so far'}
-Build on these values exactly; when you need one that is not here, ask its owner by @Name to share it. When you produce a value someone else builds on, share_values it with the lab task that computed it. A value marked CHANGED moved after you last shared: check that your work still fits it.`;
+Build on these values exactly; when you need one that is not here, ask its owner by @Name to share it. When you produce a value someone else builds on, share_values it with the lab task that computed it. A value marked CHANGED moved after you last shared: check that your work still fits it. When you draw a part on the bench, name the sheet values it is built to (sheet: [...]) and draw each with from_sheet, so the check measures the drawing against the calculation.`;
 }
 
 /** Runs a sheet tool; undefined when the name is not one. */

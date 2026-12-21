@@ -54,6 +54,7 @@ import {
   WINDOWS_COMMAND,
 } from '../computer/desktop-input.ts';
 import { alreadyShown, desktopReady, LabDesktop, KICAD_MENUS_BACK } from '../lab/desktop.ts';
+import type { TeamSheet } from '../team/sheet.ts';
 import type { ToolSpec } from './model.ts';
 import type { Chat, ChatStore } from './store.ts';
 
@@ -1020,6 +1021,8 @@ export interface ToolDeps extends AttachDeps {
   equipment?: EquipmentService;
   /** What the team knows, about the person and the work, and each bot's own lasting notes. */
   teamMemory?: TeamMemory;
+  /** The room's team sheet: the numbers a bench run draws to. */
+  sheet?: TeamSheet;
   /** Where a bot's lessons are kept across its jobs. */
   bots?: BotService;
   /** Chip rule packs bots write from datasheets for the electrical check. */
@@ -1144,7 +1147,7 @@ export async function runTool(
         raw = part;
       }
       if (engine.name === 'provebench') {
-        const bench = await benchInputs(deps, bot, raw);
+        const bench = await benchInputs(deps, bot, raw, chat.id);
         if (typeof bench === 'string') return { text: bench, isError: true };
         raw = bench;
       }
@@ -2412,10 +2415,27 @@ export async function benchInputs(
   deps: ToolDeps,
   bot: { id: string; name: string },
   raw: unknown,
+  chatId?: string,
 ): Promise<unknown> {
   if (!raw || typeof raw !== 'object') return raw;
   const p: Record<string, unknown> = { ...(raw as Record<string, unknown>), who: bot.name };
   delete p._files;
+  delete p._sheet;
+  const keys = Array.isArray(p.sheet) ? p.sheet.map(String) : [];
+  if (keys.length > 0) {
+    if (!deps.sheet || !chatId) return 'There is no team sheet in this chat: leave sheet out.';
+    const entries = await deps.sheet.list(chatId);
+    const rows = [];
+    for (const key of keys) {
+      const e = entries.find((x) => x.key === key);
+      if (!e)
+        return `"${key}" is not on the team sheet. On it: ${entries.map((x) => x.key).join(', ') || 'nothing yet'}. Ask whoever computes it to share_values first.`;
+      if (typeof e.value !== 'number')
+        return `"${key}" on the team sheet is not a number (${String(e.value)}): a drawing needs a dimension.`;
+      rows.push({ key, value: e.value, unit: e.unit, checked: e.checked, version: e.version });
+    }
+    p._sheet = rows;
+  }
   const libs = Array.isArray(p.libraries) ? p.libraries.map(String) : [];
   if (libs.length > 0) {
     const got = await deps.libraries?.mountsFor(libs);

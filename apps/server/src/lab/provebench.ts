@@ -31,6 +31,24 @@ const PARAMS = z
     files: z.array(z.string().min(1).max(400)).max(8).default([]),
     /** Filled in by run_simulation from `files`. */
     _files: z.array(benchFile).max(8).optional(),
+    /** Keys of the room's team sheet this bench draws to: the dimensions the calculations gave. */
+    sheet: z
+      .array(z.string().regex(/^[A-Za-z][A-Za-z0-9_.-]{0,59}$/))
+      .max(40)
+      .default([]),
+    /** Filled in by run_simulation from `sheet`: the values as the sheet holds them now. */
+    _sheet: z
+      .array(
+        z.object({
+          key: z.string(),
+          value: z.number(),
+          unit: z.string().max(40),
+          checked: z.boolean(),
+          version: z.number().int(),
+        }),
+      )
+      .max(40)
+      .optional(),
     /** Who works at the bench, for the live feed: filled in with the bot's name. */
     who: z.string().max(80).optional(),
   })
@@ -47,12 +65,26 @@ for f in P.get("_files") or []:
         out.write(f["text"])
 
 bench = Bench(P["title"], P.get("description") or "")
+# The numbers the team computed, as the team sheet holds them: a dimension drawn with
+# from_sheet carries the computed value as its claim, so the bench measures the drawing against
+# the calculation, and the check measures it again on the mesh.
+SHEET_ROWS = {e["key"]: e for e in P.get("_sheet") or []}
+SHEET = {k: e["value"] for k, e in SHEET_ROWS.items()}
+DRAWN = {}
+def from_sheet(key, label, kind, refs, **kw):
+    if key not in SHEET:
+        raise KeyError('"%s" is not among the sheet values this bench asked for (sheet=[...]): %s' % (key, ", ".join(SHEET) or "none"))
+    value = float(SHEET[key])
+    kw.setdefault("tolerance", max(abs(value) * 1e-3, 0.01))
+    a = bench.annotate(label, kind, refs, claim=value, note=("from the team sheet: %s" % key), **kw)
+    DRAWN.setdefault(key, []).append(a)
+    return a
 live = bench.live("/output", who=P.get("who") or "Bot")
 script = "/tmp/bench_script.py"
 with open(script, "w", encoding="utf-8") as f:
     f.write(P["script"])
 try:
-    runpy.run_path(script, init_globals={"bench": bench, "live": live, "INPUTS": INPUTS}, run_name="__provebench__")
+    runpy.run_path(script, init_globals={"bench": bench, "live": live, "INPUTS": INPUTS, "SHEET": SHEET, "from_sheet": from_sheet}, run_name="__provebench__")
 except BaseException as e:
     live.fail("Stopped: %s" % e)
     raise
@@ -60,8 +92,29 @@ scene = live.done("%s: built and checked" % bench.title)
 
 s = scene["checks"]["summary"]
 items = scene["checks"]["items"]
-write_csv("result.csv", ["check", "status", "method", "detail"],
-          [[i.get("title", i["id"]), "passed" if i["ok"] else "failed", i.get("method", ""), i.get("detail", "")] for i in items])
+# Each sheet value against the drawing: drawn at all, and the kernel's measurement within its tolerance.
+sheet = []
+for key, e in SHEET_ROWS.items():
+    drawn = DRAWN.get(key) or []
+    worst = None
+    for a in drawn:
+        off = None if a.kernel is None else abs(a.kernel - float(e["value"]))
+        if worst is None or off is None or (worst[1] is not None and off > worst[1]): worst = (a, off)
+    if worst is None: status, measured, ann = "not drawn", None, None
+    else:
+        ann, off = worst
+        measured = ann.kernel
+        status = "matches" if off is not None and off <= ann.tolerance else "off"
+    sheet.append({"key": key, "value": float(e["value"]), "unit": e["unit"], "checked": bool(e["checked"]), "version": e["version"],
+                  "annotation": ann.id if ann else None, "label": ann.label if ann else None, "measured": measured,
+                  "tolerance": ann.tolerance if ann else None, "status": status})
+rows_out = [[i.get("title", i["id"]), "passed" if i["ok"] else "failed", i.get("method", ""), i.get("detail", "")] for i in items]
+for r in sheet:
+    rows_out.append(["Sheet: %s = %g %s" % (r["key"], r["value"], r["unit"]), "passed" if r["status"] == "matches" else "failed",
+                     "dimension drawn from the team sheet, measured on the model",
+                     "%s: %s%s" % (r["label"] or "not drawn", r["status"], "" if r["measured"] is None else " (measured %g)" % r["measured"])
+                     + ("" if r["checked"] else "; the sheet value is only claimed, no checked lab task reports it")])
+write_csv("result.csv", ["check", "status", "method", "detail"], rows_out)
 labels = [a for a in scene["annotations"] if a.get("kind") != "note"]
 summary({
     "title": bench.title,
@@ -73,9 +126,15 @@ summary({
     "mismatch": s.get("mismatch", 0),
     "unconfirmed": s.get("unconfirmed", 0),
     "kinds": sorted(k for k in scene if k not in ("format", "title", "description", "parts", "annotations", "checks", "files", "groups", "explode", "units", "notes")),
-    "failed": [i.get("title", i["id"]) for i in items if not i["ok"]][:20],
+    "failed": ([i.get("title", i["id"]) for i in items if not i["ok"]] + ["sheet %s %s" % (r["key"], r["status"]) for r in sheet if r["status"] != "matches"])[:20],
+    "sheet": sheet,
+    "sheet_matched": sum(r["status"] == "matches" for r in sheet),
+    "sheet_off": [r["key"] for r in sheet if r["status"] != "matches"],
 })
 print("%s: %d parts, %d labels; checks %d passed, %d failed" % (bench.title, len(scene["parts"]), len(labels), s["passed"], s["failed"]))
+for r in sheet:
+    if r["status"] != "matches":
+        print("  sheet: %s = %g %s is %s in the drawing%s" % (r["key"], r["value"], r["unit"], r["status"], "" if r["measured"] is None else " (measured %g)" % r["measured"]))
 for i in items:
     if not i["ok"]:
         print("  failed: %s: %s" % (i.get("title", i["id"]), i.get("detail", "")))
@@ -86,7 +145,7 @@ export const PROVEBENCH_ENGINE: LabEngine = {
   domain: 'cad',
   title: 'Lab bench: build it and measure every number twice',
   description:
-    'The lab bench: write Python that fills `bench` (build123d on OpenCascade for solids) and write onto it the numbers you claim; the bench measures each one twice (on the exact B-rep, and again on the mesh by fitting, sharing no code) and shows the work live in 3D: with your computer on, in Provebench on your desktop (its icon opens it again), the bundle files landing in ~/workspace/lab/<bench>/ where FreeCAD can open the STEP; otherwise in a lab window beside the computers. A claim is green only when both measurements agree with it. Script globals: bench, live (live.say("what you do now"), live.preview("step done")), INPUTS (folder with the files you named). Solids: from build123d import *; bench.add("name", solid, group="…", material="aluminium"); bench.annotate("Bore", "diameter", [face], claim=18.0) with a face from bench.face("name", type="cylinder", near=[x,y,z], radius=9) (bench.faces("name") lists them); kinds: "diameter", "radius", "distance", "angle", "length" (with axis="x"), "volume", "mass", "count". Other numbers: bench.twice("id", "title", value_a, value_b, method_a="…", method_b="…", claim=0.925) with two methods that share no code. Ready kinds: from provebench.drawing import Drawing (production drawing from the 3D model, every dimension measured), from provebench.buildplan import BuildPlan (the build plan of an assembly as one PDF: cover, parts list, assembly steps in the order of bench.explode with item balloons, and a production drawing of every kind of part: BuildPlan(bench, title="…", number="RK-100").build(), after giving each part an explode direction and order; a part built step by step with from provebench.history import History (h.extrude(Plane.XY * Circle(r), 6, label="Blank"), h.extrude(sketch, -6, cut=True, label="Bore"), h.revolve(profile_face), h.add/cut/keep(solid); bench.add("id", h, ...)) gets sheets showing how it is made, each step checked; sub-assemblies nest with bench.group("engine", name="Engine", parent="aft", explode=(0, 0, -1), distance=200), and the plan then builds the deepest first and lists the product structure), from provebench import standard as S (ISO screws, nuts, washers, O-rings, flanges, bent tubes, valves, regulators, standoffs, eyebolts as named Histories; S.fasten(bench, "prefix", points, size="M5", length=16, grip=8, axes=[...]) bolts a whole pattern, every screw needing a real hole), from provebench.pcb import Board, qfn, passive, connector, crystal (multilayer board, placed, routed, checked twice, KiCad file), from provebench.flex import Flex, Stackup (flex circuit with bend zones, IPC-2223 radii, flat pattern, IDF and KiCad), and molecules, simulations, circuits (ngspice), optics, data, quantum circuits, orbits, assemblies and missions (provebench.molecule, sim, circuit, optics, data, quantum, orbit, assembly, mission). libraries: ids from get_library, importable in the script. files: STEP, BREP or other text files on your computer (e.g. a part you drew in FreeCAD), copied into INPUTS: from build123d import import_step; part = import_step(INPUTS + "/part.step"). Reports parts, labels, checks passed and failed, and names every failed check. Not covered: whether the part is a good design or the board works on a bench; the bench checks that every number written is what the model has.',
+    'The lab bench: write Python that fills `bench` (build123d on OpenCascade for solids) and write onto it the numbers you claim; the bench measures each one twice (on the exact B-rep, and again on the mesh by fitting, sharing no code) and shows the work live in 3D: with your computer on, in Provebench on your desktop (its icon opens it again), the bundle files landing in ~/workspace/lab/<bench>/ where FreeCAD can open the STEP; otherwise in a lab window beside the computers. A claim is green only when both measurements agree with it. Script globals: bench, live (live.say("what you do now"), live.preview("step done")), INPUTS (folder with the files you named), SHEET and from_sheet: name the team-sheet values the part is built to in sheet: ["body_diameter_mm", ...] and draw each with from_sheet(key, label, kind, refs) (bench.annotate with the sheet value as its claim, e.g. from_sheet("body_diameter_mm", "Body OD", "diameter", [face])); the check measures every one again on the mesh, so a drawing that is not the calculation, or a value never drawn, fails. Solids: from build123d import *; bench.add("name", solid, group="…", material="aluminium"); bench.annotate("Bore", "diameter", [face], claim=18.0) with a face from bench.face("name", type="cylinder", near=[x,y,z], radius=9) (bench.faces("name") lists them); kinds: "diameter", "radius", "distance", "angle", "length" (with axis="x"), "volume", "mass", "count". Other numbers: bench.twice("id", "title", value_a, value_b, method_a="…", method_b="…", claim=0.925) with two methods that share no code. Ready kinds: from provebench.drawing import Drawing (production drawing from the 3D model, every dimension measured), from provebench.buildplan import BuildPlan (the build plan of an assembly as one PDF: cover, parts list, assembly steps in the order of bench.explode with item balloons, and a production drawing of every kind of part: BuildPlan(bench, title="…", number="RK-100").build(), after giving each part an explode direction and order; a part built step by step with from provebench.history import History (h.extrude(Plane.XY * Circle(r), 6, label="Blank"), h.extrude(sketch, -6, cut=True, label="Bore"), h.revolve(profile_face), h.add/cut/keep(solid); bench.add("id", h, ...)) gets sheets showing how it is made, each step checked; sub-assemblies nest with bench.group("engine", name="Engine", parent="aft", explode=(0, 0, -1), distance=200), and the plan then builds the deepest first and lists the product structure), from provebench import standard as S (ISO screws, nuts, washers, O-rings, flanges, bent tubes, valves, regulators, standoffs, eyebolts as named Histories; S.fasten(bench, "prefix", points, size="M5", length=16, grip=8, axes=[...]) bolts a whole pattern, every screw needing a real hole), from provebench.pcb import Board, qfn, passive, connector, crystal (multilayer board, placed, routed, checked twice, KiCad file), from provebench.flex import Flex, Stackup (flex circuit with bend zones, IPC-2223 radii, flat pattern, IDF and KiCad), and molecules, simulations, circuits (ngspice), optics, data, quantum circuits, orbits, assemblies and missions (provebench.molecule, sim, circuit, optics, data, quantum, orbit, assembly, mission). libraries: ids from get_library, importable in the script. files: STEP, BREP or other text files on your computer (e.g. a part you drew in FreeCAD), copied into INPUTS: from build123d import import_step; part = import_step(INPUTS + "/part.step"). Reports parts, labels, checks passed and failed, and names every failed check. Not covered: whether the part is a good design or the board works on a bench; the bench checks that every number written is what the model has.',
   params: PARAMS as unknown as z.ZodType<Record<string, unknown>>,
   requires: [],
   check: 'provebench_verified',
@@ -140,9 +199,26 @@ else:
     for key, mine in (("checks_passed", s["passed"]), ("checks_failed", s["failed"])):
         if claim.get(key) != mine:
             mismatches.append({"problem": key, "reported": claim.get(key), "recomputed": mine})
+    # Drawn against the calculation: every sheet value the bench asked for is a label on the
+    # model whose mesh measurement is the sheet value, within the label's tolerance.
+    anns = {a["id"]: a for a in scene.get("annotations", [])}
+    reported = {r["key"]: r for r in claim.get("sheet") or []}
+    for e in P.get("_sheet") or []:
+        r = reported.get(e["key"])
+        a = anns.get((r or {}).get("annotation") or "")
+        if a is None:
+            mismatches.append({"problem": "sheet value not drawn", "key": e["key"], "value": e["value"]}); continue
+        got = a.get("mesh") if a.get("mesh") is not None else a.get("kernel")
+        tol = float(a.get("tolerance") or max(abs(float(e["value"])) * 1e-3, 0.01))
+        if got is None or abs(float(got) - float(e["value"])) > tol * 1.5:
+            mismatches.append({"problem": "drawn dimension is not the computed one", "key": e["key"], "sheet": e["value"], "drawn": got, "label": a.get("label")})
+        elif r.get("status") != "matches":
+            mismatches.append({"problem": "the step called a matching dimension off", "key": e["key"], "reported": r.get("status")})
     failed = [i.get("title", i["id"]) for i in scene["checks"]["items"] if not i["ok"]]
     verdict(not mismatches, s["passed"] + s["failed"], 0.0, mismatches + [{"failed_check": f} for f in failed[:5]],
-            "Bundle measured again from its files: %d checks passed, %d failed%s" % (
-                s["passed"], s["failed"], ("; failed: " + "; ".join(failed[:5])) if failed else ""))
+            "Bundle measured again from its files: %d checks passed, %d failed%s%s%s" % (
+                s["passed"], s["failed"], ("; failed: " + "; ".join(failed[:5])) if failed else "",
+                ("; %d sheet values measured against the drawing" % len(P.get("_sheet") or [])) if P.get("_sheet") else "",
+                "".join("; %s: %s" % (m["problem"], m.get("key", "")) for m in mismatches if "problem" in m)))
 `,
 };

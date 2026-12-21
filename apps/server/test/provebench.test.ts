@@ -85,6 +85,56 @@ describe('the lab bench (spec)', () => {
   });
 });
 
+describe('the bench draws to the team sheet (spec)', () => {
+  const entry = (key: string, value: number | string, checked = true) => ({
+    key,
+    value,
+    unit: 'mm',
+    note: '',
+    botId: 'b2',
+    taskId: null,
+    checked,
+    version: 2,
+    updatedAt: '',
+  });
+  const deps = {
+    sheet: {
+      list: async () => [entry('bore_mm', 18), entry('motor', 'G80', false)],
+    },
+  } as unknown as ToolDeps;
+  const bot = { id: 'b1', name: 'Volta' };
+
+  it('brings the sheet values it names, as the sheet holds them now', async () => {
+    const got = (await benchInputs(
+      deps,
+      bot,
+      {
+        title: 'Plate',
+        script: 'pass',
+        sheet: ['bore_mm'],
+        _sheet: [{ key: 'bore_mm', value: 99, unit: 'mm', checked: true, version: 1 }],
+      },
+      'chat-1',
+    )) as Record<string, unknown>;
+    // A value pasted by the bot is replaced by the sheet's own.
+    expect(got._sheet).toEqual([
+      { key: 'bore_mm', value: 18, unit: 'mm', checked: true, version: 2 },
+    ]);
+    expect(engine().params.safeParse(got).success).toBe(true);
+  });
+
+  it('refuses a key not on the sheet, a value that is not a number, and a chat without one', async () => {
+    const run = (sheet: string[], d = deps, chat = 'chat-1') =>
+      benchInputs(d, bot, { title: 'A', script: 'x', sheet }, chat);
+    expect(await run(['wall_mm'])).toMatch(
+      /"wall_mm" is not on the team sheet.*bore_mm.*share_values/,
+    );
+    expect(await run(['motor'])).toMatch(/not a number/);
+    expect(await run(['bore_mm'], {} as ToolDeps)).toMatch(/no team sheet/);
+    expect(await run(['bore_mm'], deps, '')).toMatch(/no team sheet/);
+  });
+});
+
 describe.skipIf(!hasImage)('the lab bench (database, provebench image)', () => {
   let runtime: Runtime;
   let presets: LabPresets;
@@ -170,6 +220,57 @@ describe.skipIf(!hasImage)('the lab bench (database, provebench image)', () => {
       await app.close();
     }
   }, 600_000);
+
+  /** The plate's bore drawn from the sheet: the calculation said bore_mm. */
+  const SHEET_PLATE = `
+from build123d import Box, Cylinder, Pos
+bench.add("plate", Box(60, 40, 8) - Cylinder(9, 8), group="plate", material="aluminium")
+bore = bench.face("plate", type="cylinder", near=[9, 0, 0], radius=9)
+from_sheet("bore_mm", "Bore", "diameter", [bore])
+`;
+  const sheetRow = (value: number) => ({
+    key: 'bore_mm',
+    value,
+    unit: 'mm',
+    checked: true,
+    version: 1,
+  });
+
+  it('a dimension drawn from the team sheet is measured against it, twice', async () => {
+    const { s, sim, checks } = await build({
+      title: 'Plate',
+      script: SHEET_PLATE,
+      sheet: ['bore_mm'],
+      _sheet: [sheetRow(18)],
+    });
+    expect(sim?.status, sim?.detail).toBe('done');
+    expect(s).toMatchObject({ sheet_matched: 1, sheet_off: [] });
+    expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
+    expect(checks[0]?.detail).toMatch(/1 sheet values measured against the drawing/);
+  }, 600_000);
+
+  it('a drawing that is not the calculation fails its check, and so does one never drawn', async () => {
+    // The sheet says 20 mm; the plate was drawn with an 18 mm bore.
+    const off = await build({
+      title: 'Plate',
+      script: SHEET_PLATE,
+      sheet: ['bore_mm'],
+      _sheet: [sheetRow(20)],
+    });
+    expect(off.s).toMatchObject({ sheet_matched: 0, sheet_off: ['bore_mm'] });
+    expect(off.checks[0]?.status).toBe('failed');
+    expect(off.checks[0]?.detail).toMatch(/drawn dimension is not the computed one/);
+    // Asked for, never drawn.
+    const missing = await build({
+      title: 'Plate',
+      script: plate(18, 60),
+      sheet: ['bore_mm'],
+      _sheet: [sheetRow(18)],
+    });
+    expect(missing.s).toMatchObject({ sheet_off: ['bore_mm'] });
+    expect(missing.checks[0]?.status).toBe('failed');
+    expect(missing.checks[0]?.detail).toMatch(/sheet value not drawn/);
+  }, 900_000);
 
   it('catches a wrong number, and the check confirms the failure it reported', async () => {
     const { s, sim, checks } = await build({ title: 'Plate', script: plate(18, 62) });
