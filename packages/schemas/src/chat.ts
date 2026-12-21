@@ -93,6 +93,40 @@ export type ContractCheck = z.infer<typeof ContractCheck>;
 
 export type ContractStatus = 'active' | 'review' | 'met' | 'failed' | 'released';
 
+/**
+ * One thing that must hold when the work is done, as a value a checked lab task reports: "the
+ * stability margin is 1 to 2 calibres" is stability_cal with min 1 and max 2.
+ */
+export const BriefCriterion = z
+  .object({
+    /** The result value, as the lab task names it (e.g. apogee_m, stability_cal). */
+    field: z.string().trim().min(1).max(80),
+    min: z.number().finite().optional(),
+    max: z.number().finite().optional(),
+    target: z.number().finite().optional(),
+    tolerancePercent: z.number().nonnegative().max(1000).optional(),
+    /** What it means, in the person's words ("flies stable"). */
+    note: z.string().trim().min(1).max(200),
+  })
+  .strict()
+  .refine((c) => c.min !== undefined || c.max !== undefined || c.target !== undefined, {
+    message: 'a criterion needs min, max or target: something a number can meet',
+  });
+export type BriefCriterion = z.infer<typeof BriefCriterion>;
+
+/**
+ * The project brief: what the person and the lead agreed before anyone builds. What it is for,
+ * what counts as done (as values a checked lab task reports), the limits, and what the lead
+ * assumed. The person confirms it with the team; the team is judged against it.
+ */
+export const ProjectBrief = z.object({
+  purpose: z.string().trim().min(1).max(500),
+  done: z.array(BriefCriterion).min(1).max(10),
+  limits: z.array(z.string().trim().min(1).max(200)).max(10).default([]),
+  assumptions: z.array(z.string().trim().min(1).max(200)).max(10).default([]),
+});
+export type ProjectBrief = z.infer<typeof ProjectBrief>;
+
 /** One specialist in a team proposal (a new bot, or a resting one hired again). */
 export const TeamMember = z.object({
   name: z.string().trim().min(1).max(40),
@@ -191,6 +225,8 @@ export type ChatCard =
       kind: 'team';
       goal: string;
       members: TeamMember[];
+      /** What the work is for and when it is done; confirmed by hiring the team. */
+      brief?: ProjectBrief;
       status: 'open' | 'hired' | 'declined';
     }
   /** A specialist's contract: what to deliver and how code decides that it is done. */

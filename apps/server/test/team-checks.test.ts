@@ -5,7 +5,14 @@ import type { BotComputers } from '../src/computer/computers.ts';
 import { describeCheck, inProjectFolder, weakCheck } from '../src/team/team.ts';
 import { EXPERTS } from '../src/team/experts.ts';
 import { dependencyProblem, teamTool, type TeamToolDeps } from '../src/team/tools.ts';
+import { briefLines, briefPrompt, briefStatus, hiredBrief } from '../src/team/brief.ts';
 import { TeamMember } from '@reality/schemas';
+
+/** A brief as a lead writes it after asking the person. */
+const BRIEF = {
+  purpose: 'Works as the person asked',
+  done: [{ field: 'score', min: 1, note: 'it works' }],
+};
 
 const lead = { id: 'lead', name: 'Reality', isMain: true } as BotView;
 const chat = { id: 'chat-1', ownerId: null } as Chat;
@@ -30,6 +37,7 @@ describe('every contract has a check that code runs', () => {
       computers: computers ? ({} as BotComputers) : null,
     } as unknown as TeamToolDeps;
     const out = await teamTool(deps, { chat, bot: lead, team: [lead] }, 'propose_team', {
+      brief: BRIEF,
       goal: 'A biofuel turbine',
       members: [member(check)],
     });
@@ -94,6 +102,7 @@ describe('a check must test the work, not only find the file', () => {
       computers: {} as BotComputers,
     } as unknown as TeamToolDeps;
     const out = await teamTool(deps, { chat, bot: lead, team: [lead] }, 'propose_team', {
+      brief: BRIEF,
       goal: 'A drone',
       members,
     });
@@ -147,6 +156,7 @@ describe('ready deep-tech experts', () => {
       computers: {} as BotComputers,
     } as unknown as TeamToolDeps;
     const out = await teamTool(deps, { chat, bot: lead, team: [lead] }, 'propose_team', {
+      brief: BRIEF,
       goal: 'A drone',
       members,
     });
@@ -233,6 +243,7 @@ describe('ready deep-tech experts', () => {
       },
     } as unknown as TeamToolDeps;
     const out = await teamTool(deps, { chat, bot: lead, team: [lead] }, 'propose_team', {
+      brief: BRIEF,
       goal: 'A drone',
       members: [
         {
@@ -270,6 +281,7 @@ describe('a new proposal', () => {
       computers: {} as BotComputers,
     } as unknown as TeamToolDeps;
     const out = await teamTool(deps, { chat, bot: lead, team: [lead] }, 'propose_team', {
+      brief: BRIEF,
       goal: 'A drone',
       members: [member({ type: 'command', command: 'python3 check.py' })],
     });
@@ -321,5 +333,98 @@ describe('where a check command runs', () => {
       /^cd '\/home\/gem\/projects\/256ec2a7[^']*' 2>\/dev\/null \|\| cd ~\/workspace/,
     );
     expect(cmd.endsWith('; python3 test_pins.py')).toBe(true);
+  });
+});
+
+describe('the project brief comes before the team', () => {
+  const propose = async (input: Record<string, unknown>, away = false) => {
+    const cards: { kind: string; brief?: unknown }[] = [];
+    const deps = {
+      team: { roster: async () => [] },
+      store: {
+        add: async (_c: string, m: { card: { kind: string } }) => void cards.push(m.card),
+        messages: async () => [],
+      },
+      computers: null,
+    } as unknown as TeamToolDeps;
+    const out = await teamTool(deps, { chat, bot: lead, team: [lead], away }, 'propose_team', {
+      goal: 'A rocket that flies well, for a portfolio',
+      members: [member({ type: 'command', command: 'python3 check.py' })],
+      ...input,
+    });
+    return { out, cards };
+  };
+
+  it('refuses a team without a brief while the person is here, and says to ask first', async () => {
+    const { out, cards } = await propose({});
+    expect(out?.isError).toBe(true);
+    expect(out?.text).toContain('ask_user');
+    expect(cards).toEqual([]);
+  });
+
+  it('refuses a brief whose "done" no number can meet', async () => {
+    const { out } = await propose({
+      brief: { purpose: 'Flies well', done: [{ field: 'stability_cal', note: 'stable' }] },
+    });
+    expect(out?.isError).toBe(true);
+    expect(out?.text).toMatch(/min, max or target/);
+  });
+
+  it('puts the brief on the team card, where hiring confirms it', async () => {
+    const brief = {
+      purpose: 'A rocket that flies well, for a portfolio',
+      done: [
+        { field: 'stability_cal', min: 1, max: 2, note: 'flies stable' },
+        { field: 'apogee_m', target: 800, tolerancePercent: 10, note: 'about 800 m high' },
+      ],
+      limits: ['about 2000 EUR'],
+      assumptions: ['a certified solid motor'],
+    };
+    const { out, cards } = await propose({ brief });
+    expect(out?.isError, out?.text).toBeFalsy();
+    expect(cards[0]).toMatchObject({ kind: 'team', brief });
+  });
+
+  it('lets a mission (the person away) hire without one: its criteria are the brief', async () => {
+    const { out, cards } = await propose({}, true);
+    expect(out?.isError, out?.text).toBeFalsy();
+    expect(cards[0]?.brief).toBeUndefined();
+  });
+});
+
+describe('the brief is judged by checked lab results', () => {
+  const brief = {
+    purpose: 'A rocket that flies well',
+    done: [
+      { field: 'stability_cal', min: 1, max: 2, note: 'flies stable' },
+      { field: 'apogee_m', target: 800, tolerancePercent: 10, note: 'about 800 m' },
+      { field: 'descent_m_s', max: 6, note: 'lands softly' },
+    ],
+    limits: [],
+    assumptions: [],
+  };
+  const evidence = [
+    { id: 'B1', stepId: 'task-1/sim', values: { stability_cal: 1.4, apogee_m: 950 } },
+  ];
+
+  it('meets, misses and leaves open each criterion by the newest checked value', () => {
+    const r = briefStatus(brief, evidence);
+    expect(r.map((x) => x.status)).toEqual(['met', 'missed', 'open']);
+    expect(r[1]).toMatchObject({ actual: 950, evidenceId: 'B1' });
+  });
+
+  it('shows the lead which criteria are met, and the specialists what to report', () => {
+    expect(briefLines(brief, evidence)[0]).toContain('1 of 3 met');
+    expect(briefLines(brief, evidence)[2]).toContain('apogee_m = 800 ± 10 % (about 800 m): missed');
+    expect(briefPrompt(brief)).toContain('descent_m_s ≤ 6 (lands softly)');
+  });
+
+  it('is the brief of the hired team, not of a declined proposal', () => {
+    const msg = (status: string, purpose: string) =>
+      ({
+        card: { kind: 'team', status, goal: 'x', members: [], brief: { ...brief, purpose } },
+      }) as never;
+    expect(hiredBrief([msg('hired', 'first'), msg('declined', 'second')])?.purpose).toBe('first');
+    expect(hiredBrief([msg('open', 'only')])).toBeUndefined();
   });
 });

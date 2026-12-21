@@ -60,6 +60,11 @@ class TeamModel implements AgentModel {
         : !seen.includes('Proposed.')
           ? call('propose_team', {
               goal: 'Design a small turbofan and check it against the literature',
+              brief: {
+                purpose: 'A small turbofan, checked against the literature',
+                done: [{ field: 'thrust_kN', min: 1, note: 'it pushes' }],
+                limits: ['fits on a bench'],
+              },
               members: [
                 {
                   name: 'Ada',
@@ -273,6 +278,9 @@ describe('the lead hires a team under contracts judged by code (database)', () =
     expect(kimSystem).toContain('Every reference engine is named with its source');
     expect(kimSystem).not.toContain('PCB: use run_simulation');
     expect(model.systems['Ada'] ?? '').toContain('PCB: use run_simulation');
+    // The brief the person confirmed by hiring is what every specialist works towards.
+    expect(kimSystem).toContain('# Project brief (agreed with the person)');
+    expect(kimSystem).toContain('thrust_kN ≥ 1 (it pushes)');
   });
 
   it('the person accepts reviewed work; deadlines fail; released bots rest with their record', async () => {

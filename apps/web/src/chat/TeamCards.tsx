@@ -23,6 +23,54 @@ function checkText(c: ContractCheck): string {
 
 const budget = (min: number) => (min < 60 ? `${min} min` : `${Math.round((min / 60) * 10) / 10} h`);
 
+type Brief = NonNullable<TeamCard['brief']>;
+
+/** A criterion of the brief in words: "apogee_m 700–900". */
+function range(c: Brief['done'][number]): string {
+  if (c.target !== undefined)
+    return `= ${c.target}${c.tolerancePercent !== undefined ? ` ± ${c.tolerancePercent} %` : ''}`;
+  if (c.min !== undefined && c.max !== undefined) return `${c.min}–${c.max}`;
+  return c.min !== undefined ? `≥ ${c.min}` : `≤ ${String(c.max)}`;
+}
+
+/** The project brief: what the work is for and when it is done; hiring the team confirms it. */
+function BriefView({ brief }: { brief: Brief }) {
+  return (
+    <div className="team-brief small">
+      <div>
+        <strong>Project brief</strong> <span className="muted">{brief.purpose}</span>
+      </div>
+      <dl className="team-terms">
+        <dt>Done when</dt>
+        <dd>
+          <ul className="plain">
+            {brief.done.map((c) => (
+              <li key={c.field}>
+                {c.note}{' '}
+                <span className="muted">
+                  ({c.field} {range(c)})
+                </span>
+              </li>
+            ))}
+          </ul>
+        </dd>
+        {brief.limits.length > 0 && (
+          <>
+            <dt>Limits</dt>
+            <dd>{brief.limits.join('; ')}</dd>
+          </>
+        )}
+        {brief.assumptions.length > 0 && (
+          <>
+            <dt>Assumed</dt>
+            <dd>{brief.assumptions.join('; ')}</dd>
+          </>
+        )}
+      </dl>
+    </div>
+  );
+}
+
 /** The lead's proposal: who it wants to hire, for what, and how each job is checked. */
 export function TeamProposal({
   card,
@@ -46,6 +94,7 @@ export function TeamProposal({
         </strong>
         <span className="muted small">{card.goal}</span>
       </div>
+      {card.brief && <BriefView brief={card.brief} />}
       <ul className="plain team-members">
         {card.members.map((m) => (
           <li key={m.name}>
@@ -93,7 +142,7 @@ export function TeamProposal({
       {card.status === 'open' && (
         <div className="row">
           <button className="btn-primary" disabled={busy} onClick={() => onAnswer('Hire')}>
-            Hire team
+            {card.brief ? 'Hire team and confirm the brief' : 'Hire team'}
           </button>
           <button disabled={busy} onClick={() => onAnswer('Decline')}>
             Not now

@@ -4625,6 +4625,17 @@ body.resizing iframe {
   margin: 0;
   overflow-wrap: anywhere;
 }
+.team-brief {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.team-brief ul {
+  margin: 0;
+}
 .chat-card.team.open {
   border-color: var(--border-strong);
 }

@@ -87,6 +87,7 @@ import {
   teamTool,
   type TeamToolDeps,
 } from '../team/tools.ts';
+import { briefPrompt, hiredBrief } from '../team/brief.ts';
 import { TeamMember } from '@reality/schemas';
 import { personLanguage, readsEnglish } from './language.ts';
 import { checkFinding, checkLessonsPrompt, type CheckLessons } from '../lab/check-lessons.ts';
@@ -878,6 +879,7 @@ export class ChatEngine {
   /** Posts plan cards and verified results for tasks that bots started. Never two at once. */
   /** What the team tools need: the team, and the forge with this person's lessons. */
   private teamDeps(team: TeamService): TeamToolDeps {
+    const missions = this.deps.missions;
     return {
       team,
       store: this.deps.store,
@@ -887,6 +889,9 @@ export class ChatEngine {
         ((await this.deps.checkLessons?.top(ownerId, 12)) ?? []).map(
           (l) => `${l.domain}: ${l.text}${l.count > 1 ? ` (${l.count}x)` : ''}`,
         ),
+      ...(missions
+        ? { evidence: async (chatId: string) => (await missions.evidence(chatId)).evidence }
+        : {}),
     };
   }
 
@@ -1691,6 +1696,11 @@ export class ChatEngine {
     // for what an autonomous bot may fetch (domains, tool servers that pass inspection).
     if (running?.fullAuto) bot.autonomy = 'autonomous';
     const contract = await this.deps.team?.openContract(chat.id, bot.id);
+    // What the person and the lead agreed: the team works towards it.
+    const brief =
+      this.deps.team && (contract || bot.isMain)
+        ? hiredBrief(await this.deps.store.messages(chat.id).catch(() => []))
+        : undefined;
     const skills = await this.deps.skills?.enabled(chat.ownerId).catch(() => []);
     // A new specialist first equips itself for its field. Without a computer there is nothing
     // to equip: it counts as done, and works as bots always have.
@@ -1756,6 +1766,7 @@ export class ChatEngine {
             .join('\n')}`
         : '') +
       (bot.isMain && this.deps.team ? LEAD_PROMPT : '') +
+      (brief ? briefPrompt(brief) : '') +
       (contract
         ? contractPrompt(
             contract,
@@ -1963,7 +1974,7 @@ export class ChatEngine {
                 (this.deps.team
                   ? await teamTool(
                       this.teamDeps(this.deps.team),
-                      { chat, bot, team },
+                      { chat, bot, team, away: Boolean(running) },
                       b.name,
                       b.input,
                     )
@@ -2736,7 +2747,7 @@ export class ChatEngine {
     }
     const proposed = await teamTool(
       this.teamDeps(team),
-      { chat, bot: lead, team: await this.team(chat) },
+      { chat, bot: lead, team: await this.team(chat), away: true },
       'propose_team',
       { ...input, members },
     );
@@ -3073,6 +3084,7 @@ You are Reality's lead. The user says what they want; you get it done with a tea
 - For hardware jobs: an engineer that designs a PCB needs domains pypi.org, github.com, and the team computers already ship kicad, freecad and cadquery. If a tool is missing, install it (sudo apt-get install -y kicad / freecad, pip install cadquery) and add the setup lines to the contract. The bot will then generate the board (pcb_design) or assembly (design_assembly/rocket_cad) and open it live on its desktop: kicad or freecad - that is what the user sees in the Computers panel like the Astra demo. Always make sure the specialist has the tools it needs so its work is visible.
 - Every other field the same way (biology, chemistry, maps, audio, finance, anything): hire the specialist the field needs and give it the domains of its data sources and a setup line that installs the field's usual program (for example sudo apt-get install -y pymol for protein structures), so its work shows on its computer too. One job may need several fields at once: one specialist each, working in parallel.
 - After hiring: coordinate, unblock, keep everyone within budget. Never call a teammate's work done yourself; only its contract check does. Use results of met contracts, and release teammates you no longer need.
+- Before a team builds, the project brief: when the person is here, ask with ask_user what is theirs to decide (what it is for, how big or how good it must be, limits such as budget, rules and tools at hand), explaining in a line what each choice changes; then propose_team with brief (purpose; done as values a checked lab task reports with their ranges, e.g. stability_cal min 1 max 2; limits; your assumptions). Hiring the team confirms the brief. Judge the work by the brief: team_status shows which of its criteria checked lab results meet.
 - Report the final result to the user and say what was checked and how. When the person asked for something to read (a report, a summary of the team's work), the result is a document: write it yourself with write_page from the teammates' checked results, so it shows in the chat as a document card.`;
 
 function contractPrompt(

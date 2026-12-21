@@ -25,6 +25,12 @@ const job = (name: string, role: string, after: string[] = []) =>
     after,
   });
 
+/** A brief as a lead writes it after asking the person. */
+const BRIEF = {
+  purpose: 'Works as the person asked',
+  done: [{ field: 'score', min: 1, note: 'it works' }],
+};
+
 describe('a team that builds researches first', () => {
   it('gets a researcher when the lead brought none, and every engineer builds on it', () => {
     const team = withResearch('Design a rocket for 15 t to LEO', [
@@ -93,7 +99,7 @@ describe('a team that builds researches first', () => {
         team: [],
       },
       'propose_team',
-      { goal: 'Build me a rocket', members: [job('Ada', 'engineer')] },
+      { goal: 'Build me a rocket', members: [job('Ada', 'engineer')], brief: BRIEF },
     );
     expect(out?.isError, out?.text).toBeFalsy();
     const members = cards[0]?.members ?? [];

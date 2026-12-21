@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { TeamMember, type BotView, type ChatCard } from '@reality/schemas';
+import { ProjectBrief, TeamMember, type BotView, type ChatCard } from '@reality/schemas';
 import type { ToolOutcome } from '../chat/tools.ts';
 import type { ToolSpec } from '../chat/model.ts';
 import type { Chat, ChatStore } from '../chat/store.ts';
@@ -7,6 +7,8 @@ import { normalizeDomain, type BotComputers } from '../computer/computers.ts';
 import { describeCheck, TeamError, weakCheck, type TeamService } from './team.ts';
 import { expertByKey } from './experts.ts';
 import { withResearch } from './research.ts';
+import { briefLines, hiredBrief } from './brief.ts';
+import type { Evidence } from '../verification/criteria.ts';
 import type { ExpertForge } from './forge.ts';
 
 /**
@@ -149,7 +151,7 @@ export const LEAD_TOOLS: ToolSpec[] = [
   {
     name: 'propose_team',
     description:
-      'Proposes specialists for a job the user gave you. The user hires the team once with a card; then every specialist works under a contract that code checks. One specialist per part of the job that stands on its own: one when one is enough, ten when the job has ten parts; each with one clear deliverable on its own computer. Reality forges each specialist for its job: name the job precisely (mission, deliverable, check); a sketch of its expertise is welcome but not needed. Reuse resting bots with a good record (see team_status) via reuseBotId. A team that builds something researches first: a researcher writes the dossier (real designs of this kind with their figures, requirements, key numbers with sources, risks) and every engineer builds on it; Reality adds one when you leave it out.',
+      'Proposes specialists for a job the user gave you, with the project brief: what it is for, when it is done (values a checked lab task reports, with their ranges), its limits and your assumptions. When the person is here, ask first (ask_user) what is theirs to decide, then write the brief from their answers. The user hires the team and confirms the brief once with a card; then every specialist works under a contract that code checks. One specialist per part of the job that stands on its own: one when one is enough, ten when the job has ten parts; each with one clear deliverable on its own computer. Reality forges each specialist for its job: name the job precisely (mission, deliverable, check); a sketch of its expertise is welcome but not needed. Reuse resting bots with a good record (see team_status) via reuseBotId. A team that builds something researches first: a researcher writes the dossier (real designs of this kind with their figures, requirements, key numbers with sources, risks) and every engineer builds on it; Reality adds one when you leave it out.',
     input_schema: obj(
       {
         goal: { type: 'string', description: 'The job in one sentence' },
@@ -198,6 +200,46 @@ export const LEAD_TOOLS: ToolSpec[] = [
             ['name', 'role', 'mission', 'deliverable', 'check', 'budgetMinutes'],
           ),
         },
+        brief: obj(
+          {
+            purpose: {
+              type: 'string',
+              description:
+                'What the person wants it for, in their words (e.g. a rocket that flies well, for a portfolio)',
+            },
+            done: {
+              type: 'array',
+              maxItems: 10,
+              description:
+                'When it is done: each a value a checked lab task reports, with the range it must reach (stability_cal min 1 max 2; apogee_m target 800 tolerancePercent 10). These are what the team is judged by.',
+              items: obj(
+                {
+                  field: {
+                    type: 'string',
+                    description: 'The result value, as the lab task names it',
+                  },
+                  min: { type: 'number' },
+                  max: { type: 'number' },
+                  target: { type: 'number' },
+                  tolerancePercent: { type: 'number' },
+                  note: { type: 'string', description: "What it means, in the person's words" },
+                },
+                ['field', 'note'],
+              ),
+            },
+            limits: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'What the work must stay within (budget, size, rules, tools at hand)',
+            },
+            assumptions: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'What you chose where the person left it open',
+            },
+          },
+          ['purpose', 'done'],
+        ),
       },
       ['goal', 'members'],
     ),
@@ -274,6 +316,8 @@ export interface TeamToolDeps {
   forge?: ExpertForge | null;
   /** What Reality's checks found wrong in this person's earlier work. */
   lessons?: (ownerId: string | null) => Promise<string[]>;
+  /** The room's checked lab results, against which the brief is judged. */
+  evidence?: (chatId: string) => Promise<Evidence[]>;
 }
 
 /** Whether a mission or deliverable names work, not a placeholder ("none", "not needed", "-"). */
@@ -331,7 +375,8 @@ export async function forgeTeam(
 /** Runs a team tool; undefined when the name is not one. */
 export async function teamTool(
   deps: TeamToolDeps,
-  ctx: { chat: Chat; bot: BotView; team: BotView[] },
+  /** away: a mission runs and the person is not there to confirm a brief. */
+  ctx: { chat: Chat; bot: BotView; team: BotView[]; away?: boolean },
   name: string,
   input: Record<string, unknown>,
 ): Promise<ToolOutcome | undefined> {
@@ -349,6 +394,21 @@ export async function teamTool(
           .safeParse(withExperts(input));
         if (!parsed.success) {
           return { text: `Invalid team: ${parsed.error.message}`, isError: true };
+        }
+        // The person is here: nobody builds before the brief says what it is for and when it is
+        // done. In a mission the person is away and its criteria are the brief.
+        const brief = input.brief === undefined ? undefined : ProjectBrief.safeParse(input.brief);
+        if (brief && !brief.success) {
+          return {
+            text: `The brief is not complete: ${brief.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}. Each "done" item is a value a checked lab task reports, with min, max or target.`,
+            isError: true,
+          };
+        }
+        if (!brief && !ctx.away) {
+          return {
+            text: 'First the project brief. Ask the person what is theirs to decide (ask_user: what it is for, how big or how good, limits such as budget or rules), then propose the team again with brief: purpose, done (values a checked lab task reports, with their ranges), limits and your assumptions.',
+            isError: true,
+          };
         }
         // A team that builds researches first: a researcher writes the dossier with sources,
         // and the engineers start on it instead of on what the model half remembers.
@@ -410,7 +470,13 @@ export async function teamTool(
             await deps.store.setCard(m.id, { ...m.card, status: 'declined' });
           }
         }
-        await card({ kind: 'team', goal: parsed.data.goal, members, status: 'open' });
+        await card({
+          kind: 'team',
+          goal: parsed.data.goal,
+          members,
+          ...(brief?.success ? { brief: brief.data } : {}),
+          status: 'open',
+        });
         return {
           text: 'Proposed. The user decides with the team card; wait for it.',
           waiting: true,
@@ -422,8 +488,11 @@ export async function teamTool(
         const roster = await deps.team.roster(chat.ownerId);
         const skills = await deps.team.skills(chat.ownerId);
         const name = (id: string) => roster.find((b) => b.id === id)?.name ?? id;
+        const brief = hiredBrief(await deps.store.messages(chat.id));
+        const evidence = brief && deps.evidence ? await deps.evidence(chat.id).catch(() => []) : [];
         return {
           text: [
+            ...(brief ? briefLines(brief, evidence) : []),
             'Contracts here:',
             ...(contracts.length
               ? contracts.map(
