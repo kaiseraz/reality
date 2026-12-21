@@ -29,6 +29,11 @@ describe('rocket lab planning (pure)', () => {
     expect(labIntent('Fly the ascent of my rocket to orbit')?.engine).toBe('ascent_trajectory');
     expect(labIntent('Size the tanks of the rocket')?.engine).toBe('rocket_tanks');
     expect(labIntent('3D model of the rocket')?.engine).toBe('rocket_cad');
+    // A rocket a person builds and flies at a club is not an orbital launcher.
+    expect(labIntent('A model rocket with a solid motor that reaches 800 m')?.engine).toBe(
+      'hobby_rocket',
+    );
+    expect(labIntent('Wie stabil ist meine Modellrakete?')?.engine).toBe('hobby_rocket');
     // A jet engine stays a jet engine.
     expect(labIntent('Design a turbofan jet engine')?.engine).toBe('turbofan');
   });
@@ -123,6 +128,41 @@ describe('rocket lab tasks (database, sandbox)', () => {
     await exec.result.cleanup();
     return (exec.summary as { passed: boolean }).passed;
   };
+
+  it('flies a hobby rocket off its rail, and a falsified flight fails its check', async () => {
+    const task = await run(
+      'A model rocket on a solid motor: how high does it fly, and is it stable?',
+    );
+    expect(task.status).toBe('completed');
+    passed(task);
+    const s = summaryOf(task);
+    expect(s.motor_class).toBe('G');
+    expect(s.apogee_m as number).toBeGreaterThan(100);
+    expect(s.apogee_m as number).toBeLessThan(2000);
+    expect(s.rail_exit_velocity_m_s as number).toBeGreaterThan(5);
+    expect(s.stability_cal as number).toBeGreaterThan(0);
+    expect(s.descent_m_s as number).toBeGreaterThan(2);
+    // The default rocket is one a range safety officer lets fly.
+    expect(s.problems).toEqual([]);
+    // A height moved in one row: the positions no longer follow the velocities.
+    expect(
+      await tamper(task, 'hobby_rocket_recomputed', (lines) => {
+        const cells = lines[150]!.split(',');
+        cells[2] = String(Number(cells[2]) + 3);
+        lines[150] = cells.join(',');
+      }),
+    ).toBe(false);
+    // A flight that keeps burning: the thrust no longer follows the motor.
+    expect(
+      await tamper(task, 'hobby_rocket_recomputed', (lines) => {
+        for (let i = 1; i < lines.length; i += 10) {
+          const cells = lines[i]!.split(',');
+          cells[7] = String(Number(cells[7]) * 1.1);
+          lines[i] = cells.join(',');
+        }
+      }),
+    ).toBe(false);
+  }, 180_000);
 
   it('sizes a launch vehicle and a falsified stage fails its check', async () => {
     const task = await run('A rocket that puts 15 t into a 400 km orbit');

@@ -962,7 +962,267 @@ const F9_FLOWN = [
   },
 ];
 
+const HOBBY = `G0 = 9.80665
+# A hobby or high-power rocket on a commercial solid motor, subsonic: Barrowman stability, a
+# flight off the launch rail to apogee in the 1976 standard atmosphere, and the descent under
+# its parachutes. The motor is given by its data (from the maker's sheet, which research
+# finds): total impulse, average thrust, propellant and loaded mass, length, curve shape.
+L = float(P["body_length_mm"]) / 1e3          # nose tip to tail, m
+d = float(P["diameter_mm"]) / 1e3
+R = d / 2
+A = math.pi * R * R
+nose = P["nose"]; Ln = float(nose["length_mm"]) / 1e3
+fins = P["fins"]
+N = int(fins["count"]); Cr = float(fins["root_mm"]) / 1e3; Ct = float(fins["tip_mm"]) / 1e3
+S = float(fins["span_mm"]) / 1e3; Xs = float(fins["sweep_mm"]) / 1e3; tf = float(fins["thickness_mm"]) / 1e3
+Xb = L - float(fins.get("from_tail_mm", 0)) / 1e3 - Cr   # nose tip to the fin root's leading edge
+if Xb < Ln: raise SystemExit("The fins reach into the nose cone; move them aft or shorten the root chord.")
+m = P["motor"]
+I = float(m["total_impulse_Ns"]); Favg = float(m["average_thrust_N"])
+mp = float(m["propellant_kg"]); mm = float(m["loaded_mass_kg"]); Lm = float(m["length_mm"]) / 1e3
+if mp >= mm: raise SystemExit("The motor's propellant mass must be below its loaded mass.")
+tb = I / Favg
+shape = m.get("curve", "neutral")
+k = {"neutral": 0.0, "progressive": 0.6, "regressive": -0.6}[shape]
+def thrust(t):
+    """A linear thrust curve with the motor's average thrust and total impulse."""
+    if t < 0 or t >= tb: return 0.0
+    return Favg * (1 + k * (2 * t / tb - 1))
+def impulse_until(t):
+    t = min(max(t, 0.0), tb)
+    return Favg * (t + k * (t * t / tb - t))
+# Impulse classes (NAR/TRA): A is up to 2.5 Ns, each letter doubles.
+cls = "A"
+for i, c in enumerate("ABCDEFGHIJKLMNO"):
+    if I <= 2.5 * 2 ** i * (1 + 1e-9): cls = c; break
+else: cls = "O+"
+dry = float(P["dry_mass_kg"])
+cg_dry = float(P["dry_cg_mm"]) / 1e3 if P.get("dry_cg_mm") is not None else 0.55 * L
+x_motor = L - Lm / 2                      # the motor sits flush with the tail
+def mass(t): return dry + mm - mp * impulse_until(t) / I
+def cg(t):
+    mt = mm - mp * impulse_until(t) / I
+    return (dry * cg_dry + mt * x_motor) / (dry + mt)
+
+# ── Barrowman, subsonic ────────────────────────────────────────────────────────
+XN = {"ogive": 0.466, "conical": 2 / 3, "parabolic": 0.5, "elliptical": 1 / 3}[nose["shape"]] * Ln
+CN_nose = 2.0
+Lf = math.sqrt(S * S + (Xs + Ct / 2 - Cr / 2) ** 2)
+CN_fins = (1 + R / (S + R)) * (4 * N * (S / d) ** 2) / (1 + math.sqrt(1 + (2 * Lf / (Cr + Ct)) ** 2))
+XF = Xb + Xs / 3 * (Cr + 2 * Ct) / (Cr + Ct) + ((Cr + Ct) - Cr * Ct / (Cr + Ct)) / 6
+CN = CN_nose + CN_fins
+XCP = (CN_nose * XN + CN_fins * XF) / CN
+stab0 = (XCP - cg(0)) / d
+stab1 = (XCP - cg(tb)) / d
+
+# ── atmosphere (1976 standard, troposphere and lower stratosphere) ──────────────
+def air(z):
+    z = max(z, 0.0) + float(P.get("site_altitude_m", 0))
+    T = 288.15 - 0.0065 * z if z < 11000 else 216.65
+    p = 101325 * (T / 288.15) ** 5.25588 if z < 11000 else 22632.1 * math.exp(-G0 * (z - 11000) / (287.053 * 216.65))
+    return T, p, p / (287.053 * T)
+
+# ── drag: skin friction, base and fin pressure drag (subsonic build-up) ────────
+nu = 1.5e-5
+Sw_body = math.pi * d * (L - Ln) + math.pi * R * math.sqrt(R * R + Ln * Ln)
+Sw_fins = 2 * N * S * (Cr + Ct) / 2
+def cd_of(v):
+    Re = max(v, 1.0) * L / nu
+    cf = 0.074 / Re ** 0.2 if Re > 5e5 else 1.328 / math.sqrt(Re)
+    friction = cf * (1 + 0.5 / (L / d)) * (Sw_body + Sw_fins) / A
+    base = 0.12
+    fin_le = N * tf * S / A * 0.8
+    return friction + base + fin_le
+if P.get("cd") is not None:
+    cd_fixed = float(P["cd"])
+    cd_of = lambda v: cd_fixed
+
+# ── flight ────────────────────────────────────────────────────────────────────
+rail = float(P.get("rail_length_m", 2.0))
+ang = math.radians(float(P.get("launch_angle_deg", 5.0)))
+wind = float(P.get("wind_m_s", 3.0))
+ux, uz = math.sin(ang), math.cos(ang)
+def accel(t, x, z, vx, vz, on_rail):
+    F = thrust(t); mt = mass(t)
+    T, p, rho = air(z)
+    ax_rel, az_rel = vx - (0 if on_rail else wind), vz
+    vr = math.hypot(ax_rel, az_rel)
+    D = 0.5 * rho * vr * vr * cd_of(vr) * A
+    if on_rail:
+        v = vx * ux + vz * uz
+        a = (F - D - mt * G0 * uz) / mt
+        if v <= 0 and a < 0: a = 0.0
+        return a * ux, a * uz, F, D, mt
+    # Off the rail it points into the relative wind (weathercocking of a stable rocket).
+    ex, ez = (ax_rel / vr, az_rel / vr) if vr > 1e-9 else (ux, uz)
+    return (F - D) * ex / mt, (F - D) * ez / mt - G0, F, D, mt
+dt = float(P.get("time_step_s", 0.01))
+def deriv(t, y, on_rail):
+    ax, az, F, D, mt = accel(t, y[0], y[1], y[2], y[3], on_rail)
+    return [y[2], y[3], ax, az]
+def rk4(t, y, on_rail):
+    k1 = deriv(t, y, on_rail)
+    k2 = deriv(t + dt / 2, [y[i] + k1[i] * dt / 2 for i in range(4)], on_rail)
+    k3 = deriv(t + dt / 2, [y[i] + k2[i] * dt / 2 for i in range(4)], on_rail)
+    k4 = deriv(t + dt, [y[i] + k3[i] * dt for i in range(4)], on_rail)
+    return [y[i] + (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]) * dt / 6 for i in range(4)]
+t = 0.0; y = [0.0, 0.0, 0.0, 0.0]
+on_rail = True; rail_exit = None; out = []; s_prev = v_prev = 0.0
+max_v = max_mach = max_g = 0.0
+while True:
+    s_now, v_now = y[0] * ux + y[1] * uz, math.hypot(y[2], y[3])
+    if on_rail and s_now >= rail:
+        # The speed at the rail's end, between the last step on it and this one.
+        on_rail = False
+        rail_exit = v_prev + (v_now - v_prev) * (rail - s_prev) / (s_now - s_prev) if s_now > s_prev else v_now
+    s_prev, v_prev = s_now, v_now
+    ax, az, F, D, mt = accel(t, y[0], y[1], y[2], y[3], on_rail)
+    T, p, rho = air(y[1])
+    v = math.hypot(y[2], y[3]); mach = v / math.sqrt(1.4 * 287.053 * T)
+    out.append([round(t, 4), round(y[0], 4), round(y[1], 4), round(y[2], 5), round(y[3], 5), round(v, 5), round(mach, 5),
+                round(F, 4), round(D, 5), round(mt, 6), 1 if on_rail else 0])
+    max_v = max(max_v, v); max_mach = max(max_mach, mach); max_g = max(max_g, abs(F - D) / mt / G0)
+    if t > tb and y[3] <= 0 and not on_rail: break
+    if t > 600: raise SystemExit("No apogee within 10 minutes: the rocket or the motor data are off.")
+    y = rk4(t, y, on_rail); t += dt
+apogee = max(r[2] for r in out); t_apo = out[-1][0]
+write_csv("result.csv", ["t_s", "x_m", "z_m", "vx_m_s", "vz_m_s", "speed_m_s", "mach", "thrust_N", "drag_N", "mass_kg", "on_rail"], out)
+
+# ── recovery ──────────────────────────────────────────────────────────────────
+chutes = P.get("parachutes") or []
+m_land = mass(tb)
+def terminal(cd, D, z):
+    return math.sqrt(2 * m_land * G0 / (air(z)[2] * cd * math.pi * (D / 2) ** 2))
+desc = []
+for c in chutes:
+    desc.append({"name": c["name"], "diameter_m": float(c["diameter_m"]), "cd": float(c.get("cd", 0.8)),
+                 "deploy_m": "apogee" if c.get("deploy_altitude_m") is None else float(c["deploy_altitude_m"]),
+                 "descent_m_s": terminal(float(c.get("cd", 0.8)), float(c["diameter_m"]), 0.0)})
+main = min(desc, key=lambda c: c["descent_m_s"]) if desc else None
+# Descent time: under the first chute from apogee to the main's deployment, then under the main.
+if desc:
+    first = [c for c in desc if c["deploy_m"] == "apogee"] or [desc[0]]
+    hmain = main["deploy_m"] if main["deploy_m"] != "apogee" else apogee
+    t_desc = (apogee - hmain) / first[0]["descent_m_s"] + hmain / main["descent_m_s"]
+else:
+    t_desc = None
+problems = []
+if rail_exit is None or rail_exit < 15: problems.append("leaves the rail at %.1f m/s; below about 15 m/s the fins cannot hold it straight: a longer rail or a stronger motor" % (rail_exit or 0))
+if min(stab0, stab1) < 1: problems.append("stability %.2f calibres is below 1: move weight forward or enlarge the fins" % min(stab0, stab1))
+if max(stab0, stab1) > 3: problems.append("stability %.2f calibres is above 3: overstable, it weathercocks into the wind" % max(stab0, stab1))
+if max_mach > 0.8: problems.append("reaches Mach %.2f: above 0.8 this subsonic model does not hold" % max_mach)
+twr = thrust(0.0) / (mass(0) * G0)
+avg_twr = Favg / (mass(0) * G0)
+if avg_twr < 5: problems.append("average thrust-to-weight %.1f is below 5" % avg_twr)
+if not desc: problems.append("no parachute: it falls ballistic")
+elif main["descent_m_s"] > 7: problems.append("lands at %.1f m/s under its main; above about 7 m/s it is damaged" % main["descent_m_s"])
+summary({
+    "model": "Barrowman subsonic stability (nose and fins on a constant-diameter body); 2-D flight off the launch rail with RK4 in the 1976 standard atmosphere, the rocket weathercocking into the relative wind; skin friction, base and fin drag; linear thrust curve with the motor's total impulse; parachute terminal velocity",
+    "motor_class": cls, "total_impulse_Ns": I, "burn_time_s": tb, "average_thrust_N": Favg, "curve": shape,
+    "liftoff_mass_kg": mass(0), "burnout_mass_kg": mass(tb),
+    "thrust_to_weight": avg_twr,
+    "cp_mm": XCP * 1e3, "cg_liftoff_mm": cg(0) * 1e3, "cg_burnout_mm": cg(tb) * 1e3,
+    "cn_alpha_nose": CN_nose, "cn_alpha_fins": CN_fins,
+    "stability_liftoff_cal": stab0, "stability_burnout_cal": stab1, "stability_cal": min(stab0, stab1),
+    "rail_exit_velocity_m_s": rail_exit, "apogee_m": apogee, "time_to_apogee_s": t_apo,
+    "max_velocity_m_s": max_v, "max_mach": max_mach, "max_accel_g": max_g, "cd_at_max_velocity": cd_of(max_v),
+    "parachutes": desc, "descent_m_s": main["descent_m_s"] if main else None,
+    "descent_time_s": t_desc, "landing_drift_m": wind * t_desc if t_desc else None,
+    "problems": problems,
+})
+print("%s motor, %.2f kg at liftoff: stability %.2f cal, off the rail at %.1f m/s, apogee %.0f m after %.1f s, max Mach %.2f%s." % (
+    cls, mass(0), min(stab0, stab1), rail_exit or 0, apogee, t_apo, max_mach,
+    ", lands at %.1f m/s" % main["descent_m_s"] if main else ""))
+`;
+
+const mm = (max: number) => z.number().positive().max(max);
+
 export const ROCKET_ENGINES: LabEngine[] = [
+  {
+    name: 'hobby_rocket',
+    domain: 'aerospace',
+    title: 'Hobby and high-power rocket',
+    description:
+      'Flies a model or high-power rocket on a commercial solid motor, the kind a person builds and launches at a club: Barrowman stability (centre of pressure from the nose and fins against the centre of gravity, in calibres, at liftoff and burnout), a 2-D flight off the launch rail in the 1976 standard atmosphere with skin-friction, base and fin drag, the rail exit velocity, apogee, maximum speed, Mach and acceleration, and the descent rate and drift under each parachute. The motor comes from its data sheet (total impulse, average thrust, propellant and loaded mass, length): take it from research, never from memory. Subsonic (below Mach 0.8), constant-diameter body. Flags what a range safety officer would: rail exit below 15 m/s, stability outside 1–3 calibres, thrust-to-weight below 5, landing faster than 7 m/s.',
+    params: z
+      .object({
+        body_length_mm: mm(10_000).default(1200),
+        diameter_mm: mm(500).default(66),
+        nose: z
+          .object({
+            shape: z.enum(['ogive', 'conical', 'parabolic', 'elliptical']).default('ogive'),
+            length_mm: mm(2000).default(250),
+          })
+          .strict()
+          .default({ shape: 'ogive', length_mm: 250 }),
+        fins: z
+          .object({
+            count: z.number().int().min(3).max(8).default(3),
+            root_mm: mm(2000).default(150),
+            tip_mm: z.number().min(0).max(2000).default(60),
+            span_mm: mm(1000).default(60),
+            sweep_mm: z.number().min(0).max(2000).default(90),
+            thickness_mm: mm(30).default(3),
+            from_tail_mm: z.number().min(0).max(2000).default(0),
+          })
+          .strict()
+          .default({
+            count: 3,
+            root_mm: 150,
+            tip_mm: 60,
+            span_mm: 60,
+            sweep_mm: 90,
+            thickness_mm: 3,
+            from_tail_mm: 0,
+          }),
+        dry_mass_kg: z.number().positive().max(200).default(1.2),
+        dry_cg_mm: mm(10_000).optional(),
+        motor: z
+          .object({
+            name: z.string().max(80).optional(),
+            total_impulse_Ns: z.number().positive().max(100_000),
+            average_thrust_N: z.number().positive().max(20_000),
+            propellant_kg: z.number().positive().max(100),
+            loaded_mass_kg: z.number().positive().max(150),
+            length_mm: mm(3000),
+            curve: z.enum(['neutral', 'progressive', 'regressive']).default('neutral'),
+          })
+          .strict()
+          .default({
+            total_impulse_Ns: 160,
+            average_thrust_N: 80,
+            propellant_kg: 0.09,
+            loaded_mass_kg: 0.19,
+            length_mm: 150,
+            curve: 'neutral',
+          }),
+        cd: z.number().min(0.1).max(2).optional(),
+        rail_length_m: z.number().min(0.5).max(20).default(3),
+        launch_angle_deg: z.number().min(0).max(20).default(5),
+        wind_m_s: z.number().min(0).max(15).default(3),
+        site_altitude_m: z.number().min(0).max(5000).default(0),
+        parachutes: z
+          .array(
+            z
+              .object({
+                name: z.string().max(40),
+                diameter_m: z.number().positive().max(20),
+                cd: z.number().min(0.3).max(2.5).default(0.8),
+                deploy_altitude_m: z.number().positive().max(20_000).optional(),
+              })
+              .strict(),
+          )
+          .max(3)
+          .default([{ name: 'Main', diameter_m: 0.9, cd: 0.8 }]),
+        time_step_s: z.number().min(0.002).max(0.05).default(0.01),
+      })
+      .strict(),
+    requires: [],
+    check: 'hobby_rocket_recomputed',
+    checkDescription:
+      'Masses, centre of gravity, Barrowman centre of pressure and stability are recomputed from the parameters, the flight is flown again with another integrator (apogee, rail exit, top speed), the table is checked row by row (positions integrate the velocities, thrust and mass follow the motor), and the descent rate is recomputed from the parachutes',
+    body: HOBBY,
+  },
   {
     name: 'rocket_engine',
     domain: 'aerospace',

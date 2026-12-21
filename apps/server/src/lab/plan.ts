@@ -110,6 +110,8 @@ function describe(engine: string, p: Record<string, unknown>): string {
     case 'launch_vehicle':
     case 'ascent_trajectory':
       return `${Array.isArray(p.stages) ? p.stages.length : 0} stages, ${String(p.payload_kg)} kg to ${String(p.orbit_altitude_km)} km`;
+    case 'hobby_rocket':
+      return `${String((p.motor as { name?: string } | undefined)?.name ?? 'a solid motor')}, ${String(p.body_length_mm)} mm long, ${String(p.diameter_mm)} mm across`;
     case 'rocket_tanks':
       return `tanks of ${Array.isArray(p.stages) ? p.stages.length : 0} stages`;
     case 'pcb_design':
@@ -280,6 +282,13 @@ function rocketIntent(s: string): { engine: string; params: Record<string, unkno
     ...(payload ? { payload_kg: Math.min(1e6, payload) } : {}),
     ...(km && km >= 150 && km <= 2000 ? { orbit_altitude_km: km } : {}),
   };
+  // A rocket a person builds and launches: a solid motor from a shop, stability, a rail.
+  if (
+    /model ?rocket|modellrakete|hobby ?rocket|hobbyrakete|high[- ]power rocket|\bhpr\b|solid motor|feststoffmotor|startschiene|launch rail|barrowman|apogee|gipfelh[oö]he/.test(
+      s,
+    )
+  )
+    return { engine: 'hobby_rocket', params: {} };
   if (
     /rocket engine|raketentriebwerk|raketenmotor|specific impulse|spezifische[rn]? impuls|\bisp\b|brennkammer|combustion chamber|raptor|merlin|rs-?25|ssme/.test(
       s,

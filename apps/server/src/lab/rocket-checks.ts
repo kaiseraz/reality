@@ -14,6 +14,145 @@ const params = z.object({ step: z.string() }).passthrough() as unknown as z.ZodT
 
 export const ROCKET_CHECKS: Check[] = [
   {
+    name: 'hobby_rocket_recomputed',
+    description:
+      'Recomputes a hobby rocket: masses, CG, Barrowman CP and stability from the parameters, the flight flown again with another integrator, the trajectory table row by row, and the descent rate under each parachute.',
+    params,
+    needsResult: true,
+    needsData: false,
+    body: `
+# Restated here, not imported from the engine: the motor's curve, the masses, Barrowman's
+# coefficients, the atmosphere and the drag. The flight is flown again with another
+# integrator (midpoint in quarter steps), the table is checked row by row (positions are the
+# integral of the velocities, thrust and mass follow the motor), and the descent rates are
+# recomputed from the parachutes.
+G = 9.80665
+claim = CLAIM or {}
+mismatches = []
+worst = 0.0
+def off(name, expected, claimed, tol):
+    global worst
+    if claimed is None:
+        mismatches.append({"problem": name + " not reported"}); return
+    err = abs(expected - num(claimed)) / max(1.0, abs(expected))
+    worst = max(worst, err)
+    if err > tol: mismatches.append({"problem": name, "expected": expected, "claimed": claimed})
+mo = P["motor"]
+I = float(mo["total_impulse_Ns"]); F0 = float(mo["average_thrust_N"])
+mp = float(mo["propellant_kg"]); mm = float(mo["loaded_mass_kg"]); Lm = float(mo["length_mm"]) / 1000
+burn = I / F0
+slope = {"neutral": 0.0, "progressive": 0.6, "regressive": -0.6}[mo.get("curve", "neutral")]
+def F(t): return F0 * (1 + slope * (2 * t / burn - 1)) if 0 <= t < burn else 0.0
+def J(t):
+    t = min(max(t, 0.0), burn)
+    return F0 * t * (1 - slope) + F0 * slope * t * t / burn
+letters = "ABCDEFGHIJKLMNO"
+cls = next((c for i, c in enumerate(letters) if I <= 2.5 * 2 ** i * (1 + 1e-9)), "O+")
+if claim.get("motor_class") != cls: mismatches.append({"problem": "motor class", "expected": cls, "claimed": claim.get("motor_class")})
+off("burn time", burn, claim.get("burn_time_s"), 1e-6)
+Lb = float(P["body_length_mm"]) / 1000; D = float(P["diameter_mm"]) / 1000; r = D / 2; Aref = math.pi * r * r
+m_dry = float(P["dry_mass_kg"])
+x_dry = float(P["dry_cg_mm"]) / 1000 if P.get("dry_cg_mm") is not None else 0.55 * Lb
+def M(t): return m_dry + mm - mp * J(t) / I
+def CG(t):
+    left = mm - mp * J(t) / I
+    return (m_dry * x_dry + left * (Lb - Lm / 2)) / (m_dry + left)
+off("liftoff mass", M(0), claim.get("liftoff_mass_kg"), 1e-6)
+off("burnout mass", M(burn), claim.get("burnout_mass_kg"), 1e-6)
+off("CG at liftoff", CG(0) * 1000, claim.get("cg_liftoff_mm"), 1e-6)
+off("CG at burnout", CG(burn) * 1000, claim.get("cg_burnout_mm"), 1e-6)
+# Barrowman (1967): nose CN_alpha = 2 at its centre of pressure; fins with body interference.
+nz = P["nose"]; ln = float(nz["length_mm"]) / 1000
+x_nose = {"ogive": 0.466, "conical": 2 / 3, "parabolic": 0.5, "elliptical": 1 / 3}[nz["shape"]] * ln
+fn = P["fins"]; n = int(fn["count"])
+cr = float(fn["root_mm"]) / 1000; ct = float(fn["tip_mm"]) / 1000; s = float(fn["span_mm"]) / 1000
+xs = float(fn["sweep_mm"]) / 1000; tk = float(fn["thickness_mm"]) / 1000
+x_root = Lb - float(fn.get("from_tail_mm", 0)) / 1000 - cr
+mid = math.hypot(s, xs + ct / 2 - cr / 2)
+cn_f = (1 + r / (s + r)) * 4 * n * (s / D) ** 2 / (1 + math.sqrt(1 + (2 * mid / (cr + ct)) ** 2))
+x_f = x_root + xs * (cr + 2 * ct) / (3 * (cr + ct)) + (cr + ct - cr * ct / (cr + ct)) / 6
+x_cp = (2 * x_nose + cn_f * x_f) / (2 + cn_f)
+off("fin normal-force slope", cn_f, claim.get("cn_alpha_fins"), 1e-6)
+off("centre of pressure", x_cp * 1000, claim.get("cp_mm"), 1e-6)
+off("stability at liftoff", (x_cp - CG(0)) / D, claim.get("stability_liftoff_cal"), 1e-6)
+off("stability at burnout", (x_cp - CG(burn)) / D, claim.get("stability_burnout_cal"), 1e-6)
+off("stability (the lower)", min(x_cp - CG(0), x_cp - CG(burn)) / D, claim.get("stability_cal"), 1e-6)
+# Atmosphere: the 1976 standard, written as its layer formulas.
+h0 = float(P.get("site_altitude_m", 0))
+def atm(z):
+    h = max(z, 0.0) + h0
+    if h < 11000:
+        T = 288.15 - 0.0065 * h; pr = 101325.0 * (1 - 0.0065 * h / 288.15) ** (G * 0.0289644 / (8.31446 * 0.0065))
+    else:
+        T = 216.65; pr = 22632.1 * math.exp(-G * 0.0289644 * (h - 11000) / (8.31446 * 216.65))
+    return T, pr * 0.0289644 / (8.31446 * T)
+wet = math.pi * D * (Lb - ln) + math.pi * r * math.sqrt(r * r + ln * ln) + n * s * (cr + ct)
+def cd(v):
+    if P.get("cd") is not None: return float(P["cd"])
+    re = max(v, 1.0) * Lb / 1.5e-5
+    f = 0.074 * re ** -0.2 if re > 5e5 else 1.328 * re ** -0.5
+    return f * (1 + 0.5 * D / Lb) * wet / Aref + 0.12 + 0.8 * n * tk * s / Aref
+rail = float(P.get("rail_length_m", 2.0)); tilt = math.radians(float(P.get("launch_angle_deg", 5.0)))
+wind = float(P.get("wind_m_s", 3.0)); dx, dz = math.sin(tilt), math.cos(tilt)
+def acc(t, st, guided):
+    x, z, u, w = st
+    T, rho = atm(z)
+    ru, rw = (u, w) if guided else (u - wind, w)
+    sp = math.hypot(ru, rw)
+    drag = 0.5 * rho * cd(sp) * Aref * sp * sp
+    m = M(t)
+    if guided:
+        a = (F(t) - drag) / m - G * dz
+        if u * dx + w * dz <= 0 and a < 0: a = 0.0
+        return [u, w, a * dx, a * dz]
+    ex, ez = (ru / sp, rw / sp) if sp > 1e-9 else (dx, dz)
+    k = (F(t) - drag) / m
+    return [u, w, k * ex, k * ez - G]
+# 1. The flight again, midpoint rule in quarter steps.
+step = float(P.get("time_step_s", 0.01)) / 4
+t = 0.0; st = [0.0, 0.0, 0.0, 0.0]; guided = True; exit_v = None; top = 0.0; vmax = 0.0; last = (0.0, 0.0)
+while True:
+    along, speed = st[0] * dx + st[1] * dz, math.hypot(st[2], st[3])
+    if guided and along >= rail:
+        guided = False
+        exit_v = last[1] + (speed - last[1]) * (rail - last[0]) / (along - last[0]) if along > last[0] else speed
+    last = (along, speed)
+    top = max(top, st[1]); vmax = max(vmax, math.hypot(st[2], st[3]))
+    if t > burn and st[3] <= 0 and not guided: break
+    if t > 600: break
+    k1 = acc(t, st, guided)
+    mid_st = [st[i] + k1[i] * step / 2 for i in range(4)]
+    k2 = acc(t + step / 2, mid_st, guided)
+    st = [st[i] + k2[i] * step for i in range(4)]; t += step
+off("apogee, flown again", top, claim.get("apogee_m"), 5e-3)
+off("time to apogee, flown again", t, claim.get("time_to_apogee_s"), 5e-3)
+off("rail exit velocity, flown again", exit_v or 0.0, claim.get("rail_exit_velocity_m_s"), 5e-3)
+off("maximum velocity, flown again", vmax, claim.get("max_velocity_m_s"), 5e-3)
+# 2. The table row by row: positions integrate the velocities, thrust and mass follow the motor.
+tab = rows("/input/result.csv")
+for a, b in zip(tab, tab[1:]):
+    h = num(b["t_s"]) - num(a["t_s"])
+    for p, v in (("x_m", "vx_m_s"), ("z_m", "vz_m_s")):
+        moved = num(b[p]) - num(a[p]); avg = (num(a[v]) + num(b[v])) / 2 * h
+        if abs(moved - avg) > 2e-3 + 0.02 * abs(avg):
+            mismatches.append({"problem": "position does not follow the velocity", "t_s": a["t_s"], "column": p, "moved": moved, "velocity_says": avg}); break
+for row in tab[::10]:
+    tt = num(row["t_s"])
+    if abs(num(row["thrust_N"]) - F(tt)) > 1e-3 + 1e-4 * F0: mismatches.append({"problem": "thrust off the motor's curve", "t_s": tt, "expected": F(tt), "table": row["thrust_N"]})
+    if abs(num(row["mass_kg"]) - M(tt)) > 1e-5: mismatches.append({"problem": "mass off the propellant burnt", "t_s": tt, "expected": M(tt), "table": row["mass_kg"]})
+off("apogee in the table", max(num(row["z_m"]) for row in tab), claim.get("apogee_m"), 1e-6)
+# 3. Descent: terminal velocity under each parachute at the ground.
+m_end = M(burn); rho0 = atm(0.0)[1]
+fall = []
+for c in P.get("parachutes") or []:
+    fall.append(math.sqrt(2 * m_end * G / (rho0 * float(c.get("cd", 0.8)) * math.pi * (float(c["diameter_m"]) / 2) ** 2)))
+if fall: off("descent rate under the main", min(fall), claim.get("descent_m_s"), 1e-4)
+verdict(not mismatches, len(tab), worst, mismatches,
+        "%s motor: masses, CG, Barrowman CP and stability recomputed; flown again in quarter steps (apogee %.0f m, off the rail at %.1f m/s); %d rows checked; %d parachutes" % (
+            cls, top, exit_v or 0.0, len(tab), len(fall)))
+`,
+  },
+  {
     name: 'rocket_engine_recomputed',
     description:
       'Recomputes a rocket engine: O/F from the chamber composition, energy and mass flow at every nozzle station, a sonic throat, c* and Isp from the stations, an ideal-rocket model as a second opinion, and the sizing from the mass flow.',
