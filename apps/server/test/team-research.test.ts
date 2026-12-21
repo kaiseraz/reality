@@ -134,6 +134,13 @@ const GOOD = `# Research dossier: small orbital launcher
 ## Risks
 - Pogo oscillation on long burns [3]
 
+## Safety and permits
+- Propellant loading: remote fuelling, nobody within 300 m [3]
+- Pressure tests: hydrostatic first, behind a barrier, 1.5 times flight pressure [4]
+- Flight over people: launch range with a cleared hazard area [1]
+Permits: a launch licence from the national space authority and airspace closure [1]
+Stop if: no licensed range or no range safety officer
+
 ## Sources
 1. https://www.rocketlabusa.com/assets/Uploads/Rocket-Lab-Launch-Payload-Users-Guide-6.5.pdf
 2. https://www.spacex.com/media/falcon-users-guide-2021-09.pdf
@@ -161,7 +168,25 @@ describe.skipIf(!python || !bash)('the dossier check', () => {
   it('passes a dossier with real designs, cited numbers and linked sources', () => {
     const r = run(GOOD);
     expect(r.ok, r.out).toBe(true);
-    expect(r.out).toContain('5 sources, 5 cited key numbers, 2 reference designs');
+    expect(r.out).toContain(
+      '5 sources, 5 cited key numbers, 2 reference designs, 3 hazards, permits named',
+    );
+  });
+
+  it('fails one that skips safety: no section, too few hazards, no permits or no stop rule', () => {
+    const cut = (from: string, to: string) =>
+      GOOD.slice(0, GOOD.indexOf(from)) + GOOD.slice(GOOD.indexOf(to));
+    expect(run(cut('## Safety and permits', '## Sources')).out).toContain(
+      'no section Safety and permits',
+    );
+    expect(run(GOOD.replace(/^- Flight over people.*$/m, '')).out).toContain(
+      '2 hazards with what is done about them',
+    );
+    expect(run(GOOD.replace(/^Permits: .*$/m, '')).out).toContain('no Permits: line');
+    expect(run(GOOD.replace(/^Permits: (.*) \[1\]$/m, 'Permits: $1')).out).toContain(
+      'the Permits: line cites no source',
+    );
+    expect(run(GOOD.replace(/^Stop if: .*$/m, '')).out).toContain('no Stop if: line');
   });
 
   it('fails one that is missing, empty, or numbers without sources', () => {

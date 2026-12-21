@@ -507,7 +507,7 @@ export class TeamService {
             : 0;
           out.push({
             botId: x.botId,
-            text: `@${bot.name}: ${author.name}'s research is done (${c.evidence}). Read ${DOSSIER_PATH} in the project folder before you design anything${shared ? `; its ${shared} sources are in your library now, look things up with consult` : ''}. Start from the reference designs and take every design value from the dossier or from a source you cite ([n] or [L…]); where you depart from it, say why. Then do your part: ${x.deliverable}. Ask @${author.name} what the dossier does not answer.`,
+            text: `@${bot.name}: ${author.name}'s research is done (${c.evidence}). Read ${DOSSIER_PATH} in the project folder before you design anything${shared ? `; its ${shared} sources are in your library now, look things up with consult` : ''}. Start from the reference designs and take every design value from the dossier or from a source you cite ([n] or [L…]); where you depart from it, say why. Its Safety and permits section binds the design: design out each hazard it names, and build nothing its Stop if line rules out. Then do your part: ${x.deliverable}. Ask @${author.name} what the dossier does not answer.`,
           });
           continue;
         }

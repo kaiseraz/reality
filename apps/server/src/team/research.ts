@@ -7,6 +7,11 @@ import type { TeamMember } from '@reality/schemas';
  * exists of this kind, with real numbers; what the job must meet; which values are realistic;
  * what went wrong for others. So a build team starts with a researcher whose deliverable is a
  * dossier with sources, and every engineer works from that dossier.
+ *
+ * The dossier also says, before anyone builds, what can hurt someone and what the law asks: a
+ * rocket motor, a battery pack, a pressure vessel, a drone each come with hazards, rules and
+ * permits that a portfolio piece built in a garage does not escape. That section is checked
+ * like the rest, so no engineer starts on a design whose dangers and permits nobody looked up.
  */
 
 /** Where the dossier lies in the project folder, for everyone in the team. */
@@ -17,8 +22,11 @@ export const DOSSIER_SECTIONS = [
   'Requirements',
   'Key numbers',
   'Risks',
+  'Safety and permits',
   'Sources',
 ] as const;
+/** Hazards of building and using the thing, each with what is done about it. */
+export const DOSSIER_MIN_HAZARDS = 3;
 /** Real sources, with a link or DOI each: fewer is an impression, not research. */
 export const DOSSIER_MIN_SOURCES = 5;
 /** Values the engineers will design with, each with where it comes from. */
@@ -33,6 +41,7 @@ export const DOSSIER_BRIEF =
   `## Requirements (what the job must meet), ` +
   `## Key numbers (at least ${DOSSIER_MIN_NUMBERS} lines "- quantity: value unit [n]" the engineers design with, each citing a source), ` +
   `## Risks (what went wrong for others), ` +
+  `## Safety and permits (at least ${DOSSIER_MIN_HAZARDS} lines "- hazard: what is done about it" for building, testing and using it; a line "Permits: …" naming the laws, authorities, certifications or club rules that apply where the person is, or "none" and why, citing a source; a line "Stop if: …" naming when the person must not go on, e.g. without a certified motor, a licence or a supervised site), ` +
   `## Sources (at least ${DOSSIER_MIN_SOURCES} numbered real sources, each with its URL or DOI, also put into your library with study).`;
 
 /**
@@ -64,8 +73,15 @@ export function dossierCheckCommand(): string {
     `if len(cited) < ${DOSSIER_MIN_NUMBERS}: faults.append("%d key numbers with a citation (need ${DOSSIER_MIN_NUMBERS})" % len(cited))`,
     'refs = [l for l in (section("Reference designs") or "").splitlines() if l.strip().startswith(("-", "*", "|")) and re.search(r"\\d", l)]',
     `if len(refs) < ${DOSSIER_MIN_REFERENCES}: faults.append("%d reference designs with figures (need ${DOSSIER_MIN_REFERENCES})" % len(refs))`,
+    'safe = section("Safety and permits") or ""',
+    'hazards = [l for l in safe.splitlines() if re.match(r"\\s*[-*]\\s+[^:]{3,}:\\s*\\S.{5,}", l) and not re.match(r"\\s*[-*]\\s*(permits?|stop if)\\b", l, re.I)]',
+    `if len(hazards) < ${DOSSIER_MIN_HAZARDS}: faults.append("%d hazards with what is done about them (need ${DOSSIER_MIN_HAZARDS})" % len(hazards))`,
+    'permit = re.search(r"^\\s*(?:[-*]\\s*)?\\**permits?\\**\\s*:\\s*(.+)$", safe, re.M | re.I)',
+    'if not permit: faults.append("no Permits: line (the laws, authorities or rules that apply, or none and why)")',
+    'elif not (re.search(cite, permit.group(1)) or "http" in permit.group(1)): faults.append("the Permits: line cites no source")',
+    'if not re.search(r"^\\s*(?:[-*]\\s*)?\\**stop if\\**\\s*:\\s*\\S", safe, re.M | re.I): faults.append("no Stop if: line (when the person must not go on)")',
     'if faults: sys.exit("dossier: " + "; ".join(faults))',
-    'print("dossier: %d sources, %d cited key numbers, %d reference designs" % (len(links), len(cited), len(refs)))',
+    'print("dossier: %d sources, %d cited key numbers, %d reference designs, %d hazards, permits named" % (len(links), len(cited), len(refs), len(hazards)))',
   ].join('\n');
   return `python3 - <<'DOSSIER'\n${py}\nDOSSIER\n`;
 }
