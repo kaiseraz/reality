@@ -449,4 +449,12 @@ export interface LabBench extends ChatBench {
   botName: string | null;
   /** The files to take away; drawing pages and the viewer's own data are left out. */
   files: LabFile[];
+  /**
+   * Set for a result of another lab engine (a board, an assembly, a simulation): the card its chat
+   * shows, drawn the same way here. Without it the bench is a provebench bundle.
+   */
+  card?: LabCard;
 }
+
+/** A simulation's card in a chat, as the lab page draws it too. */
+export type LabCard = Extract<ChatCard, { kind: 'lab' }>;

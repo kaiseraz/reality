@@ -91,4 +91,38 @@ describe('the lab page', () => {
     expect(files?.sort()).toEqual(['buildplan.pdf', 'model.glb', 'model.step', 'rocket_bom.csv']);
     expect(lab[1]?.files.find((f) => f.name === 'buildplan.pdf')?.sizeBytes).toBe(1000);
   });
+
+  it('shows the boards, assemblies and simulations of the other engines, as their chat does', async () => {
+    const card = (taskId: string, title: string, verified: boolean | null) => ({
+      kind: 'lab',
+      taskId,
+      engine: 'pcb_design',
+      domain: 'electronics',
+      files: [{ id: `${taskId}-gerbers`, name: 'gerbers.zip', sizeBytes: 48686 }],
+      title,
+      params: {},
+      summary: {},
+      artifacts: [],
+      verified,
+    });
+    const post = (chatId: string, c: object) =>
+      pool.query(
+        "INSERT INTO chat_messages (chat_id, role, text, card) VALUES ($1, 'card', '', $2)",
+        [chatId, JSON.stringify(c)],
+      );
+    await post('c-board', card('t-pcb', 'Power board, first try', false));
+    // The newest card of a task is the one that counts.
+    await post('c-board', card('t-pcb', 'Power board', true));
+    await post('c-theirs', card('t-theirs', 'Their board', true));
+
+    const lab = (await app.inject({ url: '/api/lab' })).json<LabBench[]>();
+    expect(lab.map((b) => b.title)).toEqual(['Power board', 'Sensor board', 'LR-1 rocket']);
+    expect(lab[0]).toMatchObject({
+      taskId: 't-pcb',
+      status: 'completed',
+      chatId: 'c-board',
+      card: { engine: 'pcb_design', title: 'Power board' },
+    });
+    expect(lab[0]?.files.map((f) => f.name)).toEqual(['gerbers.zip']);
+  });
 });

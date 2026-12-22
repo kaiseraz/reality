@@ -5,6 +5,7 @@ import type {
   BoardTaskStatus,
   ChatBench,
   LabBench,
+  LabCard,
   LabFile,
   ChatCard,
   ChatKind,
@@ -426,7 +427,8 @@ export class ChatStore {
         ORDER BY t.created_at DESC`,
       [ownerId],
     );
-    if (rows.length === 0) return [];
+    const results = await this.labResults(ownerId, new Set(rows.map((r) => r.task_id)));
+    if (rows.length === 0) return results;
     const files = await this.pool.query<{
       id: string;
       task_id: string;
@@ -451,7 +453,7 @@ export class ChatStore {
       });
       byTask.set(f.task_id, list);
     }
-    return rows.map((r) => ({
+    const benches: LabBench[] = rows.map((r) => ({
       taskId: r.task_id,
       botId: r.bot_id,
       botName: r.bot_name,
@@ -462,6 +464,45 @@ export class ChatStore {
       chatTitle: r.chat_title,
       files: byTask.get(r.task_id) ?? [],
     }));
+    return [...benches, ...results].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  /**
+   * The results of the other lab engines (boards, assemblies, simulations) in the person's chats:
+   * the newest card of each task, as its chat shows it. A failed check reads as stopped.
+   */
+  private async labResults(ownerId: string | null, skip: Set<string>): Promise<LabBench[]> {
+    const { rows } = await this.pool.query<{
+      card: LabCard;
+      bot_id: string | null;
+      bot_name: string | null;
+      created_at: Date;
+      chat_id: string;
+      chat_title: string;
+    }>(
+      `SELECT DISTINCT ON (m.card->>'taskId') m.card, m.bot_id, b.name AS bot_name, m.created_at,
+              c.id AS chat_id, c.title AS chat_title
+         FROM chat_messages m
+         JOIN chats c ON c.id = m.chat_id
+         LEFT JOIN bots b ON b.id = m.bot_id
+        WHERE c.owner_id IS NOT DISTINCT FROM $1 AND m.card->>'kind' = 'lab'
+        ORDER BY m.card->>'taskId', m.id DESC`,
+      [ownerId],
+    );
+    return rows
+      .filter((r) => !skip.has(r.card.taskId))
+      .map((r) => ({
+        taskId: r.card.taskId,
+        botId: r.bot_id,
+        botName: r.bot_name,
+        title: r.card.title,
+        status: r.card.verified === false ? 'failed' : 'completed',
+        createdAt: r.created_at.toISOString(),
+        chatId: r.chat_id,
+        chatTitle: r.chat_title,
+        files: (r.card.files ?? []).map((f) => ({ ...f, mediaType: '' })),
+        card: r.card,
+      }));
   }
 
   async markRun(chatId: string, taskId: string, reported: string): Promise<void> {

@@ -3,6 +3,7 @@ import type { LabBench, LabFile } from '@reality/schemas';
 import { api } from '../api.ts';
 import { BenchView, benchState } from '../chat/BenchView.tsx';
 import { Icon } from '../ui/Icon.tsx';
+import { LabView } from './LabView.tsx';
 import { relativeTime } from '../ui/status.ts';
 
 /** A file size people read: 820 KB, 3.4 MB. */
@@ -62,7 +63,10 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
     () =>
       (benches ?? []).filter(
         (b) =>
-          !needle || `${b.title} ${b.chatTitle} ${b.botName ?? ''}`.toLowerCase().includes(needle),
+          !needle ||
+          `${b.title} ${b.chatTitle} ${b.botName ?? ''} ${b.card?.engine ?? ''}`
+            .toLowerCase()
+            .includes(needle),
       ),
     [benches, needle],
   );
@@ -111,9 +115,12 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
                     >
                       <span className={`lab-dot ${st}`} title={STATE_LABEL[st]} />
                       <span className="grow">
-                        <strong>{b.title}</strong>
+                        {/* A result's own title is generic (Printed circuit board): its chat says which. */}
+                        <strong>{b.card ? b.chatTitle : b.title}</strong>
                         <small className="muted">
-                          {b.botName ?? 'Bot'} · {b.chatTitle} · {relativeTime(b.createdAt)}
+                          {b.card ? `${b.title} · ` : ''}
+                          {b.botName ?? 'Bot'} · {b.card ? '' : `${b.chatTitle} · `}
+                          {relativeTime(b.createdAt)}
                         </small>
                       </span>
                     </button>
@@ -134,8 +141,12 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
                   <Icon name="message" /> Open chat
                 </button>
               </div>
-              <div className="lab-viewer">
-                <BenchView key={bench.taskId} bench={bench} panel />
+              <div className={`lab-viewer ${bench.card ? 'result' : ''}`}>
+                {bench.card ? (
+                  <LabView key={bench.taskId} card={bench.card} large />
+                ) : (
+                  <BenchView key={bench.taskId} bench={bench} panel />
+                )}
               </div>
               {bench.files.length > 0 && (
                 <ul className="plain lab-files" aria-label="Downloads">
