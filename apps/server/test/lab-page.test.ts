@@ -1,0 +1,94 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { LabBench } from '@reality/schemas';
+import { buildApp } from '../src/app.ts';
+import { loadConfig } from '../src/config.ts';
+import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
+import { createRuntime, type Runtime } from '../src/runtime.ts';
+import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
+
+describe('the lab page', () => {
+  let runtime: Runtime;
+  let app: FastifyInstance;
+  let pool: pg.Pool;
+  let dir: string;
+
+  beforeAll(async () => {
+    await resetTestDatabase();
+    dir = await mkdtemp(join(tmpdir(), 'reality-lab-'));
+    const config = loadConfig({ AUTH: 'off', DATABASE_URL: TEST_DATABASE_URL, ARTIFACT_DIR: dir });
+    runtime = await createRuntime(config, {
+      planner: new RuleBasedPlanner(),
+      analyst: null,
+      chatModel: null,
+      log: { error: () => {} },
+    });
+    app = buildApp(config, runtime);
+    pool = new pg.Pool({ connectionString: TEST_DATABASE_URL });
+  }, 60_000);
+  afterAll(async () => {
+    await app?.close();
+    await pool?.end();
+    await runtime?.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  /** A bench started in a chat, as the chat engine records it, with the files it stored. */
+  const bench = async (chatId: string, title: string, engine: string, files: string[]) => {
+    const task = await runtime.tasks.create(title, { start: false });
+    await pool.query('INSERT INTO chat_runs (chat_id, task_id) VALUES ($1, $2)', [chatId, task.id]);
+    await pool.query('INSERT INTO task_presets (task_id, engine, params) VALUES ($1, $2, $3)', [
+      task.id,
+      engine,
+      JSON.stringify({ title }),
+    ]);
+    for (const [i, name] of files.entries()) {
+      await pool.query(
+        `INSERT INTO task_files (id, task_id, step_id, name, media_type, size_bytes, sha256)
+         VALUES ($1, $2, 'simulate', $3, 'application/octet-stream', $4, 'x')`,
+        [`${task.id}-f${i}`, task.id, name, 1000 + i],
+      );
+    }
+    return task.id;
+  };
+
+  it('lists every bench of the person, newest first, with its files to take away', async () => {
+    await pool.query(
+      "INSERT INTO chats (id, kind, title, bot_ids) VALUES ('c-rocket', 'group', 'Rocket', '[]'), ('c-board', 'group', 'Board', '[]')",
+    );
+    await pool.query(
+      "INSERT INTO users (id, email, password_hash, role) VALUES ('u-other', 'o@example.test', 'x', 'member')",
+    );
+    await pool.query(
+      "INSERT INTO chats (id, owner_id, kind, title, bot_ids) VALUES ('c-theirs', 'u-other', 'group', 'Theirs', '[]')",
+    );
+    const rocket = await bench('c-rocket', 'LR-1 rocket', 'provebench', [
+      'buildplan.pdf',
+      'buildplan_001.svg',
+      'buildplan_002.svg',
+      'model.step',
+      'model.glb',
+      'scene.json',
+      'checks.json',
+      'rocket_bom.csv',
+    ]);
+    const board = await bench('c-board', 'Sensor board', 'provebench', ['board.kicad_pcb']);
+    await bench('c-board', 'A circuit', 'instrument', ['result.csv']);
+    await bench('c-theirs', 'Not yours', 'provebench', ['plan.pdf']);
+
+    const res = await app.inject({ url: '/api/lab' });
+    expect(res.statusCode).toBe(200);
+    const lab = res.json<LabBench[]>();
+    // Only benches, only the person's own chats, newest first.
+    expect(lab.map((b) => b.title)).toEqual(['Sensor board', 'LR-1 rocket']);
+    expect(lab[0]).toMatchObject({ taskId: board, chatId: 'c-board', chatTitle: 'Board' });
+    const files = lab.find((b) => b.taskId === rocket)?.files.map((f) => f.name);
+    // The plan, model and parts list; not the plan's pages or the viewer's own data.
+    expect(files?.sort()).toEqual(['buildplan.pdf', 'model.glb', 'model.step', 'rocket_bom.csv']);
+    expect(lab[1]?.files.find((f) => f.name === 'buildplan.pdf')?.sizeBytes).toBe(1000);
+  });
+});

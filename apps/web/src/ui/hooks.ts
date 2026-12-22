@@ -89,6 +89,7 @@ export type Route =
   | { page: 'team' }
   | { page: 'bots' }
   | { page: 'knowledge' }
+  | { page: 'lab' }
   | { page: 'pages' }
   | { page: 'doc'; id: string }
   | { page: 'routines' }
@@ -107,6 +108,7 @@ function parse(hash: string): Route {
   if (hash === '#/team') return { page: 'team' };
   if (hash === '#/bots') return { page: 'bots' };
   if (hash === '#/knowledge') return { page: 'knowledge' };
+  if (hash === '#/lab') return { page: 'lab' };
   if (hash === '#/pages') return { page: 'pages' };
   if (hash === '#/routines') return { page: 'routines' };
   if (hash === '#/missions') return { page: 'missions' };
@@ -128,6 +130,7 @@ export function routeHref(r: Route): string {
   if (r.page === 'team') return '#/team';
   if (r.page === 'bots') return '#/bots';
   if (r.page === 'knowledge') return '#/knowledge';
+  if (r.page === 'lab') return '#/lab';
   if (r.page === 'pages') return '#/pages';
   if (r.page === 'routines') return '#/routines';
   if (r.page === 'chat') return `#/chat/${r.id}`;

@@ -47,6 +47,9 @@ export function registerChatRoutes(
 
   app.get('/api/chats', async (req) => store.list(owner(req)));
 
+  /** The lab page: every bench of the person's chats, newest first, with its files. */
+  app.get('/api/lab', async (req) => store.labBenches(owner(req)));
+
   app.post('/api/chats', async (req, reply) => {
     const body = CreateChatRequest.parse(req.body);
     for (const id of body.botIds) {

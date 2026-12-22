@@ -187,6 +187,7 @@ export function Sidebar({
   // Collapsed: a narrow rail with the essentials; the drawer on phones is always full.
   if (collapsed && !open) {
     const railNav: [Route['page'], Parameters<typeof Icon>[0]['name'], string][] = [
+      ['lab', 'flask', 'Lab'],
       ['capabilities', 'puzzle', 'Capabilities'],
       ['knowledge', 'book', 'Knowledge'],
       ['pages', 'file', 'Pages'],
@@ -453,6 +454,7 @@ export function Sidebar({
       </nav>
 
       <div className="sidebar-foot">
+        {nav('lab', 'flask', 'Lab', route.page === 'lab')}
         {nav(
           'capabilities',
           'puzzle',

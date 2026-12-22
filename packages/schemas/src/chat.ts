@@ -433,3 +433,20 @@ export interface ChatBench {
   status: string;
   createdAt: string;
 }
+
+/** A file a bench wrote, to download: its build plan, model, parts list. */
+export interface LabFile {
+  id: string;
+  name: string;
+  mediaType: string;
+  sizeBytes: number;
+}
+
+/** A bench on the lab page: every bench of every chat of the person, with where it came from. */
+export interface LabBench extends ChatBench {
+  chatId: string;
+  chatTitle: string;
+  botName: string | null;
+  /** The files to take away; drawing pages and the viewer's own data are left out. */
+  files: LabFile[];
+}

@@ -20,6 +20,7 @@ const BotsPage = lazy(() => import('./bots/BotsPage.tsx').then((m) => ({ default
 const KnowledgePage = lazy(() =>
   import('./knowledge/KnowledgePage.tsx').then((m) => ({ default: m.KnowledgePage })),
 );
+const LabPage = lazy(() => import('./lab/LabPage.tsx').then((m) => ({ default: m.LabPage })));
 const PagesPage = lazy(() =>
   import('./pages/PagesPage.tsx').then((m) => ({ default: m.PagesPage })),
 );
@@ -206,6 +207,13 @@ export function App({
         run: () => go({ page: 'knowledge' }),
       },
       {
+        id: 'lab',
+        group: 'Actions',
+        label: 'Open the lab: every model and build plan',
+        icon: 'flask',
+        run: () => go({ page: 'lab' }),
+      },
+      {
         id: 'pages',
         group: 'Actions',
         label: 'Open pages',
@@ -312,6 +320,8 @@ export function App({
               }}
               openPage={(id) => go({ page: 'doc', id })}
             />
+          ) : route.page === 'lab' ? (
+            <LabPage openChat={(id) => go({ page: 'chat', id })} />
           ) : route.page === 'knowledge' ? (
             <KnowledgePage />
           ) : route.page === 'bots' ? (

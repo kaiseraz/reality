@@ -9,6 +9,7 @@ import type {
   ChatCard,
   ChatState,
   ChatSummary,
+  LabBench,
   CreateBotRequest,
   CreateProjectRequest,
   ProjectSummary,
@@ -547,6 +548,7 @@ export const api = {
   chatMission: (chatId: string) =>
     fetch(`/api/chats/${chatId}/mission`).then((r) => (r.status === 404 ? null : json<Mission>(r))),
   chats: () => fetch('/api/chats').then((r) => json<ChatSummary[]>(r)),
+  lab: () => fetch('/api/lab').then((r) => json<LabBench[]>(r)),
   chatFolder: (id: string) => fetch(`/api/chats/${id}/folder`).then((r) => json<FolderStatus>(r)),
   setChatFolder: (id: string, path: string) =>
     fetch(`/api/chats/${id}/folder`, {

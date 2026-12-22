@@ -4,6 +4,8 @@ import type {
   BoardTask,
   BoardTaskStatus,
   ChatBench,
+  LabBench,
+  LabFile,
   ChatCard,
   ChatKind,
   ChatMessage,
@@ -64,6 +66,9 @@ const toMessage = (r: MessageRow): ChatMessage => ({
 });
 
 /** Persistence for chats, their messages, task boards, started Reality tasks and bot memory. */
+/** What a person takes from a bench: plans, models, tables, pictures, boards; not its own data. */
+const LAB_DOWNLOAD = /\.(pdf|step|stp|glb|stl|csv|png|svg|kicad_pcb|kicad_sch|zip|txt|md)$/i;
+
 export class ChatStore {
   constructor(readonly pool: pg.Pool) {}
 
@@ -392,6 +397,70 @@ export class ChatStore {
       title: r.title ?? 'Lab bench',
       status: r.status,
       createdAt: r.created_at.toISOString(),
+    }));
+  }
+
+  /**
+   * The person's lab: every bench of every chat they own, newest first, with the chat it is in,
+   * its bot, and the files it stored to download (not the drawing pages or the viewer's data).
+   */
+  async labBenches(ownerId: string | null): Promise<LabBench[]> {
+    const { rows } = await this.pool.query<{
+      task_id: string;
+      bot_id: string | null;
+      bot_name: string | null;
+      title: string | null;
+      status: string;
+      created_at: Date;
+      chat_id: string;
+      chat_title: string;
+    }>(
+      `SELECT r.task_id, r.bot_id, b.name AS bot_name, p.params->>'title' AS title, t.status,
+              t.created_at, c.id AS chat_id, c.title AS chat_title
+         FROM chat_runs r
+         JOIN chats c ON c.id = r.chat_id
+         JOIN tasks t ON t.id = r.task_id
+         JOIN task_presets p ON p.task_id = r.task_id
+         LEFT JOIN bots b ON b.id = r.bot_id
+        WHERE c.owner_id IS NOT DISTINCT FROM $1 AND p.engine = 'provebench'
+        ORDER BY t.created_at DESC`,
+      [ownerId],
+    );
+    if (rows.length === 0) return [];
+    const files = await this.pool.query<{
+      id: string;
+      task_id: string;
+      name: string;
+      media_type: string;
+      size_bytes: string;
+    }>(
+      `SELECT DISTINCT ON (task_id, name) id, task_id, name, media_type, size_bytes
+         FROM task_files WHERE task_id = ANY($1) AND step_id = 'simulate'
+        ORDER BY task_id, name, created_at DESC`,
+      [rows.map((r) => r.task_id)],
+    );
+    const byTask = new Map<string, LabFile[]>();
+    for (const f of files.rows) {
+      if (!LAB_DOWNLOAD.test(f.name) || /^buildplan_\d+\.svg$/.test(f.name)) continue;
+      const list = byTask.get(f.task_id) ?? [];
+      list.push({
+        id: f.id,
+        name: f.name,
+        mediaType: f.media_type,
+        sizeBytes: Number(f.size_bytes),
+      });
+      byTask.set(f.task_id, list);
+    }
+    return rows.map((r) => ({
+      taskId: r.task_id,
+      botId: r.bot_id,
+      botName: r.bot_name,
+      title: r.title ?? 'Lab bench',
+      status: r.status,
+      createdAt: r.created_at.toISOString(),
+      chatId: r.chat_id,
+      chatTitle: r.chat_title,
+      files: byTask.get(r.task_id) ?? [],
     }));
   }
 
