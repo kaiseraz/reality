@@ -428,7 +428,6 @@ export class ChatStore {
       [ownerId],
     );
     const results = await this.labResults(ownerId, new Set(rows.map((r) => r.task_id)));
-    if (rows.length === 0) return results;
     const files = await this.pool.query<{
       id: string;
       task_id: string;
@@ -469,7 +468,7 @@ export class ChatStore {
 
   /**
    * The results of the other lab engines (boards, assemblies, simulations) in the person's chats:
-   * the newest card of each task, as its chat shows it. A failed check reads as stopped.
+   * the newest card of each task, as its chat shows it, in no order. A failed check reads as stopped.
    */
   private async labResults(ownerId: string | null, skip: Set<string>): Promise<LabBench[]> {
     const { rows } = await this.pool.query<{

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { fileSize, orderedFiles } from './LabPage.tsx';
+import type { LabBench, LabCard, LabExample } from '@reality/schemas';
+import { fileSize, labGroups, orderedFiles } from './LabPage.tsx';
 
 describe('lab downloads', () => {
   it('puts the build plan first, then the model, then the rest by name', () => {
@@ -19,5 +20,62 @@ describe('lab downloads', () => {
     expect(fileSize(512)).toBe('512 B');
     expect(fileSize(820 * 1024)).toBe('820 KB');
     expect(fileSize(3.4 * 1024 * 1024)).toBe('3.4 MB');
+  });
+});
+
+describe('the lab list', () => {
+  const board = (taskId: string, createdAt: string, verified: boolean | null): LabBench => ({
+    taskId,
+    botId: null,
+    botName: 'Hanna',
+    title: 'Printed circuit board',
+    status: 'completed',
+    createdAt,
+    chatId: 'c',
+    chatTitle: `Board ${taskId}`,
+    files: [],
+    card: { kind: 'lab', engine: 'pcb_design', domain: 'electronics', verified } as LabCard,
+  });
+  const example = (id: string, kind: string): LabExample => ({
+    id,
+    kind,
+    title: id,
+    description: '',
+    note: '',
+    checks: 3,
+    files: [],
+  });
+  const examples = [
+    example('LR-1', 'Rockets and engines'),
+    example('Module', 'Circuits and boards'),
+  ];
+
+  it('is one list by subject: own work first, newest on top, the examples with it', () => {
+    const groups = labGroups(
+      [board('old', '2026-11-01T00:00:00Z', false), board('new', '2026-12-02T00:00:00Z', true)],
+      examples,
+    );
+    expect(groups.map((g) => g.name)).toEqual(['Circuits and boards', 'Rockets and engines']);
+    expect(groups[0]?.own.map((i) => i.title)).toEqual(['Board new', 'Board old']);
+    expect(groups[0]?.examples.map((i) => i.title)).toEqual(['Module']);
+  });
+  it('says what a check said, not that the work stopped', () => {
+    const own = labGroups(
+      [
+        board('c', '2026-12-03T00:00:00Z', true),
+        board('b', '2026-12-02T00:00:00Z', false),
+        board('a', '2026-12-01T00:00:00Z', null),
+      ],
+      [],
+    )[0]?.own;
+    expect(own?.map((i) => i.stateLabel)).toEqual([
+      'verified independently',
+      'check failed',
+      'not checked',
+    ]);
+  });
+  it('finds across both, and drops subjects with nothing in them', () => {
+    const found = labGroups([board('x', '2026-12-01T00:00:00Z', true)], examples, 'lr-1');
+    expect(found.map((g) => g.name)).toEqual(['Rockets and engines']);
   });
 });

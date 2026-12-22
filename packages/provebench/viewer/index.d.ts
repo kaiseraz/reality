@@ -7,6 +7,8 @@ export interface ViewerOptions {
   src?: string;
   /** Show the side panel with checks and parts. Default true. */
   panel?: boolean;
+  /** The look to start in, for a page that has its own. Default: the one picked here last, else light. */
+  theme?: 'light' | 'dark';
 }
 
 export declare class ProvebenchViewer {

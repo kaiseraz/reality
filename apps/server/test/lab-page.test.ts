@@ -125,6 +125,21 @@ describe('the lab page', () => {
       card: { engine: 'pcb_design', title: 'Power board' },
     });
     expect(lab[0]?.files.map((f) => f.name)).toEqual(['gerbers.zip']);
+
+    // Newest first also for someone whose bots never used the bench.
+    await pool.query(
+      "INSERT INTO users (id, email, password_hash, role) VALUES ('u-boards', 'b@example.test', 'x', 'member')",
+    );
+    await pool.query(
+      "INSERT INTO chats (id, owner_id, kind, title, bot_ids) VALUES ('c-boards', 'u-boards', 'group', 'Boards', '[]')",
+    );
+    await post('c-boards', card('t-b-newer', 'Second board', true));
+    await pool.query(
+      "INSERT INTO chat_messages (chat_id, role, text, card, created_at) VALUES ('c-boards', 'card', '', $1, now() - interval '1 day')",
+      [JSON.stringify(card('t-a-older', 'First board', false))],
+    );
+    const boards = await runtime.chats.store.labBenches('u-boards');
+    expect(boards.map((b) => b.title)).toEqual(['Second board', 'First board']);
   });
 
   it('serves the examples that ship with the app, and nothing beside them', async () => {

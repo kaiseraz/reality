@@ -1,7 +1,7 @@
 [
   {
     "id": "lr-1-rocket",
-    "kind": "Rocket",
+    "kind": "Rockets and engines",
     "title": "LR-1 liquid sounding rocket",
     "description": "A pressure-fed ethanol / liquid oxygen sounding rocket, 200 mm in diameter: engine with injector and liner, propellant tanks with sealed bulkheads, helium pressurisation, avionics and recovery, every part bolted through its holes. Sub-assemblies in four levels; mass and centre of gravity two ways.",
     "note": "Shows what the lab can draw and check. It is not a design to build or fly.",
@@ -31,7 +31,7 @@
   },
   {
     "id": "two-stage-rocket",
-    "kind": "Rocket",
+    "kind": "Rockets and engines",
     "title": "Two-stage rocket",
     "description": "A 1.5 m sounding rocket in 27 parts: four-engine booster with fins, upper stage, payload and a split fairing. Parts list counted from the model; mass and centre of gravity computed two ways.",
     "note": "Shows what the lab can draw and check. It is not a design to build or fly.",
@@ -65,7 +65,7 @@
   },
   {
     "id": "compute-module",
-    "kind": "Circuit board",
+    "kind": "Circuits and boards",
     "title": "Compute module",
     "description": "A 36 × 36 mm, 8-layer compute module: processor, memory, flash and power IC on top, the board-to-board connector below. Routed on four signal layers between ground and supply planes.",
     "note": "",
@@ -131,7 +131,7 @@
   },
   {
     "id": "flex-circuit",
-    "kind": "Circuit board",
+    "kind": "Circuits and boards",
     "title": "Flexible circuit",
     "description": "Two-layer flex, 8 bend zones, folded to install; flat pattern as SVG, IDF and KiCad.",
     "note": "",
@@ -169,7 +169,7 @@
   },
   {
     "id": "circuits",
-    "kind": "Circuits",
+    "kind": "Circuits and boards",
     "title": "Circuits and signals",
     "description": "Three filters, each solved twice: by the bench's own nodal analysis and by ngspice. Bode plots, step responses and corner frequencies, checked against each other and the formulas.",
     "note": "",
@@ -199,7 +199,7 @@
   },
   {
     "id": "bearing-block",
-    "kind": "Mechanical",
+    "kind": "Parts and assemblies",
     "title": "Bearing block",
     "description": "Bracket, bushing and shaft on a base plate, held by two M6 bolts.",
     "note": "",
@@ -225,7 +225,7 @@
   },
   {
     "id": "pivot-bracket",
-    "kind": "Mechanical",
+    "kind": "Parts and assemblies",
     "title": "Pivot bracket",
     "description": "Aluminium pivot bracket: an Ø24 H7 bore 50 mm up on a tapered boss, a countersunk top tab and a doweled foot, with its drawing.",
     "note": "",
@@ -259,7 +259,7 @@
   },
   {
     "id": "rear-bracket",
-    "kind": "Mechanical",
+    "kind": "Parts and assemblies",
     "title": "Rear bracket",
     "description": "Aluminium bracket that carries an Ø18 bushing 40 mm above its mounting face, with its drawing.",
     "note": "",

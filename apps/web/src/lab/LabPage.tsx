@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { LabBench, LabExample, LabFile } from '@reality/schemas';
+import type { LabBench, LabCard, LabExample, LabFile } from '@reality/schemas';
 import { api } from '../api.ts';
 import { BenchView, benchSrc, benchState } from '../chat/BenchView.tsx';
 import { Icon } from '../ui/Icon.tsx';
@@ -24,11 +24,6 @@ const rank = (f: Pick<LabFile, 'name'>) => RANK.find(([re]) => re.test(f.name))?
 export const orderedFiles = <F extends Pick<LabFile, 'name'>>(files: F[]): F[] =>
   [...files].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 
-const STATE_LABEL = { working: 'at work', done: 'done', failed: 'stopped' } as const;
-
-/** Where an example's files are served, one by one. */
-const exampleSrc = (e: LabExample) => `/api/lab/examples/${e.id}/`;
-
 /** The files under the picked bench, to take away. */
 function Downloads({ files }: { files: { href: string; name: string; sizeBytes: number }[] }) {
   if (files.length === 0) return null;
@@ -45,71 +40,186 @@ function Downloads({ files }: { files: { href: string; name: string; sizeBytes: 
   );
 }
 
+/** One line of the lab's list, whether a bot of the person built it or it ships with the app. */
+export interface LabItem {
+  key: string;
+  group: string;
+  title: string;
+  detail: string;
+  state: 'working' | 'done' | 'failed' | 'unchecked';
+  /** What the state means for this one, in words. */
+  stateLabel: string;
+  bench?: LabBench;
+  example?: LabExample;
+  /** Where its bundle is served, file by file. */
+  src: string;
+}
+
+const GROUPS = [
+  'Rockets and engines',
+  'Circuits and boards',
+  'Parts and assemblies',
+  'Physics',
+  'Chemistry',
+  'Data',
+] as const;
+const GROUP_OF_DOMAIN: Partial<Record<LabCard['domain'], (typeof GROUPS)[number]>> = {
+  aerospace: 'Rockets and engines',
+  electronics: 'Circuits and boards',
+  cad: 'Parts and assemblies',
+  chemistry: 'Chemistry',
+  instruments: 'Data',
+};
+
+/** Where an example's files are served, one by one. */
+const exampleSrc = (e: LabExample) => `/api/lab/examples/${e.id}/`;
+
+function ofBench(b: LabBench): LabItem {
+  const { card } = b;
+  const state = card && card.verified === null ? 'unchecked' : benchState(b);
+  return {
+    key: b.taskId,
+    group: card
+      ? (GROUP_OF_DOMAIN[card.domain] ?? 'Physics')
+      : /rocket|rakete/i.test(b.title)
+        ? 'Rockets and engines'
+        : 'Parts and assemblies',
+    // A result's own title is generic (Printed circuit board): its chat says which.
+    title: card ? b.chatTitle : b.title,
+    detail: [card ? b.title : b.chatTitle, b.botName ?? 'Bot', relativeTime(b.createdAt)].join(
+      ' · ',
+    ),
+    state,
+    stateLabel: card
+      ? card.verified
+        ? 'verified independently'
+        : card.verified === false
+          ? 'check failed'
+          : 'not checked'
+      : { working: 'at work', done: 'done', failed: 'stopped' }[benchState(b)],
+    bench: b,
+    src: benchSrc(b),
+  };
+}
+
+const ofExample = (e: LabExample): LabItem => ({
+  key: `example:${e.id}`,
+  group: e.kind,
+  title: e.title,
+  detail: `${e.checks} checks passed`,
+  state: 'done',
+  stateLabel: `${e.checks} checks passed`,
+  example: e,
+  src: exampleSrc(e),
+});
+
+export interface LabGroup {
+  name: string;
+  own: LabItem[];
+  examples: LabItem[];
+}
+
 /**
- * The lab: every bench the person's bots built, from every chat, in one place. Pick one on the
- * left and it opens in the provebench viewer with its checks and parts; its build plan, model and
- * tables are there to download. A second tab holds the examples that ship with the app.
+ * Everything in the lab by subject, each with the person's own work first. The subject they worked
+ * on last leads; those that hold only examples follow in a fixed order.
+ */
+export function labGroups(benches: LabBench[], examples: LabExample[], find = ''): LabGroup[] {
+  const needle = find.trim().toLowerCase();
+  const items = [
+    ...[...benches].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(ofBench),
+    ...examples.map(ofExample),
+  ];
+  const groups = new Map<string, LabGroup>();
+  const group = (name: string) => {
+    const g = groups.get(name) ?? { name, own: [], examples: [] };
+    groups.set(name, g);
+    return g;
+  };
+  for (const i of items) if (i.bench) group(i.group);
+  for (const name of GROUPS) group(name);
+  for (const i of items) {
+    const text = `${i.title} ${i.detail} ${i.group} ${i.example ? `example ${i.example.description}` : ''} ${i.bench?.card?.engine ?? ''}`;
+    if (needle && !text.toLowerCase().includes(needle)) continue;
+    group(i.group)[i.bench ? 'own' : 'examples'].push(i);
+  }
+  return [...groups.values()].filter((g) => g.own.length + g.examples.length > 0);
+}
+
+/** So many of the person's own benches show in a subject before "Show all". */
+const FIRST = 5;
+
+/** The files of a bench, to take away; an example's own viewer data is left out. */
+const downloadsOf = ({ bench, example, src }: LabItem) =>
+  bench
+    ? bench.files.map((f) => ({ ...f, href: `/api/files/${f.id}?download=1` }))
+    : (example?.files ?? [])
+        .filter((f) => !/^(scene|checks)\.json$/.test(f.name))
+        .map((f) => ({ ...f, href: `${src}${f.name}?download=1` }));
+
+/**
+ * The lab: everything the person's bots built, from every chat, and the examples that ship with the
+ * app, in one list by subject. Pick one and it opens on the right with its checks and its files to
+ * download.
  */
 export function LabPage({ openChat }: { openChat: (id: string) => void }) {
   const [benches, setBenches] = useState<LabBench[] | null>(null);
+  const [examples, setExamples] = useState<LabExample[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const [q, setQ] = useState('');
-  const [examples, setExamples] = useState<LabExample[]>([]);
-  /** Null until the person picks a tab: their own work first, the examples while there is none. */
-  const [tab, setTab] = useState<'bots' | 'examples' | null>(null);
-  const [pickedExample, setPickedExample] = useState<string | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    api
-      .labExamples()
-      .then((list) => alive && setExamples(list))
-      .catch((e: unknown) => alive && setError(e instanceof Error ? e.message : String(e)));
-    return () => {
-      alive = false;
-    };
-  }, []);
 
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const failed = (e: unknown) => alive && setError(e instanceof Error ? e.message : String(e));
     const load = () =>
       api
         .lab()
         .then((list) => {
           if (!alive) return;
           setBenches(list);
-          setError(null);
           // While a bench works, its files and status change: look again.
           if (list.some((b) => benchState(b) === 'working')) timer = setTimeout(load, 8000);
         })
-        .catch((e: unknown) => alive && setError(e instanceof Error ? e.message : String(e)));
+        .catch(failed);
     void load();
+    api
+      .labExamples()
+      .then((list) => alive && setExamples(list))
+      .catch((e: unknown) => {
+        // The person's own work still shows.
+        if (alive) setExamples([]);
+        failed(e);
+      });
     return () => {
       alive = false;
       clearTimeout(timer);
     };
   }, []);
 
-  const needle = q.trim().toLowerCase();
-  const shown = useMemo(
-    () =>
-      (benches ?? []).filter(
-        (b) =>
-          !needle ||
-          `${b.title} ${b.chatTitle} ${b.botName ?? ''} ${b.card?.engine ?? ''}`
-            .toLowerCase()
-            .includes(needle),
-      ),
-    [benches, needle],
+  const groups = useMemo(() => labGroups(benches ?? [], examples ?? [], q), [benches, examples, q]);
+  const all = groups.flatMap((g) => [...g.own, ...g.examples]);
+  const item = all.find((i) => i.key === picked) ?? all[0];
+
+  const chatId = item?.bench?.chatId;
+
+  const row = (i: LabItem) => (
+    <li key={i.key}>
+      <button
+        className={`lab-row ${i === item ? 'active' : ''}`}
+        aria-current={i === item ? 'true' : undefined}
+        onClick={() => setPicked(i.key)}
+      >
+        <span className={`lab-dot ${i.state}`} title={i.stateLabel} />
+        <span className="grow">
+          <strong>{i.title}</strong>
+          <small className="muted">{i.detail}</small>
+        </span>
+        {i.example && <span className="lab-tag">Example</span>}
+      </button>
+    </li>
   );
-  const bench = shown.find((b) => b.taskId === picked) ?? shown[0];
-  const shownExamples = examples.filter(
-    (e) => !needle || `${e.title} ${e.kind} ${e.description}`.toLowerCase().includes(needle),
-  );
-  const example = shownExamples.find((e) => e.id === pickedExample) ?? shownExamples[0];
-  const view = tab ?? (benches?.length === 0 && examples.length > 0 ? 'examples' : 'bots');
 
   return (
     <div className="page lab-page">
@@ -117,8 +227,8 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
         <div className="grow">
           <h1>Lab</h1>
           <p>
-            Everything your bots built at the bench, from every chat: open a model in 3D with every
-            number measured twice, and take its build plan, model and tables with you.
+            Everything your bots built, from every chat, and examples of what the lab can do. Open
+            one in 3D, see its checks, and take its build plan, model and tables with you.
           </p>
         </div>
       </header>
@@ -127,125 +237,78 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
           <Icon name="alert" /> <span>{error}</span>
         </p>
       )}
-      {benches && (
+      {benches && examples && (
         <div className="lab-page-split">
           <aside className="lab-list" aria-label="Benches">
-            <div className="seg" role="tablist" aria-label="What to show">
-              <button
-                className={view === 'bots' ? 'on' : ''}
-                role="tab"
-                aria-selected={view === 'bots'}
-                onClick={() => setTab('bots')}
-              >
-                Your bots <small className="muted">{benches.length}</small>
-              </button>
-              <button
-                role="tab"
-                className={view === 'examples' ? 'on' : ''}
-                aria-selected={view === 'examples'}
-                onClick={() => setTab('examples')}
-              >
-                Examples <small className="muted">{examples.length}</small>
-              </button>
-            </div>
             <input
               aria-label="Find a bench"
               placeholder="Find…"
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
-            {view === 'examples' ? (
-              <ul className="plain">
-                {shownExamples.map((e) => (
-                  <li key={e.id}>
-                    <button
-                      className={`lab-row ${e === example ? 'active' : ''}`}
-                      aria-current={e === example ? 'true' : undefined}
-                      onClick={() => setPickedExample(e.id)}
-                    >
-                      <span className="grow">
-                        <strong>{e.title}</strong>
-                        <small className="muted">
-                          {e.kind} · {e.checks} checks passed
-                        </small>
-                      </span>
-                    </button>
-                  </li>
-                ))}
-                {shownExamples.length === 0 && <li className="muted">Nothing matches “{q}”.</li>}
-              </ul>
-            ) : (
-              <ul className="plain">
-                {shown.map((b) => {
-                  const st = benchState(b);
-                  return (
-                    <li key={b.taskId}>
-                      <button
-                        className={`lab-row ${b === bench ? 'active' : ''}`}
-                        aria-current={b === bench ? 'true' : undefined}
-                        onClick={() => setPicked(b.taskId)}
-                      >
-                        <span className={`lab-dot ${st}`} title={STATE_LABEL[st]} />
-                        <span className="grow">
-                          {/* A result's own title is generic (Printed circuit board): its chat says which. */}
-                          <strong>{b.card ? b.chatTitle : b.title}</strong>
-                          <small className="muted">
-                            {b.card ? `${b.title} · ` : ''}
-                            {b.botName ?? 'Bot'} · {b.card ? '' : `${b.chatTitle} · `}
-                            {relativeTime(b.createdAt)}
-                          </small>
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-                {shown.length === 0 && needle && <li className="muted">Nothing matches “{q}”.</li>}
-                {benches.length === 0 && (
-                  <li className="muted">
-                    Nothing built yet. Ask your lead for a part, a board or a whole build plan; when
-                    a bot works at the bench, it shows up here.
-                  </li>
-                )}
-              </ul>
-            )}
+            <div className="lab-groups">
+              {benches.length === 0 && (
+                <p className="muted small">
+                  Your bots have built nothing yet. Ask your lead for a part, a board or a whole
+                  build plan, and it shows up here.
+                </p>
+              )}
+              {groups.map((g) => {
+                const whole = open.has(g.name) || q.trim() !== '';
+                const own = whole ? g.own : g.own.filter((i, n) => n < FIRST || i.key === picked);
+                return (
+                  <section key={g.name} aria-label={g.name}>
+                    <h2>
+                      {g.name} <small>{g.own.length + g.examples.length}</small>
+                    </h2>
+                    <ul className="plain">
+                      {own.map(row)}
+                      {own.length < g.own.length && (
+                        <li>
+                          <button
+                            className="lab-more"
+                            onClick={() => setOpen(new Set([...open, g.name]))}
+                          >
+                            Show {g.own.length - own.length} more
+                          </button>
+                        </li>
+                      )}
+                      {g.examples.map(row)}
+                    </ul>
+                  </section>
+                );
+              })}
+              {groups.length === 0 && q.trim() !== '' && (
+                <p className="muted small">Nothing matches “{q}”.</p>
+              )}
+            </div>
           </aside>
-          {view === 'examples' && example && (
-            <section className="lab-bench" aria-label={example.title}>
+          {item && (
+            <section className="lab-bench" aria-label={item.title}>
               <div className="lab-bar">
-                <strong>{example.title}</strong>
-                <span className="muted grow">Example. {example.note}</span>
-              </div>
-              <div className="lab-viewer">
-                <BenchView key={example.id} src={exampleSrc(example)} panel />
-              </div>
-              <Downloads
-                files={example.files
-                  .filter((f) => !/^(scene|checks)\.json$/.test(f.name))
-                  .map((f) => ({ ...f, href: `${exampleSrc(example)}${f.name}?download=1` }))}
-              />
-            </section>
-          )}
-          {view === 'bots' && bench && (
-            <section className="lab-bench" aria-label={bench.title}>
-              <div className="lab-bar">
-                <strong className="grow">{bench.title}</strong>
-                <span className={`lab-state ${benchState(bench)}`}>
-                  {STATE_LABEL[benchState(bench)]}
-                </span>
-                <button className="btn-ghost" onClick={() => openChat(bench.chatId)}>
-                  <Icon name="message" /> Open chat
-                </button>
-              </div>
-              <div className={`lab-viewer ${bench.card ? 'result' : ''}`}>
-                {bench.card ? (
-                  <LabView key={bench.taskId} card={bench.card} large />
-                ) : (
-                  <BenchView key={bench.taskId} src={benchSrc(bench)} panel />
+                <strong>{item.title}</strong>
+                {item.example && <span className="lab-tag">Example</span>}
+                <span className="grow muted lab-note">{item.example?.note}</span>
+                <span className={`lab-state ${item.state}`}>{item.stateLabel}</span>
+                {item.bench?.card && (
+                  <a className="muted" href={`#/task/${item.bench.taskId}`}>
+                    Open task
+                  </a>
+                )}
+                {chatId && (
+                  <button className="btn-ghost" onClick={() => openChat(chatId)}>
+                    <Icon name="message" /> Open chat
+                  </button>
                 )}
               </div>
-              <Downloads
-                files={bench.files.map((f) => ({ ...f, href: `/api/files/${f.id}?download=1` }))}
-              />
+              <div className={`lab-viewer ${item.bench?.card ? 'result' : ''}`}>
+                {item.bench?.card ? (
+                  <LabView key={item.key} card={item.bench.card} large />
+                ) : (
+                  <BenchView key={item.key} src={item.src} panel />
+                )}
+              </div>
+              <Downloads files={downloadsOf(item)} />
             </section>
           )}
         </div>

@@ -6005,16 +6005,49 @@ body.bench-max .app {
   gap: 8px;
   min-height: 0;
 }
-.lab-list .seg {
-  flex: none;
-}
-.lab-list .seg button {
-  flex: 1;
-}
-.lab-list ul {
+.lab-groups {
   flex: 1 1 auto;
   overflow-y: auto;
   min-height: 0;
+}
+.lab-groups h2 {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0;
+  padding: 10px 9px 6px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.lab-groups h2 small {
+  color: var(--faint);
+  font-weight: 400;
+}
+.lab-more {
+  height: auto;
+  padding: 5px 9px 5px 25px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+.lab-more:hover {
+  color: var(--fg);
+}
+.lab-tag {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.lab-note {
+  font-size: 12px;
+}
+.lab-list ul {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -6066,6 +6099,9 @@ body.bench-max .app {
 .lab-dot.working {
   background: var(--info);
 }
+.lab-dot.unchecked {
+  background: var(--faint);
+}
 .lab-dot.failed {
   background: var(--bad);
 }
@@ -6093,6 +6129,9 @@ body.bench-max .app {
 .lab-state.working {
   color: var(--info);
 }
+.lab-state.unchecked {
+  color: var(--muted);
+}
 .lab-state.failed {
   color: var(--bad);
 }
@@ -6100,6 +6139,34 @@ body.bench-max .app {
   position: relative;
   flex: 1 1 auto;
   min-height: 320px;
+}
+/* The bar above says all of this already. */
+.lab-viewer .pb-root .pb-head .pb-title,
+.lab-viewer.result .chat-card-head {
+  display: none;
+}
+/* A board stands on the same stage as the bench viewer's models. */
+.lab-viewer .pcb-render:not(.paper) {
+  background: radial-gradient(115% 90% at 50% 42%, #2a2a2c 0%, #1c1c1d 50%, #141414 100%);
+}
+/* The bench viewer in the app's own neutral dark, not its navy. */
+.lab-viewer .pb-root:not(.pb-light) {
+  --pb-bg: var(--surface);
+  --pb-stage-bg: radial-gradient(115% 90% at 50% 42%, #2a2a2c 0%, #1c1c1d 50%, #141414 100%);
+  --pb-panel: var(--surface);
+  --pb-panel-bg: var(--surface);
+  --pb-surface: var(--surface-2);
+  --pb-card: rgba(38, 38, 38, 0.86);
+  --pb-float: rgba(28, 28, 28, 0.92);
+  --pb-hover: #2c2c2c;
+  --pb-selected: #333333;
+  --pb-line: #303030;
+  --pb-line-soft: rgba(255, 255, 255, 0.1);
+  --pb-line-strong: rgba(255, 255, 255, 0.2);
+  --pb-strong: var(--fg);
+  --pb-text: var(--fg-2);
+  --pb-muted: var(--muted);
+  --pb-faint: var(--faint);
 }
 .lab-viewer.result {
   overflow-y: auto;
@@ -6135,8 +6202,8 @@ body.bench-max .app {
     grid-template-columns: 1fr;
     height: auto;
   }
-  .lab-list ul {
-    max-height: 220px;
+  .lab-groups {
+    max-height: 260px;
   }
   .lab-bench {
     height: 70vh;

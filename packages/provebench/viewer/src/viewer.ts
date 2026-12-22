@@ -23,6 +23,8 @@ export interface ViewerOptions {
   src?: string;
   /** Show the side panel with checks and parts. Default true. */
   panel?: boolean;
+  /** The look to start in, for a page that has its own. Default: the one picked here last, else light. */
+  theme?: 'light' | 'dark';
 }
 
 type ViewName = 'iso' | 'top' | 'bottom' | 'front' | 'back' | 'left' | 'right';
@@ -187,6 +189,7 @@ export class ProvebenchViewer {
     host: HTMLElement,
     opts: ViewerOptions = {},
   ) {
+    if (opts.theme) this.theme = opts.theme;
     this.root = document.createElement('div');
     this.root.className = 'pb-root';
     if (opts.panel === false) this.root.classList.add('pb-nopanel');

@@ -9,16 +9,16 @@ import { gzipSync } from 'node:zlib';
 const OUT = join(dirname(fileURLToPath(import.meta.url)), 'lab');
 const DEMO = 'Shows what the lab can draw and check. It is not a design to build or fly.';
 
-/** In the order the page lists them: [bundle, id, kind, note, files to leave out]. */
+/** In the order the page lists them: [bundle, id, subject on the page, note, files to leave out]. */
 const EXAMPLES = [
-  ['lr1', 'lr-1-rocket', 'Rocket', DEMO, ['model.step']],
-  ['rocket-history', 'two-stage-rocket', 'Rocket', DEMO, []],
-  ['compute_module', 'compute-module', 'Circuit board', '', []],
-  ['flex_circuit', 'flex-circuit', 'Circuit board', '', []],
-  ['circuits', 'circuits', 'Circuits', '', []],
-  ['bearing_block', 'bearing-block', 'Mechanical', '', []],
-  ['pivot_bracket', 'pivot-bracket', 'Mechanical', '', []],
-  ['rear_bracket', 'rear-bracket', 'Mechanical', '', []],
+  ['lr1', 'lr-1-rocket', 'Rockets and engines', DEMO, ['model.step']],
+  ['rocket-history', 'two-stage-rocket', 'Rockets and engines', DEMO, []],
+  ['compute_module', 'compute-module', 'Circuits and boards', '', []],
+  ['flex_circuit', 'flex-circuit', 'Circuits and boards', '', []],
+  ['circuits', 'circuits', 'Circuits and boards', '', []],
+  ['bearing_block', 'bearing-block', 'Parts and assemblies', '', []],
+  ['pivot_bracket', 'pivot-bracket', 'Parts and assemblies', '', []],
+  ['rear_bracket', 'rear-bracket', 'Parts and assemblies', '', []],
   ['simulations', 'simulations', 'Physics', '', []],
   ['orbits', 'orbits', 'Physics', '', []],
   ['optics', 'optics', 'Physics', '', []],

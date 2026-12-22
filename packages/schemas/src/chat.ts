@@ -459,6 +459,7 @@ export interface LabBench extends ChatBench {
 /** A finished bundle that ships with the app, to look at before a bot has built anything. */
 export interface LabExample {
   id: string;
+  /** The subject it is listed under on the lab page. */
   kind: string;
   title: string;
   description: string;

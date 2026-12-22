@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { ProvebenchViewer } from '@provebench/viewer';
 import type { ChatBench } from '@reality/schemas';
+import { useResolvedTheme } from '../ui/hooks.ts';
 
 /** Where a bench's bundle is served, file by file: live while it works, then as stored. */
 export const benchSrc = (b: Pick<ChatBench, 'taskId'>) => `/api/tasks/${b.taskId}/bench/simulate/`;
@@ -20,11 +21,12 @@ export const benchState = (b: Pick<ChatBench, 'status'>): 'working' | 'done' | '
  */
 export function BenchView({ src, panel }: { src: string; panel: boolean }) {
   const host = useRef<HTMLDivElement>(null);
+  const theme = useResolvedTheme();
   useEffect(() => {
     const el = host.current;
     if (!el) return;
-    const viewer = new ProvebenchViewer(el, { src, panel });
+    const viewer = new ProvebenchViewer(el, { src, panel, theme });
     return () => viewer.dispose();
-  }, [src, panel]);
+  }, [src, panel, theme]);
   return <div ref={host} className="bench-view" />;
 }
