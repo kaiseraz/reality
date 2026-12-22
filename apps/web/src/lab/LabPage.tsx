@@ -91,7 +91,7 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
         </p>
       )}
       {benches && benches.length > 0 && (
-        <div className="lab-split">
+        <div className="lab-page-split">
           <aside className="lab-list" aria-label="Benches">
             <input
               aria-label="Find a bench"

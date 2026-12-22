@@ -5992,7 +5992,7 @@ body.bench-max .app {
 .lab-page .page-head {
   margin-bottom: 14px;
 }
-.lab-split {
+.lab-page-split {
   display: grid;
   grid-template-columns: 280px minmax(0, 1fr);
   gap: 14px;
@@ -6006,11 +6006,15 @@ body.bench-max .app {
   min-height: 0;
 }
 .lab-list ul {
+  flex: 1 1 auto;
   overflow-y: auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+.lab-list li {
+  flex: none;
 }
 .lab-row {
   display: flex;
@@ -6087,15 +6091,19 @@ body.bench-max .app {
 }
 .lab-viewer {
   position: relative;
-  flex: 1;
-  min-height: 0;
+  flex: 1 1 auto;
+  min-height: 320px;
 }
 .lab-files {
   display: flex;
+  flex-direction: row;
   flex-wrap: wrap;
   gap: 6px;
   padding: 8px 10px;
   border-top: 1px solid var(--border);
+  max-height: 76px;
+  overflow-y: auto;
+  flex: none;
 }
 .lab-files .chip {
   display: inline-flex;
@@ -6112,7 +6120,7 @@ body.bench-max .app {
   background: var(--hover);
 }
 @media (max-width: 760px) {
-  .lab-split {
+  .lab-page-split {
     grid-template-columns: 1fr;
     height: auto;
   }
