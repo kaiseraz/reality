@@ -1,0 +1,466 @@
+[
+  {
+    "id": "lr-1-rocket",
+    "kind": "Rocket",
+    "title": "LR-1 liquid sounding rocket",
+    "description": "A pressure-fed ethanol / liquid oxygen sounding rocket, 200 mm in diameter: engine with injector and liner, propellant tanks with sealed bulkheads, helium pressurisation, avionics and recovery, every part bolted through its holes. Sub-assemblies in four levels; mass and centre of gravity two ways.",
+    "note": "Shows what the lab can draw and check. It is not a design to build or fly.",
+    "checks": 1235,
+    "files": [
+      {
+        "name": "scene.json",
+        "sizeBytes": 797954
+      },
+      {
+        "name": "model.glb",
+        "sizeBytes": 23035196
+      },
+      {
+        "name": "checks.json",
+        "sizeBytes": 312258
+      },
+      {
+        "name": "rocket_bom.csv",
+        "sizeBytes": 13300
+      },
+      {
+        "name": "buildplan.pdf",
+        "sizeBytes": 11140964
+      }
+    ]
+  },
+  {
+    "id": "two-stage-rocket",
+    "kind": "Rocket",
+    "title": "Two-stage rocket",
+    "description": "A 1.5 m sounding rocket in 27 parts: four-engine booster with fins, upper stage, payload and a split fairing. Parts list counted from the model; mass and centre of gravity computed two ways.",
+    "note": "Shows what the lab can draw and check. It is not a design to build or fly.",
+    "checks": 137,
+    "files": [
+      {
+        "name": "scene.json",
+        "sizeBytes": 75698
+      },
+      {
+        "name": "model.glb",
+        "sizeBytes": 14815032
+      },
+      {
+        "name": "model.step",
+        "sizeBytes": 780938
+      },
+      {
+        "name": "checks.json",
+        "sizeBytes": 32294
+      },
+      {
+        "name": "rocket_bom.csv",
+        "sizeBytes": 1430
+      },
+      {
+        "name": "buildplan.pdf",
+        "sizeBytes": 1362373
+      }
+    ]
+  },
+  {
+    "id": "compute-module",
+    "kind": "Circuit board",
+    "title": "Compute module",
+    "description": "A 36 × 36 mm, 8-layer compute module: processor, memory, flash and power IC on top, the board-to-board connector below. Routed on four signal layers between ground and supply planes.",
+    "note": "",
+    "checks": 189,
+    "files": [
+      {
+        "name": "scene.json",
+        "sizeBytes": 179806
+      },
+      {
+        "name": "model.glb",
+        "sizeBytes": 397992
+      },
+      {
+        "name": "model.step",
+        "sizeBytes": 5556770
+      },
+      {
+        "name": "checks.json",
+        "sizeBytes": 43667
+      },
+      {
+        "name": "layer_L1.svg",
+        "sizeBytes": 64490
+      },
+      {
+        "name": "layer_L2.svg",
+        "sizeBytes": 301228
+      },
+      {
+        "name": "layer_L3.svg",
+        "sizeBytes": 21161
+      },
+      {
+        "name": "layer_L4.svg",
+        "sizeBytes": 467772
+      },
+      {
+        "name": "layer_L5.svg",
+        "sizeBytes": 474262
+      },
+      {
+        "name": "layer_L6.svg",
+        "sizeBytes": 20250
+      },
+      {
+        "name": "layer_L7.svg",
+        "sizeBytes": 301228
+      },
+      {
+        "name": "layer_L8.svg",
+        "sizeBytes": 39615
+      },
+      {
+        "name": "board.kicad_pcb",
+        "sizeBytes": 1156834
+      },
+      {
+        "name": "board.kicad_pro",
+        "sizeBytes": 1281
+      }
+    ]
+  },
+  {
+    "id": "flex-circuit",
+    "kind": "Circuit board",
+    "title": "Flexible circuit",
+    "description": "Two-layer flex, 8 bend zones, folded to install; flat pattern as SVG, IDF and KiCad.",
+    "note": "",
+    "checks": 83,
+    "files": [
+      {
+        "name": "scene.json",
+        "sizeBytes": 59061
+      },
+      {
+        "name": "model.glb",
+        "sizeBytes": 60584
+      },
+      {
+        "name": "model.step",
+        "sizeBytes": 1055465
+      },
+      {
+        "name": "checks.json",
+        "sizeBytes": 21512
+      },
+      {
+        "name": "flat.svg",
+        "sizeBytes": 5054
+      },
+      {
+        "name": "flex.emn",
+        "sizeBytes": 2852
+      },
+      {
+        "name": "flex.kicad_pcb",
+        "sizeBytes": 6282
+      }
+    ]
+  },
+  {
+    "id": "circuits",
+    "kind": "Circuits",
+    "title": "Circuits and signals",
+    "description": "Three filters, each solved twice: by the bench's own nodal analysis and by ngspice. Bode plots, step responses and corner frequencies, checked against each other and the formulas.",
+    "note": "",
+    "checks": 13,
+    "files": [
+      {
+        "name": "scene.json",
+        "sizeBytes": 118039
+      },
+      {
+        "name": "checks.json",
+        "sizeBytes": 4407
+      },
+      {
+        "name": "rc.cir",
+        "sizeBytes": 105
+      },
+      {
+        "name": "rlc.cir",
+        "sizeBytes": 122
+      },
+      {
+        "name": "butter.cir",
+        "sizeBytes": 227
+      }
+    ]
+  },
+  {
+    "id": "bearing-block",
+    "kind": "Mechanical",
+    "title": "Bearing block",
+    "description": "Bracket, bushing and shaft on a base plate, held by two M6 bolts.",
+    "note": "",
+    "checks": 27,
+    "files": [
+      {
+        "name": "scene.json",
+        "sizeBytes": 13042
+      },
+      {
+        "name": "model.glb",
+        "sizeBytes": 141028
+      },
+      {
+        "name": "model.step",
+        "sizeBytes": 211768
+      },
+      {
+        "name": "checks.json",
+        "sizeBytes": 6187
+      }
+    ]
+  },
+  {
+    "id": "pivot-bracket",
+    "kind": "Mechanical",
+    "title": "Pivot bracket",
+    "description": "Aluminium pivot bracket: an Ø24 H7 bore 50 mm up on a tapered boss, a countersunk top tab and a doweled foot, with its drawing.",
+    "note": "",
+    "checks": 25,
+    "files": [
+      {
+        "name": "scene.json",
+        "sizeBytes": 16727
+      },
+      {
+        "name": "model.glb",
+        "sizeBytes": 117512
+      },
+      {
+        "name": "model.step",
+        "sizeBytes": 156953
+      },
+      {
+        "name": "checks.json",
+        "sizeBytes": 6071
+      },
+      {
+        "name": "drawing.svg",
+        "sizeBytes": 116793
+      },
+      {
+        "name": "drawing.pdf",
+        "sizeBytes": 102671
+      }
+    ]
+  },
+  {
+    "id": "rear-bracket",
+    "kind": "Mechanical",
+    "title": "Rear bracket",
+    "description": "Aluminium bracket that carries an Ø18 bushing 40 mm above its mounting face, with its drawing.",
+    "note": "",
+    "checks": 18,
+    "files": [
+      {
+        "name": "scene.json",
+        "sizeBytes": 12075
+      },
+      {
+        "name": "model.glb",
+        "sizeBytes": 69136
+      },
+      {
+        "name": "model.step",
+        "sizeBytes": 87757
+      },
+      {
+        "name": "checks.json",
+        "sizeBytes": 4390
+      },
+      {
+        "name": "drawing.svg",
+        "sizeBytes": 78092
+      },
+      {
+        "name": "drawing.pdf",
+        "sizeBytes": 70711
+      }
+    ]
+  },
+  {
+    "id": "simulations",
+    "kind": "Physics",
+    "title": "Simulations over time",
+    "description": "A 100 mm aluminium-like plate cooling from 80 °C with its edges at 20 °C; 125 Lennard-Jones atoms in a periodic box; a damped mass on a spring. Every run checked by a second method.",
+    "note": "",
+    "checks": 8,
+    "files": [
+      {
+        "name": "scene.json",
+        "sizeBytes": 1252128
+      },
+      {
+        "name": "checks.json",
+        "sizeBytes": 2614
+      }
+    ]
+  },
+  {
+    "id": "orbits",
+    "kind": "Physics",
+    "title": "Orbits",
+    "description": "Four satellites around Earth and a transfer from low orbit to geostationary, each propagated by Kepler's equation and again by numerical integration; periods, speeds and Δv checked both ways.",
+    "note": "",
+    "checks": 18,
+    "files": [
+      {
+        "name": "scene.json",
+        "sizeBytes": 62989
+      },
+      {
+        "name": "checks.json",
+        "sizeBytes": 6718
+      }
+    ]
+  },
+  {
+    "id": "optics",
+    "kind": "Physics",
+    "title": "Optics and photonics",
+    "description": "A two-layer anti-reflection coating on glass, a nine-pair TiO₂/SiO₂ Bragg mirror and a 10 µm silicon ring resonator: every spectrum computed two ways, every figure of merit checked against its formula.",
+    "note": "",
+    "checks": 13,
+    "files": [
+      {
+        "name": "scene.json",
+        "sizeBytes": 93425
+      },
+      {
+        "name": "checks.json",
+        "sizeBytes": 4886
+      },
+      {
+        "name": "ar_spectrum.csv",
+        "sizeBytes": 20844
+      },
+      {
+        "name": "bragg_spectrum.csv",
+        "sizeBytes": 20844
+      },
+      {
+        "name": "ring_spectrum.csv",
+        "sizeBytes": 114035
+      }
+    ]
+  },
+  {
+    "id": "quantum",
+    "kind": "Physics",
+    "title": "Quantum circuits",
+    "description": "Three circuits, each state simulated gate by gate on the state vector and again as one unitary: probabilities, entanglement and the state after every gate.",
+    "note": "",
+    "checks": 15,
+    "files": [
+      {
+        "name": "scene.json",
+        "sizeBytes": 8362
+      },
+      {
+        "name": "checks.json",
+        "sizeBytes": 4411
+      },
+      {
+        "name": "bell.qasm",
+        "sizeBytes": 69
+      },
+      {
+        "name": "ghz.qasm",
+        "sizeBytes": 97
+      },
+      {
+        "name": "qft.qasm",
+        "sizeBytes": 194
+      }
+    ]
+  },
+  {
+    "id": "molecules",
+    "kind": "Chemistry",
+    "title": "Molecules and crystals",
+    "description": "Caffeine, aspirin and ibuprofen built from SMILES and relaxed (MMFF94); silicon, rock salt and strontium titanate from their cells. Bonds, angles, masses, volumes and densities, each computed by two methods.",
+    "note": "",
+    "checks": 39,
+    "files": [
+      {
+        "name": "scene.json",
+        "sizeBytes": 23222
+      },
+      {
+        "name": "checks.json",
+        "sizeBytes": 15325
+      },
+      {
+        "name": "caffeine.xyz",
+        "sizeBytes": 674
+      },
+      {
+        "name": "caffeine.mol",
+        "sizeBytes": 2077
+      },
+      {
+        "name": "aspirin.xyz",
+        "sizeBytes": 589
+      },
+      {
+        "name": "aspirin.mol",
+        "sizeBytes": 1815
+      },
+      {
+        "name": "ibuprofen.xyz",
+        "sizeBytes": 926
+      },
+      {
+        "name": "ibuprofen.mol",
+        "sizeBytes": 2811
+      },
+      {
+        "name": "silicon.cif",
+        "sizeBytes": 544
+      },
+      {
+        "name": "nacl.cif",
+        "sizeBytes": 541
+      },
+      {
+        "name": "srtio3.cif",
+        "sizeBytes": 444
+      }
+    ]
+  },
+  {
+    "id": "data",
+    "kind": "Data",
+    "title": "Data and statistics",
+    "description": "A curing study: strength against temperature and time, three resin suppliers compared, surface roughness. Fits, tests and moments, each computed two ways.",
+    "note": "",
+    "checks": 9,
+    "files": [
+      {
+        "name": "scene.json",
+        "sizeBytes": 7257
+      },
+      {
+        "name": "checks.json",
+        "sizeBytes": 3441
+      },
+      {
+        "name": "cure.csv",
+        "sizeBytes": 1486
+      }
+    ]
+  }
+]

@@ -125,7 +125,8 @@ apps/server/eval   Evaluation suite, Meta probe, lab and CAD smoke tests
 apps/web           React SPA: chat, workbench, figures (three.js), lab and CAD views, studio
 packages/schemas   Zod contracts shared by server and web
 packages/workspace Component registry, patch engine, templates
-samples/           Datasets with known ground truth; samples/real: real public data
+samples/           Datasets with known ground truth; samples/real: real public data;
+                   samples/lab: the lab page examples (packed by samples/pack-lab.mjs)
 sandbox/python     Base image for untrusted analysis code
 docs/              Execution plan, ADRs, evaluation report, submission
 ```

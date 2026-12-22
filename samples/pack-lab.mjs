@@ -1,0 +1,67 @@
+// Packs finished provebench bundles as the lab page's examples: samples/lab/<id>/<file>.gz and
+// samples/lab/index.json. Refuses a bundle whose own checks did not all pass.
+//   node samples/pack-lab.mjs <folder with bundles> [<another folder> ...]
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
+
+const OUT = join(dirname(fileURLToPath(import.meta.url)), 'lab');
+const DEMO = 'Shows what the lab can draw and check. It is not a design to build or fly.';
+
+/** In the order the page lists them: [bundle, id, kind, note, files to leave out]. */
+const EXAMPLES = [
+  ['lr1', 'lr-1-rocket', 'Rocket', DEMO, ['model.step']],
+  ['rocket-history', 'two-stage-rocket', 'Rocket', DEMO, []],
+  ['compute_module', 'compute-module', 'Circuit board', '', []],
+  ['flex_circuit', 'flex-circuit', 'Circuit board', '', []],
+  ['circuits', 'circuits', 'Circuits', '', []],
+  ['bearing_block', 'bearing-block', 'Mechanical', '', []],
+  ['pivot_bracket', 'pivot-bracket', 'Mechanical', '', []],
+  ['rear_bracket', 'rear-bracket', 'Mechanical', '', []],
+  ['simulations', 'simulations', 'Physics', '', []],
+  ['orbits', 'orbits', 'Physics', '', []],
+  ['optics', 'optics', 'Physics', '', []],
+  ['quantum', 'quantum', 'Physics', '', []],
+  ['molecules', 'molecules', 'Chemistry', '', []],
+  ['data', 'data', 'Data', '', []],
+];
+
+const sources = process.argv.slice(2);
+const index = EXAMPLES.map(([bundle, id, kind, note, skip]) => {
+  const dir = sources.map((s) => join(s, bundle)).find((d) => existsSync(join(d, 'scene.json')));
+  if (!dir) throw new Error(`${bundle}: no bundle in ${sources.join(', ') || '(no folder given)'}`);
+  const scene = JSON.parse(readFileSync(join(dir, 'scene.json'), 'utf8'));
+  const { passed, failed, mismatch, unconfirmed } = scene.checks.summary;
+  if (failed || mismatch || unconfirmed || !passed)
+    throw new Error(`${bundle}: not all checks passed`);
+
+  // The build plan's sheets are in its PDF; the viewer does not read them one by one.
+  const left = (name) => skip.includes(name) || /^buildplan_\d+\.svg$/.test(name);
+  if (scene.files.step && left(scene.files.step)) delete scene.files.step;
+  scene.files.extra = scene.files.extra?.filter((x) => !left(x.file));
+  if (scene.buildplan) delete scene.buildplan.sheets;
+
+  const { glb, step, checks, extra = [] } = scene.files;
+  const names = [glb, step, checks, ...extra.map((x) => x.file)].filter(Boolean);
+  mkdirSync(join(OUT, id), { recursive: true });
+  const pack = (name, body) => {
+    writeFileSync(join(OUT, id, `${name}.gz`), gzipSync(body, { level: 9 }));
+    return { name, sizeBytes: body.length };
+  };
+  const files = [
+    pack('scene.json', Buffer.from(JSON.stringify(scene))),
+    ...[...new Set(names)].map((name) => pack(name, readFileSync(join(dir, name)))),
+  ];
+  return {
+    id,
+    kind,
+    title: scene.title,
+    description: scene.description ?? '',
+    note,
+    checks: passed,
+    files,
+  };
+});
+writeFileSync(join(OUT, 'index.json'), JSON.stringify(index, null, 2) + '\n');
+console.log(`${index.length} examples`);

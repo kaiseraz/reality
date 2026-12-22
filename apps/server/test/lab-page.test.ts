@@ -1,10 +1,11 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { LabBench } from '@reality/schemas';
+import type { LabBench, LabExample } from '@reality/schemas';
 import { buildApp } from '../src/app.ts';
 import { loadConfig } from '../src/config.ts';
 import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
@@ -124,5 +125,42 @@ describe('the lab page', () => {
       card: { engine: 'pcb_design', title: 'Power board' },
     });
     expect(lab[0]?.files.map((f) => f.name)).toEqual(['gerbers.zip']);
+  });
+
+  it('serves the examples that ship with the app, and nothing beside them', async () => {
+    const list = (await app.inject({ url: '/api/lab/examples' })).json<LabExample[]>();
+    expect(list.map((e) => e.id)).toContain('lr-1-rocket');
+    for (const e of list) {
+      expect(e.checks).toBeGreaterThan(0);
+      const names = e.files.map((f) => f.name);
+      const packed = await app.inject({
+        url: `/api/lab/examples/${e.id}/scene.json`,
+        headers: { 'accept-encoding': 'gzip' },
+      });
+      expect(packed.headers['content-encoding']).toBe('gzip');
+      const scene = JSON.parse(gunzipSync(packed.rawPayload).toString()) as {
+        files: { glb?: string; step?: string; checks: string; extra?: { file: string }[] };
+        checks: { summary: { passed: number; failed: number } };
+      };
+      expect(scene.checks.summary).toMatchObject({ passed: e.checks, failed: 0 });
+      // Every file the viewer offers is there.
+      const { glb, step, checks, extra = [] } = scene.files;
+      for (const f of [glb, step, checks, ...extra.map((x) => x.file)])
+        if (f) expect(names).toContain(f);
+    }
+    // A client that does not take gzip gets the file as it was.
+    const pdf = await app.inject({
+      url: '/api/lab/examples/lr-1-rocket/buildplan.pdf?download=1',
+      headers: { 'accept-encoding': 'identity' },
+    });
+    expect(pdf.headers['content-type']).toBe('application/pdf');
+    expect(pdf.headers['content-disposition']).toContain('buildplan.pdf');
+    expect(pdf.rawPayload.subarray(0, 4).toString()).toBe('%PDF');
+    const size = list
+      .find((e) => e.id === 'lr-1-rocket')
+      ?.files.find((f) => f.name === 'buildplan.pdf');
+    expect(pdf.rawPayload.length).toBe(size?.sizeBytes);
+    for (const url of ['lr-1-rocket/..%2Findex.json', 'nope/scene.json', '..%2Freal/README.md'])
+      expect((await app.inject({ url: `/api/lab/examples/${url}` })).statusCode).toBe(404);
   });
 });

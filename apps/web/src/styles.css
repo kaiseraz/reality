@@ -6005,6 +6005,12 @@ body.bench-max .app {
   gap: 8px;
   min-height: 0;
 }
+.lab-list .seg {
+  flex: none;
+}
+.lab-list .seg button {
+  flex: 1;
+}
 .lab-list ul {
   flex: 1 1 auto;
   overflow-y: auto;
@@ -6017,6 +6023,7 @@ body.bench-max .app {
   flex: none;
 }
 .lab-row {
+  height: auto;
   display: flex;
   align-items: flex-start;
   gap: 8px;

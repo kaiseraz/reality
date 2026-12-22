@@ -19,6 +19,7 @@ import { registerLearningRoutes } from './bots/learning-routes.ts';
 import { registerKnowledgeRoutes } from './research/knowledge-routes.ts';
 import { registerPageRoutes } from './pages/page-routes.ts';
 import { registerRoutineRoutes } from './routines/routine-routes.ts';
+import { registerLabExampleRoutes } from './lab/examples.ts';
 import { registerChatRoutes } from './chat/routes.ts';
 import { benchToDesk } from './chat/tools.ts';
 import { registerComputerRoutes } from './computer/routes.ts';
@@ -83,6 +84,7 @@ export function buildApp(
       tasks: runtime.tasks,
       artifacts: runtime.artifacts,
     });
+    registerLabExampleRoutes(app, config.SAMPLES_DIR);
     registerChatRoutes(app, {
       folders: runtime.folders,
       files: runtime.files,

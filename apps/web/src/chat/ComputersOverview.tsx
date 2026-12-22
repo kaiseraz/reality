@@ -3,7 +3,7 @@ import type { BotView, ChatBench, Presence } from '@reality/schemas';
 import { api } from '../api.ts';
 import { BotAvatar } from '../bots/BotAvatar.tsx';
 import { Icon } from '../ui/Icon.tsx';
-import { BenchView, benchState } from './BenchView.tsx';
+import { BenchView, benchSrc, benchState } from './BenchView.tsx';
 import { ComputerPanel } from './ComputerPanel.tsx';
 
 /** A bot mid-turn: anything a live turn sets except the end states. */
@@ -417,7 +417,7 @@ export function ComputersOverview({
         >
           {benchBar(b, false)}
           <span className="pc-screen bench-screen">
-            <BenchView bench={b} panel={false} />
+            <BenchView src={benchSrc(b)} panel={false} />
           </span>
         </div>
       )),
@@ -430,7 +430,7 @@ export function ComputersOverview({
       <div className="pc-tile pc-big bench-tile on">
         {benchBar(bench, true)}
         <span className="pc-screen bench-screen">
-          <BenchView key={bench.taskId} bench={bench} panel />
+          <BenchView key={bench.taskId} src={benchSrc(bench)} panel />
         </span>
       </div>,
     );

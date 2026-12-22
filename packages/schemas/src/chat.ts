@@ -456,5 +456,18 @@ export interface LabBench extends ChatBench {
   card?: LabCard;
 }
 
+/** A finished bundle that ships with the app, to look at before a bot has built anything. */
+export interface LabExample {
+  id: string;
+  kind: string;
+  title: string;
+  description: string;
+  /** What to know before taking it at face value; empty when there is nothing to add. */
+  note: string;
+  /** How many of its checks passed: all of them, or it is not an example. */
+  checks: number;
+  files: Omit<LabFile, 'id' | 'mediaType'>[];
+}
+
 /** A simulation's card in a chat, as the lab page draws it too. */
 export type LabCard = Extract<ChatCard, { kind: 'lab' }>;

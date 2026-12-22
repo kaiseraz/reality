@@ -18,9 +18,8 @@ export const benchState = (b: Pick<ChatBench, 'status'>): 'working' | 'done' | '
  * place as it works, every number with both of its measurements. `panel` adds the side panel with
  * the checks and parts (the big window); the wall shows the model alone.
  */
-export function BenchView({ bench, panel }: { bench: ChatBench; panel: boolean }) {
+export function BenchView({ src, panel }: { src: string; panel: boolean }) {
   const host = useRef<HTMLDivElement>(null);
-  const src = benchSrc(bench);
   useEffect(() => {
     const el = host.current;
     if (!el) return;
