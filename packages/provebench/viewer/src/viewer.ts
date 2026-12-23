@@ -133,6 +133,8 @@ export class ProvebenchViewer {
   readonly root: HTMLDivElement;
   scene?: SceneJson;
   private base = '';
+  /** Set while mounting: nothing of this bench is in 3D, so its panels are all there is. */
+  private panelHolds = false;
   private renderer: THREE.WebGLRenderer;
   readonly camera: THREE.PerspectiveCamera;
   readonly controls: OrbitControls;
@@ -305,7 +307,16 @@ export class ProvebenchViewer {
       }
       if (!box.isEmpty()) this.placeGrid(box.min, box.max);
       this.root.classList.toggle('pb-flat', box.isEmpty());
+      this.panelHolds = this.panelHolds || box.isEmpty();
     } else this.root.classList.remove('pb-flat');
+    // An experiment's answer is the ranking, and a bench with nothing in 3D is all panel: focus
+    // would show an empty window, so it steps aside here — what the person chose still stands.
+    if (
+      this.focusOn &&
+      this.root.classList.contains('pb-has-kpanel') &&
+      (this.panelHolds || 'experiments' in scene)
+    )
+      this.setFocus(false, true, false);
     this.applyViewOffset();
   }
 
@@ -734,10 +745,11 @@ export class ProvebenchViewer {
   }
 
   /** Focus on or off: the panel and the side cards go, the model takes the room. */
-  setFocus(on: boolean, refit = true): void {
+  /** `remember` off: this bench alone leaves focus, and what the person chose still stands. */
+  setFocus(on: boolean, refit = true, remember = true): void {
     this.focusOn = on;
     try {
-      localStorage.setItem('pb-focus', on ? '1' : '0');
+      if (remember) localStorage.setItem('pb-focus', on ? '1' : '0');
     } catch {
       /* private mode */
     }

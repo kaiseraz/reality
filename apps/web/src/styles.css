@@ -6145,6 +6145,69 @@ body.bench-max .app {
 .lab-viewer.result .chat-card-head {
   display: none;
 }
+/* While a result is being read onto the bench: the bench's own white stage, and one line
+   saying what is happening. Its files are listed below, so there is something to do meanwhile. */
+.lab-reading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  color: #181c27;
+  background: radial-gradient(120% 95% at 50% 45%, #ffffff 0%, #fbfbfc 55%, #f1f2f5 100%);
+}
+.lab-reading .icon {
+  width: 22px;
+  height: 22px;
+  opacity: 0.5;
+}
+.lab-reading b {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.lab-reading p {
+  margin: 0;
+  max-width: 44ch;
+  color: #5c606e;
+}
+.lab-reading-bar {
+  position: relative;
+  width: 180px;
+  height: 2px;
+  overflow: hidden;
+  background: #e6e7ec;
+}
+.lab-reading-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 40%;
+  background: #181c27;
+  animation: lab-reading-slide 1.6s ease-in-out infinite;
+}
+@keyframes lab-reading-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lab-reading-bar::after {
+    animation: none;
+  }
+}
+.lab-adopting {
+  height: 100%;
+  overflow-y: auto;
+  padding: 12px;
+}
 /* A board stands on the same stage as the bench viewer's models. */
 .lab-viewer .pcb-render:not(.paper) {
   background: radial-gradient(115% 90% at 50% 42%, #2a2a2c 0%, #1c1c1d 50%, #141414 100%);
