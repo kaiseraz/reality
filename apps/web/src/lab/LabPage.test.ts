@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { LabBench, LabCard, LabExample } from '@reality/schemas';
-import { fileSize, labGroups, orderedFiles } from './LabPage.tsx';
+import type { LabBench, LabCard, LabExample, LabExperiment } from '@reality/schemas';
+import { fileSize, labGroups, orderedFiles, runVerdict } from './LabPage.tsx';
 
 describe('lab downloads', () => {
   it('puts the build plan first, then the model, then the rest by name', () => {
@@ -99,7 +99,42 @@ describe('the lab list', () => {
     ]);
   });
   it('finds across both, and drops subjects with nothing in them', () => {
-    const found = labGroups([board('x', '2026-12-01T00:00:00Z', true)], examples, 'lr-1');
+    const found = labGroups([board('x', '2026-12-01T00:00:00Z', true)], examples, [], 'lr-1');
     expect(found.map((g) => g.name)).toEqual(['Rockets and engines']);
+  });
+});
+
+describe('an experiment of your own', () => {
+  const run = (summary: LabExperiment['summary']): LabExperiment => ({
+    id: '7f1d6a4e-0d8f-4f3a-9a5a-6a1f0c2b3d4e',
+    title: 'Which alloy resists compression best?',
+    question: 'Which alloy resists compression best?',
+    recipe: 'table',
+    createdAt: '2026-12-23T10:00:00Z',
+    files: ['scene.json', 'checks.json'],
+    summary,
+  });
+
+  it('says what the bench concluded, and never more', () => {
+    expect(
+      runVerdict(run({ leader: 'B', clear_lead: true, checks_passed: 6, checks_failed: 0 })),
+    ).toBe('B leads · 6 checks passed');
+    expect(runVerdict(run({ leader: 'B', clear_lead: false, checks_passed: 6 }))).toBe(
+      'B leads, but inside the error ranges · 6 checks passed',
+    );
+    expect(runVerdict(run({ leader: 'B', candidates: ['B'], checks_passed: 6 }))).toBe(
+      'B: candidate · 6 checks passed',
+    );
+    expect(
+      runVerdict(run({ leader: 'B', disagreements: ['A'], checks_passed: 5, checks_failed: 1 })),
+    ).toBe('A disagrees with what is known · 5 checks passed, 1 failed');
+  });
+
+  it('lists under Experiments, before the examples, with its own files to take away', () => {
+    const groups = labGroups([], [], [run({ leader: 'B', checks_passed: 6 })]);
+    const own = groups.find((g) => g.name === 'Experiments')?.own ?? [];
+    expect(own.map((i) => i.title)).toEqual(['Which alloy resists compression best?']);
+    expect(own[0]?.src).toBe('/api/lab/experiments/7f1d6a4e-0d8f-4f3a-9a5a-6a1f0c2b3d4e/');
+    expect(own[0]?.run?.recipe).toBe('table');
   });
 });

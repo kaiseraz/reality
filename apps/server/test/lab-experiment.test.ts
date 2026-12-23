@@ -1,0 +1,156 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { registerLabExperimentRoutes } from '../src/lab/experiment.ts';
+import type { DockerRunner, RunRequest, RunResult } from '../src/sandbox/docker-runner.ts';
+
+const SPECS = { table: { id: 'table', title: 'Numbers you already have', fields: [] } };
+const SUMMARY = {
+  title: 'Which alloy resists compression best?',
+  question: 'Which alloy resists compression best?',
+  leader: 'alloy B',
+  candidates: ['alloy B'],
+  checks_passed: 6,
+  checks_failed: 0,
+};
+
+/** A bench that writes what a run leaves behind, and remembers what it was asked. */
+function fakeRunner(fail?: { stderr: string }): {
+  runner: Pick<DockerRunner, 'run'>;
+  calls: RunRequest[];
+} {
+  const calls: RunRequest[] = [];
+  const runner = {
+    async run(req: RunRequest): Promise<RunResult> {
+      calls.push(req);
+      const dir = await mkdtemp(join(tmpdir(), 'fake-exp-'));
+      const asksForSpecs = req.code.includes('SPECS');
+      const names = fail || asksForSpecs ? [] : ['scene.json', 'checks.json', 'cell.cif'];
+      for (const name of names) await writeFile(join(dir, name), `{"${name}": true}`, 'utf8');
+      return {
+        runId: 'r1',
+        image: req.image ?? 'none',
+        exitCode: fail ? 4 : 0,
+        status: fail ? 'failed' : 'succeeded',
+        stdout: fail ? '' : JSON.stringify(asksForSpecs ? SPECS : SUMMARY),
+        stderr: fail?.stderr ?? '',
+        durationMs: 1,
+        outputs: names.map((name) => ({ name, path: join(dir, name), sizeBytes: 12 })),
+        outputErrors: [],
+        workDir: dir,
+        cleanup: () => rm(dir, { recursive: true, force: true }),
+      } as RunResult;
+    },
+  };
+  return { runner, calls };
+}
+
+const BODY = {
+  recipe: 'table',
+  question: 'Which alloy resists compression best?',
+  hypothesis: 'The second one does',
+  variants: [
+    { name: 'alloy A', a: 310, b: 308 },
+    { name: 'alloy B', a: 366, b: 364 },
+  ],
+};
+
+describe('an experiment started from the lab page', () => {
+  let app: FastifyInstance;
+  let dir: string;
+
+  const serve = async (fail?: { stderr: string }) => {
+    const fake = fakeRunner(fail);
+    app = Fastify();
+    registerLabExperimentRoutes(app, { runner: fake.runner, dir });
+    await app.ready();
+    return fake;
+  };
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'reality-exp-'));
+  });
+
+  afterEach(async () => {
+    await app.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('asks the bench once what it can answer, and remembers', async () => {
+    const fake = await serve();
+    const first = await app.inject({ method: 'GET', url: '/api/lab/experiments/recipes' });
+    const again = await app.inject({ method: 'GET', url: '/api/lab/experiments/recipes' });
+    expect(first.json()).toEqual(SPECS);
+    expect(again.json()).toEqual(SPECS);
+    expect(fake.calls).toHaveLength(1);
+  });
+
+  it('runs the values, keeps the bundle, and lists it', async () => {
+    const fake = await serve();
+    const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: BODY });
+    expect(res.statusCode).toBe(200);
+    const run = res.json() as { id: string; files: string[]; summary: { leader: string } };
+    expect(run.files).toContain('scene.json');
+    expect(run.summary.leader).toBe('alloy B');
+    // Values went to the bench, not code: the payload is a file it reads.
+    expect(fake.calls[0]?.inputs?.[0]?.name).toBe('run.json');
+    expect(fake.calls[0]?.code).not.toContain('alloy');
+
+    const list = await app.inject({ method: 'GET', url: '/api/lab/experiments' });
+    expect((list.json() as { id: string }[]).map((r) => r.id)).toEqual([run.id]);
+
+    const file = await app.inject({ url: `/api/lab/experiments/${run.id}/scene.json` });
+    expect(file.statusCode).toBe(200);
+    expect(file.json()).toEqual({ 'scene.json': true });
+  });
+
+  it('serves no name the run did not write', async () => {
+    await serve();
+    const run = (
+      await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: BODY })
+    ).json() as { id: string };
+    for (const name of ['run.json', 'run.input.json', 'elsewhere.json']) {
+      const res = await app.inject({ url: `/api/lab/experiments/${run.id}/${name}` });
+      expect(res.statusCode).toBe(404);
+    }
+  });
+
+  it('gives back the reason the bench refused, in the bench’s own words', async () => {
+    await serve({
+      stderr: `Traceback…\n${JSON.stringify({ error: '"A. Author" needs the year it was published.' })}`,
+    });
+    const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: BODY });
+    expect(res.statusCode).toBe(422);
+    expect((res.json() as { message: string }).message).toContain('needs the year');
+    // Nothing was kept from a run that did not finish.
+    expect((await app.inject({ url: '/api/lab/experiments' })).json()).toEqual([]);
+  });
+
+  it('throws one away when asked', async () => {
+    await serve();
+    const run = (
+      await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: BODY })
+    ).json() as { id: string };
+    expect(
+      (await app.inject({ method: 'DELETE', url: `/api/lab/experiments/${run.id}` })).statusCode,
+    ).toBe(200);
+    expect((await app.inject({ url: '/api/lab/experiments' })).json()).toEqual([]);
+    expect(
+      (await app.inject({ url: `/api/lab/experiments/${run.id}/scene.json` })).statusCode,
+    ).toBe(404);
+  });
+
+  it('takes no experiment without variants, and no field it does not know', async () => {
+    await serve();
+    for (const payload of [
+      { ...BODY, variants: [] },
+      { ...BODY, script: 'print("hi")' },
+      { ...BODY, recipe: '' },
+    ]) {
+      const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload });
+      expect(res.statusCode).toBe(400);
+    }
+  });
+});

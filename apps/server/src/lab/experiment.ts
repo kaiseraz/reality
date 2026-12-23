@@ -1,0 +1,269 @@
+import { randomUUID } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { copyFile, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { mediaTypeOf } from '../artifacts/file-store.ts';
+import type { DockerRunner } from '../sandbox/docker-runner.ts';
+import { PROVEBENCH_IMAGE } from './provebench.ts';
+
+/**
+ * Experiments a person starts from the lab page: a question, a guess, and the variants to
+ * compare. The form is drawn from the recipes the bench itself declares, and what comes back
+ * here is values only — never code. The bench runs the recipe, judges it by its own rules, and
+ * the bundle is kept on disk beside the other artifacts so the run opens again as it was.
+ */
+
+const OLD_IMAGE =
+  'The bench image is older than the bench itself, so it has no experiments to offer yet. Build it again: npm run bench:build';
+
+const RECIPES_CODE = `import json, sys
+try:
+    from provebench.recipes import SPECS
+except ImportError:
+    print(json.dumps({"error": "${OLD_IMAGE}"}), file=sys.stderr)
+    raise SystemExit(3)
+print(json.dumps(SPECS))
+`;
+
+const RUN_CODE = String.raw`
+import json, sys, traceback
+
+try:
+    from provebench.recipes import run_recipe, summary_of
+except ImportError:
+    print(json.dumps({"error": "${OLD_IMAGE}"}), file=sys.stderr)
+    raise SystemExit(3)
+
+with open("/input/run.json", encoding="utf-8") as fh:
+    payload = json.load(fh)
+
+try:
+    scene, result = run_recipe(payload, "/output")
+except Exception as e:
+    traceback.print_exc()
+    print(json.dumps({"error": "%s" % e}), file=sys.stderr)
+    raise SystemExit(4)
+
+print(json.dumps(summary_of(scene, result)))
+`;
+
+const VARIANT = z.record(z.string().max(60), z.union([z.string().max(400), z.number(), z.null()]));
+
+const BODY = z
+  .object({
+    recipe: z.string().min(1).max(60),
+    title: z.string().max(160).optional(),
+    question: z.string().max(400).optional(),
+    hypothesis: z.string().max(400).optional(),
+    expect: z.string().max(120).optional(),
+    measures: z.string().max(120).optional(),
+    unit: z.string().max(24).optional(),
+    best: z.enum(['max', 'min']).optional(),
+    description: z.string().max(600).optional(),
+    variants: z.array(VARIANT).min(1).max(24),
+  })
+  .strict();
+
+export interface ExperimentRun {
+  id: string;
+  title: string;
+  question: string;
+  recipe: string;
+  createdAt: string;
+  files: string[];
+  summary: Record<string, unknown>;
+}
+
+interface Deps {
+  runner: Pick<DockerRunner, 'run'>;
+  dir: string;
+}
+
+const RUN_LIMITS = { timeoutMs: 240_000, memoryMb: 3072, cpus: 2 };
+/** One run at a time per person: a bench run costs real seconds of the machine. */
+const busy = new Set<string>();
+
+export function registerLabExperimentRoutes(app: FastifyInstance, deps: Deps) {
+  let recipes: Promise<unknown> | undefined;
+
+  /** What the bench can be asked, as the bench itself declares it: the form is drawn from this. */
+  app.get('/api/lab/experiments/recipes', async (_req, reply) => {
+    recipes ??= deps.runner
+      .run({ code: RECIPES_CODE, image: PROVEBENCH_IMAGE, limits: { timeoutMs: 120_000 } })
+      .then(async (r) => {
+        await r.cleanup();
+        if (r.status !== 'succeeded') throw new Error(reason(r.stderr, r.status));
+        return JSON.parse(r.stdout.trim().split('\n').at(-1) ?? '{}') as unknown;
+      });
+    try {
+      return await recipes;
+    } catch (e) {
+      recipes = undefined; // the image may come back; do not cache a failure
+      return reply.code(503).send({ error: 'no_bench', message: String((e as Error).message) });
+    }
+  });
+
+  app.get('/api/lab/experiments', async (req) => list(deps.dir, who(req)));
+
+  app.post('/api/lab/experiments', async (req, reply) => {
+    const asked = BODY.safeParse(req.body);
+    if (!asked.success) {
+      // Said here rather than left to the app, so the reason is the field that was wrong.
+      const first = asked.error.issues[0];
+      return reply.code(400).send({
+        error: 'bad_request',
+        message: `${first?.path.join('.') || 'body'}: ${first?.message}`,
+      });
+    }
+    const body = asked.data;
+    const me = who(req);
+    if (busy.has(me)) return reply.code(429).send({ error: 'already_running' });
+    busy.add(me);
+    try {
+      const run = await start(deps, me, body);
+      return run.ok ? run.run : reply.code(422).send({ error: 'refused', message: run.error });
+    } finally {
+      busy.delete(me);
+    }
+  });
+
+  app.get('/api/lab/experiments/:id/:name', async (req, reply) => {
+    const asked = z.object({ id: z.uuid(), name: z.string().max(80) }).safeParse(req.params);
+    const run = asked.success ? await meta(deps.dir, asked.data.id) : undefined;
+    const { id, name } = asked.success ? asked.data : { id: '', name: '' };
+    // Only a file the run itself wrote is served, so a name can never leave the folder.
+    if (!run || run.by !== who(req) || !run.files.includes(name)) {
+      return reply.code(404).send({ error: 'not_found' });
+    }
+    return reply
+      .header('content-type', mediaTypeOf(name))
+      .header('x-content-type-options', 'nosniff')
+      .header('cache-control', 'private, max-age=60')
+      .send(createReadStream(join(deps.dir, id, name)));
+  });
+
+  app.delete('/api/lab/experiments/:id', async (req, reply) => {
+    const asked = z.object({ id: z.uuid() }).safeParse(req.params);
+    const run = asked.success ? await meta(deps.dir, asked.data.id) : undefined;
+    if (!asked.success || !run || run.by !== who(req)) {
+      return reply.code(404).send({ error: 'not_found' });
+    }
+    await rm(join(deps.dir, asked.data.id), { recursive: true, force: true });
+    return { deleted: asked.data.id };
+  });
+}
+
+const who = (req: { user?: { id: string } | null }): string => req.user?.id ?? 'everyone';
+
+interface Stored extends ExperimentRun {
+  by: string;
+}
+
+async function meta(dir: string, id: string): Promise<Stored | undefined> {
+  try {
+    return JSON.parse(await readFile(join(dir, id, 'run.json'), 'utf8')) as Stored;
+  } catch {
+    return undefined;
+  }
+}
+
+async function list(dir: string, by: string): Promise<ExperimentRun[]> {
+  let ids: string[];
+  try {
+    ids = (await readdir(dir, { withFileTypes: true }))
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name);
+  } catch {
+    return []; // nothing has been asked here yet
+  }
+  const runs: ExperimentRun[] = [];
+  for (const id of ids) {
+    const m = await meta(dir, id);
+    // Whose run it is stays on disk and never goes out with it.
+    if (m && m.by === by) {
+      runs.push({
+        id: m.id,
+        title: m.title,
+        question: m.question,
+        recipe: m.recipe,
+        createdAt: m.createdAt,
+        files: m.files,
+        summary: m.summary,
+      });
+    }
+  }
+  return runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+async function start(
+  deps: Deps,
+  by: string,
+  body: z.infer<typeof BODY>,
+): Promise<{ ok: true; run: ExperimentRun } | { ok: false; error: string }> {
+  const id = randomUUID();
+  const dir = join(deps.dir, id);
+  await mkdir(dir, { recursive: true });
+  const payload = join(dir, 'run.input.json');
+  await writeFile(payload, JSON.stringify(body), 'utf8');
+  const result = await deps.runner.run({
+    code: RUN_CODE,
+    inputs: [{ name: 'run.json', hostPath: payload }],
+    image: PROVEBENCH_IMAGE,
+    limits: RUN_LIMITS,
+  });
+  try {
+    if (result.status !== 'succeeded') {
+      await rm(dir, { recursive: true, force: true });
+      return { ok: false, error: reason(result.stderr, result.status) };
+    }
+    const files: string[] = [];
+    for (const out of result.outputs) {
+      await copyFile(out.path, join(dir, out.name));
+      files.push(out.name);
+    }
+    if (!files.includes('scene.json')) {
+      await rm(dir, { recursive: true, force: true });
+      return { ok: false, error: 'The bench wrote no scene.' };
+    }
+    const summary = (parse(result.stdout) ?? {}) as Record<string, unknown>;
+    const run: ExperimentRun = {
+      id,
+      title: String(summary.title ?? body.title ?? body.question ?? 'An experiment'),
+      question: String(summary.question ?? body.question ?? ''),
+      recipe: body.recipe,
+      createdAt: new Date().toISOString(),
+      files,
+      summary,
+    };
+    await writeFile(join(dir, 'run.json'), JSON.stringify({ ...run, by }), 'utf8');
+    return { ok: true, run };
+  } finally {
+    await result.cleanup();
+  }
+}
+
+/** The reason the bench prints as JSON on its last line, or the tail of what it said. */
+function reason(stderr: string, status: string): string {
+  for (const line of stderr.trim().split('\n').slice(-4).reverse()) {
+    try {
+      const parsed: unknown = JSON.parse(line);
+      if (parsed && typeof parsed === 'object' && 'error' in parsed) {
+        return String((parsed as { error: unknown }).error);
+      }
+    } catch {
+      // Not the line with the reason on it.
+    }
+  }
+  const tail = stderr.trim().split('\n').slice(-2).join(' ').slice(0, 300);
+  return `The bench ${status} while running this experiment${tail ? `: ${tail}` : '.'}`;
+}
+
+function parse(stdout: string): unknown {
+  try {
+    return JSON.parse(stdout.trim().split('\n').at(-1) ?? '');
+  } catch {
+    return undefined;
+  }
+}

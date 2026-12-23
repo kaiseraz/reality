@@ -15,3 +15,6 @@ provebench = "provebench.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["provebench*"]
+
+[tool.setuptools.package-data]
+provebench = ["refs/*.csv"]

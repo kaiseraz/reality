@@ -1,0 +1,122 @@
+"""Experiments started from the app: values go in, never code, and the rules do not soften."""
+
+import pytest
+
+from provebench.recipes import MAX_VARIANTS, SPECS, run_recipe, summary_of
+
+ALLOY = {
+    "name": "alloy A",
+    "a": 310.0,
+    "b": 308.0,
+    "method_a": "a fit of energy against volume",
+    "method_b": "the curvature at the minimum",
+    "model_a": "our own run",
+    "model_b": "an ultrasonic measurement",
+    "err": 2.0,
+}
+ASKED = {"recipe": "table", "question": "Which alloy holds up best?", "hypothesis": "B does"}
+
+
+def test_every_recipe_says_what_form_to_draw():
+    for id, spec in SPECS.items():
+        assert spec["id"] == id
+        assert spec["title"] and spec["about"] and spec["variant_label"]
+        assert spec["best"] in ("max", "min")
+        assert spec["fields"] and spec["fields"][0]["key"] == "name"
+        for f in spec["fields"]:
+            assert f["type"] in ("text", "number") and f["label"]
+
+
+def test_a_recipe_that_does_not_exist_says_which_do(tmp_path):
+    with pytest.raises(ValueError, match="fcc_spacing"):
+        run_recipe({"recipe": "wishful", "variants": [ALLOY]}, str(tmp_path))
+
+
+def test_an_experiment_needs_a_question_a_guess_and_variants(tmp_path):
+    with pytest.raises(ValueError):
+        run_recipe({**ASKED, "variants": []}, str(tmp_path))
+    with pytest.raises(ValueError):
+        run_recipe({**ASKED, "variants": [ALLOY] * (MAX_VARIANTS + 1)}, str(tmp_path))
+    with pytest.raises(ValueError):
+        run_recipe({"recipe": "table", "question": "", "hypothesis": "", "variants": [ALLOY]}, str(tmp_path))
+    with pytest.raises(ValueError, match="alloy Z"):
+        run_recipe({**ASKED, "expect": "alloy Z", "variants": [ALLOY]}, str(tmp_path))
+
+
+def test_your_own_numbers_are_judged_like_anything_else(tmp_path):
+    b = {**ALLOY, "name": "alloy B", "a": 366.0, "b": 364.0}
+    scene, result = run_recipe(
+        {
+            **ASKED,
+            "expect": "alloy B",
+            "measures": "bulk modulus",
+            "unit": "GPa",
+            "best": "max",
+            "variants": [
+                {
+                    **ALLOY,
+                    "ref_value": 311.0,
+                    "ref_err": 5.0,
+                    "ref_source": "A. Author, Journal of Things 12, 345",
+                    "ref_year": 2019,
+                    "ref_locator": "10.1000/things.345",
+                },
+                b,
+            ],
+        },
+        str(tmp_path),
+    )
+    s = summary_of(scene, result)
+    assert s["leader"] == "alloy B" and s["supported"] is True
+    assert s["candidates"] == ["alloy B"]  # it leads, two different models, nothing to hold it to
+    assert s["independent"] is True and s["calibrated"] is True
+    assert s["checks_failed"] == 0
+    assert (tmp_path / "scene.json").exists()
+
+
+def test_a_published_value_in_the_form_needs_its_year(tmp_path):
+    with pytest.raises(ValueError, match="year"):
+        run_recipe(
+            {**ASKED, "variants": [{**ALLOY, "ref_value": 311.0, "ref_source": "A. Author"}]},
+            str(tmp_path),
+        )
+
+
+def test_the_metals_recipe_fills_in_what_the_bench_already_knows(tmp_path):
+    scene, result = run_recipe(
+        {"recipe": "fcc_spacing", "expect": "nickel", "variants": [{"name": "nickel"}, {"name": "lead"}]},
+        str(tmp_path),
+    )
+    s = summary_of(scene, result)
+    assert s["leader"] == "nickel" and s["supported"] is True
+    assert [v["status"] for v in s["variants"]] == ["known", "known"]
+    assert s["candidates"] == [] and s["independent"] is True
+    # The files it read are on the bench, digest and all.
+    assert {e["file"] for e in scene["evidence"]["files"]} >= {
+        "fcc_metals_bulk.csv",
+        "fcc_metals_xray.csv",
+    }
+
+
+def test_a_metal_the_bench_has_no_table_for_says_what_it_needs(tmp_path):
+    with pytest.raises(ValueError, match="unobtainium"):
+        run_recipe({"recipe": "fcc_spacing", "variants": [{"name": "unobtainium"}]}, str(tmp_path))
+    # Typed in by hand it runs, and has nothing published to be held against.
+    scene, result = run_recipe(
+        {
+            "recipe": "fcc_spacing",
+            "variants": [
+                {"name": "nickel"},
+                {
+                    "name": "unobtainium",
+                    "density_kg_m3": 9000,
+                    "molar_mass_g_mol": 60,
+                    "a_angstrom": 3.5,
+                },
+            ],
+        },
+        str(tmp_path),
+    )
+    row = next(v for v in result["variants"] if v["name"] == "unobtainium")
+    assert row["status"] in ("no reference", "candidate", "not a candidate")
+    assert row["refs"] == []

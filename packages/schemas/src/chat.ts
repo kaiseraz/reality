@@ -470,5 +470,68 @@ export interface LabExample {
   files: Omit<LabFile, 'id' | 'mediaType'>[];
 }
 
+/**
+ * An experiment a person started from the lab page: the bench ran one of its own recipes on the
+ * values they typed, and kept the bundle. Its files are served one by one, like an example's.
+ */
+export interface LabExperiment {
+  id: string;
+  title: string;
+  question: string;
+  /** Which recipe of the bench answered it. */
+  recipe: string;
+  createdAt: string;
+  files: string[];
+  /** What the bench concluded: leader, candidates, how many checks passed. */
+  summary: ExperimentSummary;
+}
+
+export interface ExperimentSummary {
+  title?: string;
+  question?: string;
+  leader?: string;
+  clear_lead?: boolean;
+  supported?: boolean | null;
+  /** Whether every number rested on two different things, and not one looked at twice. */
+  independent?: boolean;
+  /** Whether anything of this run was held against a published or measured value. */
+  calibrated?: boolean;
+  candidates?: string[];
+  disagreements?: string[];
+  checks_passed?: number;
+  checks_failed?: number;
+  variants?: { name: string; value: number; err: number; status: string }[];
+}
+
+/** One field of a recipe's form, as the bench itself declares it. */
+export interface RecipeField {
+  key: string;
+  label: string;
+  type: 'text' | 'number';
+  unit?: string;
+  required?: boolean;
+  min?: number;
+  max?: number;
+}
+
+/** A question the bench can be asked from the app, and the values it needs to answer it. */
+export interface RecipeSpec {
+  id: string;
+  title: string;
+  field: string;
+  about: string;
+  measures: string;
+  unit: string;
+  best: 'max' | 'min';
+  question: string;
+  hypothesis: string;
+  variant_label: string;
+  fields: RecipeField[];
+  /** Variant names the bench already has values for, offered as one click each. */
+  suggest?: string[];
+  note?: string;
+  from_table?: string;
+}
+
 /** A simulation's card in a chat, as the lab page draws it too. */
 export type LabCard = Extract<ChatCard, { kind: 'lab' }>;

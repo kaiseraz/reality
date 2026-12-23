@@ -11,6 +11,8 @@ import type {
   ChatSummary,
   LabBench,
   LabExample,
+  LabExperiment,
+  RecipeSpec,
   CreateBotRequest,
   CreateProjectRequest,
   ProjectSummary,
@@ -551,6 +553,20 @@ export const api = {
   chats: () => fetch('/api/chats').then((r) => json<ChatSummary[]>(r)),
   lab: () => fetch('/api/lab').then((r) => json<LabBench[]>(r)),
   labExamples: () => fetch('/api/lab/examples').then((r) => json<LabExample[]>(r)),
+  /** The questions the bench can be asked from here, as the bench itself declares them. */
+  labRecipes: () =>
+    fetch('/api/lab/experiments/recipes').then((r) => json<Record<string, RecipeSpec>>(r)),
+  labExperiments: () => fetch('/api/lab/experiments').then((r) => json<LabExperiment[]>(r)),
+  runExperiment: (body: unknown) =>
+    fetch('/api/lab/experiments', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }).then((r) => json<LabExperiment>(r)),
+  deleteExperiment: (id: string) =>
+    fetch(`/api/lab/experiments/${id}`, { method: 'DELETE' }).then((r) =>
+      json<{ deleted: string }>(r),
+    ),
   /** Reads a result another engine made onto a provebench bench; done once, then kept. */
   adoptBench: (taskId: string) =>
     fetch(`/api/tasks/${taskId}/bench/adopt`, { method: 'POST' }).then((r) =>

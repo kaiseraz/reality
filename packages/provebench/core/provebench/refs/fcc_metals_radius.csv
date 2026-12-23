@@ -1,0 +1,12 @@
+# A published value for the same quantity, from a different table: twice the metallic radius for
+# twelvefold coordination, which is the nearest-neighbour distance in a close-packed metal. The
+# radii are tabulated to the picometre and the convention differs by a few picometres between
+# tables, so the error is 0.02 Å.
+variant,value,err,kind,source,year,page
+nickel,2.48,0.02,literature,"CRC Handbook of Chemistry and Physics, 97th ed.",2016,"metallic radii of the elements (CN 12)"
+copper,2.56,0.02,literature,"CRC Handbook of Chemistry and Physics, 97th ed.",2016,"metallic radii of the elements (CN 12)"
+aluminium,2.86,0.02,literature,"CRC Handbook of Chemistry and Physics, 97th ed.",2016,"metallic radii of the elements (CN 12)"
+silver,2.88,0.02,literature,"CRC Handbook of Chemistry and Physics, 97th ed.",2016,"metallic radii of the elements (CN 12)"
+gold,2.88,0.02,literature,"CRC Handbook of Chemistry and Physics, 97th ed.",2016,"metallic radii of the elements (CN 12)"
+palladium,2.74,0.02,literature,"CRC Handbook of Chemistry and Physics, 97th ed.",2016,"metallic radii of the elements (CN 12)"
+lead,3.50,0.02,literature,"CRC Handbook of Chemistry and Physics, 97th ed.",2016,"metallic radii of the elements (CN 12)"

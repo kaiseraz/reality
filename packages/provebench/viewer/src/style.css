@@ -2368,3 +2368,22 @@
   background: var(--pb-accent);
   transition: width 0.4s ease;
 }
+
+.pb-rank-warn {
+  margin: 4px 0 6px;
+  padding: 6px 8px;
+  border-left: 2px solid #c8972a;
+  background: #fdf7e8;
+  color: #6b5312;
+}
+.pb-rank-files {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 11px;
+  color: #6b7080;
+}
+.pb-rank-files b {
+  font-weight: 600;
+  color: #3a3f4d;
+}

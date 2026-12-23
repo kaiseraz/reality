@@ -3,9 +3,12 @@
 import pytest
 
 from provebench import Bench
+from provebench.evidence import source
 from provebench.experiment import Experiment
 
-SOURCE = "A. Author, Journal of Things 12, 345 (2019), table 2"
+SOURCE = source("A. Author, Journal of Things 12, 345", year=2019, doi="10.1000/things.345", page="table 2")
+RIG = source("our own rig, four runs", kind="measurement", instrument="the shop rig", when="2026-11-02")
+TWO = {"model_a": "the rig", "model_b": "the published table"}
 
 
 def experiment(bench=None, **kw):
@@ -32,7 +35,7 @@ def test_a_question_and_a_guess_are_required():
 def test_every_number_is_measured_twice_and_the_gap_widens_the_error():
     exp = experiment()
     v = exp.variant("A", {"knob": 1})
-    v.twice(10.0, 10.4, method_a="by hand", method_b="by machine", err=0.3)
+    v.twice(10.0, 10.4, method_a="by hand", method_b="by machine", **TWO, err=0.3)
     # 0.3 of its own, and half of the 0.4 the two methods differ by, added in quadrature.
     assert v.err == pytest.approx((0.3**2 + 0.2**2) ** 0.5)
     assert v.agreed is False
@@ -42,10 +45,10 @@ def test_every_number_is_measured_twice_and_the_gap_widens_the_error():
 def test_a_variant_that_matches_a_published_value_is_known_not_new():
     exp = experiment(expect="B")
     a = exp.variant("A")
-    a.twice(5.0, 5.0, method_a="one way", method_b="another", err=0.1)
+    a.twice(5.0, 5.0, method_a="one way", method_b="another", **TWO, err=0.1)
     a.literature(5.05, err=0.1, source=SOURCE)
     b = exp.variant("B")
-    b.twice(9.0, 9.0, method_a="one way", method_b="another", err=0.1)
+    b.twice(9.0, 9.0, method_a="one way", method_b="another", **TWO, err=0.1)
     b.literature(9.02, err=0.1, source=SOURCE)
     result = exp.conclude()
     assert result["leader"] == "B"
@@ -53,14 +56,14 @@ def test_a_variant_that_matches_a_published_value_is_known_not_new():
     assert result["candidates"] == []
     assert [v["status"] for v in result["variants"]] == ["known", "known"]
     assert check(exp.bench, "e_b_vs_literature_0")["ok"] is True
-    assert SOURCE in check(exp.bench, "e_b_vs_literature_0")["detail"]
+    assert SOURCE.text in check(exp.bench, "e_b_vs_literature_0")["detail"]
     assert check(exp.bench, "e_hypothesis")["ok"] is True
 
 
 def test_a_value_outside_both_error_ranges_is_a_disagreement_worth_looking_at():
     exp = experiment()
     v = exp.variant("A")
-    v.twice(5.0, 5.0, method_a="one way", method_b="another", err=0.05)
+    v.twice(5.0, 5.0, method_a="one way", method_b="another", **TWO, err=0.05)
     v.literature(6.0, err=0.05, source=SOURCE)
     result = exp.conclude()
     assert result["variants"][0]["status"] == "disagrees with what is known"
@@ -75,11 +78,11 @@ def test_a_candidate_needs_a_clear_lead_and_a_method_shown_to_work():
     def run(*, lead=12.0, err=0.1, ref_for_a=True, agree=True):
         exp = experiment()
         a = exp.variant("A")
-        a.twice(5.0, 5.0, method_a="one way", method_b="another", err=0.1)
+        a.twice(5.0, 5.0, method_a="one way", method_b="another", **TWO, err=0.1)
         if ref_for_a:
             a.literature(5.02, err=0.1, source=SOURCE)
         b = exp.variant("B", {"knob": 2})
-        b.twice(lead, lead if agree else lead * 1.2, method_a="one way", method_b="another", err=err)
+        b.twice(lead, lead if agree else lead * 1.2, method_a="one way", method_b="another", **TWO, err=err)
         return exp.conclude()
 
     new = run()
@@ -99,8 +102,8 @@ def test_a_candidate_needs_a_clear_lead_and_a_method_shown_to_work():
 def test_measured_data_comes_in_as_points_with_its_own_spread():
     exp = experiment()
     v = exp.variant("A")
-    v.twice(5.0, 5.0, method_a="one way", method_b="another", err=0.05)
-    v.measured([4.98, 5.04, 5.02, 5.00], source="our own rig, 4 runs")
+    v.twice(5.0, 5.0, method_a="one way", method_b="another", **TWO, err=0.05)
+    v.measured([4.98, 5.04, 5.02, 5.00], source=RIG)
     result = exp.conclude()
     ref = result["variants"][0]["compared"][0]
     assert ref["kind"] == "measurement" and ref["n"] == 4
@@ -110,23 +113,66 @@ def test_measured_data_comes_in_as_points_with_its_own_spread():
     assert result["variants"][0]["status"] == "known"
 
 
-def test_a_reference_without_a_source_is_refused():
+def test_a_reference_without_a_source_anybody_can_follow_is_refused():
+    exp = experiment()
+    v = exp.variant("A")
+    v.twice(1.0, 1.0, method_a="one way", method_b="another", **TWO)
+    with pytest.raises(ValueError):
+        v.literature(1.0, source="  ")
+    with pytest.raises(ValueError):  # a line of prose is not a source: no year, nothing to find
+        v.literature(1.0, source="everybody knows this one")
+    with pytest.raises(ValueError):  # a year alone is not enough either
+        v.literature(1.0, source="A. Author, Journal of Things", year=2019)
+    with pytest.raises(ValueError):  # a measurement has to say what measured it, and when
+        v.measured([1.0], source="our own rig")
+    with pytest.raises(ValueError):
+        v.measured([], source=RIG)
+    with pytest.raises(ValueError):  # a published value is not a measurement
+        v.measured([1.0], source=SOURCE)
+    with pytest.raises(ValueError):  # and a measurement is not a published value
+        v.literature(1.0, source=RIG)
+
+
+def test_two_searches_of_one_model_are_not_two_methods():
+    """The number may be right, but it was never checked — so nothing here is a candidate."""
+    exp = experiment()
+    a = exp.variant("A")
+    a.twice(5.0, 5.0, method_a="one way", method_b="another", err=0.1, **TWO)
+    a.literature(5.02, err=0.1, source=SOURCE)
+    b = exp.variant("B")
+    b.twice(
+        12.0,
+        12.0,
+        method_a="a search over the model",
+        method_b="the same model, differentiated",
+        model_a="one pair potential",
+        model_b="one pair potential",
+        err=0.1,
+    )
+    result = exp.conclude()
+    assert result["leader"] == "B" and result["clear_lead"] is True
+    assert result["candidates"] == []
+    assert result["independent"] is False
+    row = next(v for v in result["variants"] if v["name"] == "B")
+    assert row["status"] == "not a candidate"
+    assert "same model" in row["why"]
+    assert check(exp.bench, "e_two_models")["ok"] is False
+    assert "one pair potential" in check(exp.bench, "e_two_models")["detail"]
+
+
+def test_naming_no_model_at_all_counts_as_one_model():
     exp = experiment()
     v = exp.variant("A")
     v.twice(1.0, 1.0, method_a="one way", method_b="another")
-    with pytest.raises(ValueError):
-        v.literature(1.0, source="  ")
-    with pytest.raises(ValueError):
-        v.measured([1.0], source="")
-    with pytest.raises(ValueError):
-        v.measured([], source="our own rig")
+    assert v.independent is False
+    assert exp.conclude()["independent"] is False
 
 
 def test_the_run_is_written_down_so_it_can_be_run_again():
     exp = experiment(recipe="examples/trial.py", best="min")
     for name, knob in (("A", 1), ("B", 2)):
         exp.variant(name, {"knob": knob}).twice(
-            float(knob), float(knob), method_a="one way", method_b="another"
+            float(knob), float(knob), method_a="one way", method_b="another", **TWO
         )
     result = exp.conclude()
     assert result["leader"] == "A"  # best="min"

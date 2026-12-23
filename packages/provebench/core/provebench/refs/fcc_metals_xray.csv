@@ -1,0 +1,11 @@
+# Cubic lattice constants at room temperature, measured by X-ray diffraction, as tabulated in
+# C. Kittel, Introduction to Solid State Physics, 8th ed. (2005), chapter 1, the cubic crystal
+# structures of the elements. The error column is the rounding of the table itself.
+variant,a_angstrom,err_angstrom
+nickel,3.524,0.002
+copper,3.615,0.002
+aluminium,4.050,0.002
+silver,4.086,0.002
+gold,4.078,0.002
+palladium,3.891,0.002
+lead,4.950,0.002

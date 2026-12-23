@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { LabBench, LabCard, LabExample, LabFile } from '@reality/schemas';
+import type { LabBench, LabCard, LabExample, LabExperiment, LabFile } from '@reality/schemas';
 import { api } from '../api.ts';
 import { BenchView, benchSrc, benchState } from '../chat/BenchView.tsx';
 import { Icon } from '../ui/Icon.tsx';
 import { AdoptedBench } from './AdoptedBench.tsx';
+import { NewExperiment } from './NewExperiment.tsx';
 import { relativeTime } from '../ui/status.ts';
 
 /** A file size people read: 820 KB, 3.4 MB. */
@@ -32,7 +33,8 @@ function Downloads({ files }: { files: { href: string; name: string; sizeBytes: 
       {orderedFiles(files).map((f) => (
         <li key={f.href}>
           <a className="chip" href={f.href} download={f.name}>
-            <Icon name="file" /> {f.name} <small className="muted">{fileSize(f.sizeBytes)}</small>
+            <Icon name="file" /> {f.name}
+            {f.sizeBytes > 0 && <small className="muted">{fileSize(f.sizeBytes)}</small>}
           </a>
         </li>
       ))}
@@ -51,6 +53,8 @@ export interface LabItem {
   stateLabel: string;
   bench?: LabBench;
   example?: LabExample;
+  /** An experiment this person started here, with what the bench concluded. */
+  run?: LabExperiment;
   /** Where its bundle is served, file by file. */
   src: string;
 }
@@ -106,6 +110,30 @@ function ofBench(b: LabBench): LabItem {
   };
 }
 
+/** What an experiment came to, in one line: the bench never says more than it measured. */
+export function runVerdict(r: LabExperiment): string {
+  const s = r.summary ?? {};
+  const checks = `${s.checks_passed ?? 0} checks passed${s.checks_failed ? `, ${s.checks_failed} failed` : ''}`;
+  if ((s.candidates ?? []).length > 0)
+    return `${(s.candidates ?? []).join(', ')}: candidate · ${checks}`;
+  if ((s.disagreements ?? []).length > 0)
+    return `${(s.disagreements ?? []).join(', ')} disagrees with what is known · ${checks}`;
+  if (s.leader)
+    return `${s.leader} leads${s.clear_lead ? '' : ', but inside the error ranges'} · ${checks}`;
+  return checks;
+}
+
+const ofRun = (r: LabExperiment): LabItem => ({
+  key: `run:${r.id}`,
+  group: 'Experiments',
+  title: r.title,
+  detail: [runVerdict(r), relativeTime(r.createdAt)].join(' · '),
+  state: (r.summary?.checks_failed ?? 0) > 0 ? 'unchecked' : 'done',
+  stateLabel: runVerdict(r),
+  run: r,
+  src: `/api/lab/experiments/${r.id}/`,
+});
+
 const ofExample = (e: LabExample): LabItem => ({
   key: `example:${e.id}`,
   group: e.kind,
@@ -127,9 +155,15 @@ export interface LabGroup {
  * Everything in the lab by subject, each with the person's own work first. The subject they worked
  * on last leads; those that hold only examples follow in a fixed order.
  */
-export function labGroups(benches: LabBench[], examples: LabExample[], find = ''): LabGroup[] {
+export function labGroups(
+  benches: LabBench[],
+  examples: LabExample[],
+  runs: LabExperiment[] = [],
+  find = '',
+): LabGroup[] {
   const needle = find.trim().toLowerCase();
   const items = [
+    ...[...runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(ofRun),
     ...[...benches].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(ofBench),
     ...examples.map(ofExample),
   ];
@@ -139,12 +173,12 @@ export function labGroups(benches: LabBench[], examples: LabExample[], find = ''
     groups.set(name, g);
     return g;
   };
-  for (const i of items) if (i.bench) group(i.group);
+  for (const i of items) if (i.bench || i.run) group(i.group);
   for (const name of GROUPS) group(name);
   for (const i of items) {
     const text = `${i.title} ${i.detail} ${i.group} ${i.example ? `example ${i.example.description}` : ''} ${i.bench?.card?.engine ?? ''}`;
     if (needle && !text.toLowerCase().includes(needle)) continue;
-    group(i.group)[i.bench ? 'own' : 'examples'].push(i);
+    group(i.group)[i.bench || i.run ? 'own' : 'examples'].push(i);
   }
   return [...groups.values()].filter((g) => g.own.length + g.examples.length > 0);
 }
@@ -153,12 +187,16 @@ export function labGroups(benches: LabBench[], examples: LabExample[], find = ''
 const FIRST = 5;
 
 /** The files of a bench, to take away; an example's own viewer data is left out. */
-const downloadsOf = ({ bench, example, src }: LabItem) =>
+const downloadsOf = ({ bench, example, run, src }: LabItem) =>
   bench
     ? bench.files.map((f) => ({ ...f, href: `/api/files/${f.id}?download=1` }))
-    : (example?.files ?? [])
-        .filter((f) => !/^(scene|checks)\.json$/.test(f.name))
-        .map((f) => ({ ...f, href: `${src}${f.name}?download=1` }));
+    : run
+      ? run.files
+          .filter((n) => !/^(scene|checks|run)\.json$/.test(n))
+          .map((name) => ({ name, sizeBytes: 0, href: `${src}${name}` }))
+      : (example?.files ?? [])
+          .filter((f) => !/^(scene|checks)\.json$/.test(f.name))
+          .map((f) => ({ ...f, href: `${src}${f.name}?download=1` }));
 
 /**
  * The lab: everything the person's bots built, from every chat, and the examples that ship with the
@@ -168,6 +206,8 @@ const downloadsOf = ({ bench, example, src }: LabItem) =>
 export function LabPage({ openChat }: { openChat: (id: string) => void }) {
   const [benches, setBenches] = useState<LabBench[] | null>(null);
   const [examples, setExamples] = useState<LabExample[] | null>(null);
+  const [runs, setRuns] = useState<LabExperiment[]>([]);
+  const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
@@ -189,6 +229,12 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
         .catch(failed);
     void load();
     api
+      .labExperiments()
+      .then((list) => alive && setRuns(list))
+      .catch(() => {
+        // Experiments of one's own are extra: the rest of the lab still shows.
+      });
+    api
       .labExamples()
       .then((list) => alive && setExamples(list))
       .catch((e: unknown) => {
@@ -202,7 +248,10 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
     };
   }, []);
 
-  const groups = useMemo(() => labGroups(benches ?? [], examples ?? [], q), [benches, examples, q]);
+  const groups = useMemo(
+    () => labGroups(benches ?? [], examples ?? [], runs, q),
+    [benches, examples, runs, q],
+  );
   const all = groups.flatMap((g) => [...g.own, ...g.examples]);
   const item = all.find((i) => i.key === picked) ?? all[0];
 
@@ -245,6 +294,9 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
       {benches && examples && (
         <div className="lab-page-split">
           <aside className="lab-list" aria-label="Benches">
+            <button className="btn lab-ask" onClick={() => setAsking(true)}>
+              <Icon name="flask" /> Ask the bench something
+            </button>
             <input
               aria-label="Find a bench"
               placeholder="Find…"
@@ -288,7 +340,19 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
               )}
             </div>
           </aside>
-          {item && (
+          {asking && (
+            <section className="lab-bench" aria-label="Ask the bench">
+              <NewExperiment
+                onClose={() => setAsking(false)}
+                onDone={(run) => {
+                  setRuns((all) => [run, ...all]);
+                  setPicked(`run:${run.id}`);
+                  setAsking(false);
+                }}
+              />
+            </section>
+          )}
+          {!asking && item && (
             <section className="lab-bench" aria-label={item.title}>
               <div className="lab-bar">
                 <strong>{item.title}</strong>
@@ -303,6 +367,20 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
                 {chatId && (
                   <button className="btn-ghost" onClick={() => openChat(chatId)}>
                     <Icon name="message" /> Open chat
+                  </button>
+                )}
+                {item.run && (
+                  <button
+                    className="btn-ghost"
+                    onClick={() => {
+                      const id = item.run?.id;
+                      if (!id) return;
+                      setRuns((all) => all.filter((r) => r.id !== id));
+                      setPicked(null);
+                      void api.deleteExperiment(id).catch(() => undefined);
+                    }}
+                  >
+                    <Icon name="x" /> Throw away
                   </button>
                 )}
               </div>

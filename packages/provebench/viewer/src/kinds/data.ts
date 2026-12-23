@@ -55,6 +55,10 @@ interface Ranking {
   measures: string;
   unit: string;
   best: 'max' | 'min';
+  /** Whether every number rested on two different things, and not one looked at twice. */
+  independent?: boolean;
+  /** The files the references were read from, as they were when they were read. */
+  files?: { file: string; rows: number; sha256: string; source: string }[];
   rows: {
     name: string;
     value: number;
@@ -62,6 +66,9 @@ interface Ranking {
     status: string;
     why: string;
     check: string;
+    models?: string[];
+    independent?: boolean;
+    methods?: string[];
     refs: { kind: string; value: number; err: number; agrees: boolean; source: string }[];
   }[];
 }
@@ -197,11 +204,12 @@ export const dataKind: Kind = {
                 : 'The guess did not hold.';
           blocks.push(`<section data-v="${key}" data-t="ranking"><header><b>${esc(v.question)}</b></header>
             <p>${esc(lead.name)} ${v.best === 'max' ? 'leads' : 'is lowest'} at ${num(lead.value, 5)} ± ${num(lead.err, 2)} ${esc(v.unit)}. ${esc(said)}</p>
+            ${v.independent === false ? '<p class="pb-rank-warn">Both numbers of at least one variant rest on the same model, or name none. Two searches of one model find the same answer and the same mistake, so nothing here can be a candidate.</p>' : ''}
             <table class="pb-rank"><tbody>${v.rows
               .map(
                 (r) =>
                   `<tr><th>${esc(r.name)}</th><td class="pb-rank-n">${num(r.value, 5)} ± ${num(r.err, 2)}</td>
-                    <td>${status(r.check)}</td><td class="pb-rank-s" title="${esc(r.why)}">${esc(r.status)}</td>
+                    <td>${status(r.check)}</td><td class="pb-rank-s" title="${esc(r.why)}${(r.models ?? []).length === 2 ? ` · ${esc((r.models ?? []).join(' vs '))}` : ''}">${esc(r.status)}</td>
                     <td class="pb-rank-r">${r.refs
                       .map(
                         (c) =>
@@ -209,7 +217,9 @@ export const dataKind: Kind = {
                       )
                       .join('')}</td></tr>`,
               )
-              .join('')}</tbody></table><div class="pb-sim-plot"></div></section>`);
+              .join('')}</tbody></table>
+            ${(v.files ?? []).length > 0 ? `<ul class="pb-rank-files">${(v.files ?? []).map((d) => `<li title="${esc(d.source)}"><b>${esc(d.file)}</b> ${d.rows} rows · sha256 ${esc(d.sha256)}…</li>`).join('')}</ul>` : ''}
+            <div class="pb-sim-plot"></div></section>`);
         } else
           blocks.push(`<section data-v="${key}" data-t="histogram"><header><b>${esc(it.title)}: ${esc(v.name)}</b></header>
             <dl><dt>mean · sd · n</dt><dd>${num(v.mean, 4)} · ${num(v.sd, 3)} · ${v.n} ${status(v.checks[0])}${status(v.checks[1])}</dd></dl><div class="pb-sim-plot"></div></section>`);

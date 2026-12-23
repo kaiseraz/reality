@@ -6253,3 +6253,84 @@ body.bench-max .app {
     height: 70vh;
   }
 }
+
+/* Asking the bench something: the form is the bench's own, drawn from what it says it can answer. */
+.lab-ask {
+  width: 100%;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+/* The form is of the app, not of the bench: it wears the app's own surface, and what comes
+   out of it — the bench — is white. */
+.exp-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: auto;
+  padding: 16px 18px 20px;
+  background: var(--surface);
+}
+.exp-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.exp-recipes,
+.exp-suggest {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.exp-recipes .chip.active {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--surface);
+}
+.exp-field {
+  display: flex;
+  flex: 1 1 160px;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.exp-field input,
+.exp-field select {
+  width: 100%;
+  min-width: 0;
+}
+.exp-narrow {
+  flex: 0 1 110px;
+}
+.exp-line {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.exp-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.exp-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.exp-drop {
+  flex: 0 0 auto;
+  padding: 4px 6px;
+}
+
+/* Waiting for a run belongs in the pane the form sits in, not over the whole page. */
+.exp-running {
+  position: relative;
+  inset: auto;
+  min-height: 340px;
+}

@@ -25,6 +25,7 @@ import { registerKnowledgeRoutes } from './research/knowledge-routes.ts';
 import { registerPageRoutes } from './pages/page-routes.ts';
 import { registerRoutineRoutes } from './routines/routine-routes.ts';
 import { registerLabExampleRoutes } from './lab/examples.ts';
+import { registerLabExperimentRoutes } from './lab/experiment.ts';
 import { adoptedFiles, adoptResult, ADOPT_STEP } from './lab/adopt.ts';
 import { registerChatRoutes } from './chat/routes.ts';
 import { benchToDesk } from './chat/tools.ts';
@@ -91,6 +92,10 @@ export function buildApp(
       artifacts: runtime.artifacts,
     });
     registerLabExampleRoutes(app, config.SAMPLES_DIR);
+    registerLabExperimentRoutes(app, {
+      runner: runtime.sandbox.runner,
+      dir: join(config.ARTIFACT_DIR, 'experiments'),
+    });
     registerChatRoutes(app, {
       folders: runtime.folders,
       files: runtime.files,

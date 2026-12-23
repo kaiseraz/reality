@@ -35,6 +35,8 @@ from typing import Any
 
 import numpy as np
 
+from .evidence import LOCATORS, MEASURED_OF, Source, Table, as_source
+
 #: How many error ranges apart two variants must be before one is called clearly ahead.
 APART = 1.0
 
@@ -61,6 +63,8 @@ class Variant:
         self.err: float = 0.0
         self.stated_err: float = 0.0
         self.methods: tuple[str, str] = ("", "")
+        self.models: tuple[str, str] = ("", "")
+        self.independent: bool = False
         self.agreed: bool | None = None
         self.refs: list[dict] = []
 
@@ -76,6 +80,8 @@ class Variant:
         *,
         method_a: str,
         method_b: str,
+        model_a: str = "",
+        model_b: str = "",
         err: float = 0.0,
         rel: float = 1e-3,
     ) -> float:
@@ -88,6 +94,10 @@ class Variant:
         a, b = float(a), float(b)
         self.value, self.second = a, b
         self.methods = (method_a, method_b)
+        self.models = (str(model_a).strip(), str(model_b).strip())
+        self.independent = bool(
+            self.models[0] and self.models[1] and self.models[0].lower() != self.models[1].lower()
+        )
         self.stated_err = abs(float(err))
         gap = abs(a - b)
         self.err = math.sqrt(self.stated_err**2 + (gap / 2) ** 2)
@@ -105,21 +115,32 @@ class Variant:
         )
         return a
 
-    def literature(self, value: float, *, err: float = 0.0, source: str) -> None:
-        """A published value for this very quantity. The source is written down, or there is none."""
-        if not str(source).strip():
-            raise ValueError("A published value needs its source written out.")
+    def literature(self, value: float, *, err: float = 0.0, source, **cite) -> None:
+        """
+        A published value for this very quantity, with a citation somebody else can follow: the
+        year, and something to look it up by. See provebench.evidence; prose alone is refused.
+        """
+        src = as_source(source, **cite)
+        if src.kind != "literature":
+            raise ValueError("A published value needs a literature source, not a measurement.")
         self.refs.append(
-            {"kind": "literature", "value": float(value), "err": abs(float(err)), "source": str(source)}
+            {
+                "kind": "literature",
+                "value": float(value),
+                "err": abs(float(err)),
+                "source": src.text,
+                "cite": src.as_dict(),
+            }
         )
 
-    def measured(self, values, *, source: str, err: float = 0.0) -> None:
+    def measured(self, values, *, source, err: float = 0.0, **cite) -> None:
         """
         Measured data for this variant: the points themselves, not a number somebody rounded. Their
         mean and spread are taken two ways, and the spread of the measurement joins the error range.
         """
-        if not str(source).strip():
-            raise ValueError("Measured data needs its source written out.")
+        src = as_source(source, kind="measurement", **cite)
+        if src.kind != "measurement":
+            raise ValueError("Measured data needs a measurement source: who measured it, with what, and when.")
         v = np.asarray(list(values), float)
         if v.size == 0:
             raise ValueError("No measured values were given.")
@@ -141,12 +162,37 @@ class Variant:
                 "kind": "measurement",
                 "value": mean,
                 "err": math.sqrt(band**2 + float(err) ** 2),
-                "source": str(source),
+                "source": src.text,
+                "cite": src.as_dict(),
                 "n": int(v.size),
                 "sd": sd_w,
                 "values": v.round(8).tolist(),
             }
         )
+
+    def measured_from(
+        self,
+        table: Table,
+        column: str,
+        *,
+        where: dict | None = None,
+        source=None,
+        err: float = 0.0,
+    ) -> None:
+        """
+        Measured points for this variant, read out of a real file: the rows whose columns match
+        `where` (by default, the ones naming this variant). The file's own source is used unless
+        another is given, and it has to be a measurement source.
+        """
+        sel = dict(where) if where else {"variant": self.name}
+        values = table.numbers(column, where=sel)
+        src = source if source is not None else table.source
+        if src is None:
+            raise ValueError(
+                f"{table.name} carries no source, so the points in it cannot be used as measurements."
+            )
+        self.measured(values, source=src, err=err)
+        self.exp.files[table.digest] = table
 
 
 class Experiment:
@@ -174,6 +220,7 @@ class Experiment:
         self.measures, self.unit, self.field = measures, unit, field
         self.best, self.recipe, self.description = best, recipe, description
         self.variants: list[Variant] = []
+        self.files: dict[str, Table] = {}
 
     def variant(self, name: str, params: dict | None = None, note: str = "") -> Variant:
         if any(v.name == name for v in self.variants):
@@ -181,6 +228,67 @@ class Experiment:
         v = Variant(self, name, params or {}, note)
         self.variants.append(v)
         return v
+
+    def references_from(
+        self,
+        table: Table,
+        *,
+        name: str = "variant",
+        value: str = "value",
+        err: str = "err",
+        kind: str = "kind",
+    ) -> int:
+        """
+        Published or measured values for the variants, read from a file, one row each. Every row
+        brings its own citation: a source column, a year, and a column to look it up by (doi,
+        isbn, url, page, table, …). A row without those is refused by name, not skipped quietly.
+
+        Returns how many rows were used. The file itself goes onto the bench: its digest, its
+        size, and that two parsers read it the same way.
+        """
+        by_name = {v.name.strip().lower(): v for v in self.variants}
+        used = 0
+        for i, row in enumerate(table.rows, start=2):
+            who = str(row.get(name, "")).strip()
+            v = by_name.get(who.lower())
+            if v is None:
+                continue
+            raw = str(row.get(value, "")).strip()
+            if raw == "":
+                continue
+            # The citation columns only: anything else in the file is data, not a source.
+            cite = {
+                k: row[k]
+                for k in row
+                if k in ("source", "year", "note", *LOCATORS, *MEASURED_OF)
+                and str(row.get(k, "")).strip()
+            }
+            text = str(cite.pop("source", "")).strip()
+            if not text:
+                raise ValueError(f"{table.name} line {i} ({who}) has no source column.")
+            what = (str(row.get(kind, "")).strip() or "literature").lower()
+            try:
+                src = as_source(
+                    {"cite": text, "kind": "measurement" if what.startswith("meas") else "literature", **cite}
+                )
+            except ValueError as e:
+                raise ValueError(f"{table.name} line {i} ({who}): {e}") from None
+            band = float(row.get(err) or 0.0) if str(row.get(err, "")).strip() else 0.0
+            if src.kind == "literature":
+                v.literature(float(raw), err=band, source=src)
+            else:
+                v.measured([float(raw)], source=src, err=band)
+            used += 1
+        self.files[table.digest] = table
+        table.note_on(self.bench, f"{self.id}_{len(self.files)}")
+        self.bench.note_check(
+            f"{self.id}_references_cover",
+            f"Every variant found its row in {table.name}",
+            used >= len(self.variants),
+            "the variants of this run against the rows of the file",
+            f"{used} of {len(self.variants)} variants have a value from {table.name}",
+        )
+        return used
 
     # -- what the numbers say -------------------------------------------------------------------
 
@@ -216,6 +324,8 @@ class Experiment:
                 "stated_err": v.stated_err,
                 "agreed": v.agreed,
                 "methods": list(v.methods),
+                "models": list(v.models),
+                "independent": v.independent,
                 "params": v.params,
                 "note": v.note,
                 "refs": v.refs,
@@ -252,6 +362,25 @@ class Experiment:
                     if runner
                     else " · it is the only variant that was measured"
                 )
+            ),
+        )
+
+        # Two searches of one model are one method. The bench says so before anything else is read.
+        same = [v.name for v in measured if not v.independent]
+        self.bench.note_check(
+            f"{self.id}_two_models",
+            "Each number rests on two different things, not one thing looked at twice",
+            not same,
+            "the two models named for each variant, held against each other",
+            (
+                "every variant was computed from two different models, datasets or instruments"
+                if not same
+                else "same model for both numbers, or no model named: "
+                + ", ".join(
+                    f"{v.name} ({v.models[0] or 'unnamed'})" for v in measured if not v.independent
+                )
+                + ". Two searches of one model find the same answer and the same mistake, so "
+                "nothing here can be a candidate."
             ),
         )
 
@@ -296,6 +425,12 @@ class Experiment:
                     "known",
                     f"it matches a {agrees[0]['kind']} value inside both error ranges, so it says "
                     "the method works, not that anything new was found.",
+                )
+            elif not row["independent"]:
+                status, why = (
+                    "not a candidate",
+                    "both numbers rest on the same model, or no model was named for them, so a "
+                    "mistake in it would show up twice and look like agreement.",
                 )
             elif row["agreed"] is False:
                 status, why = (
@@ -345,6 +480,8 @@ class Experiment:
             "gap": None if runner is None else gap,
             "room": None if runner is None else room,
             "calibrated": bool(calibrated),
+            "independent": not same,
+            "evidence": [t.provenance() for t in self.files.values()],
             "candidates": candidates,
             "disagreements": disagreements,
             "variants": verdicts,
@@ -371,6 +508,11 @@ class Experiment:
             "measures": self.measures,
             "unit": self.unit,
             "best": self.best,
+            "independent": not any(not v.independent for v in self.variants if v.value is not None),
+            "files": [
+                {"file": t.name, "rows": len(t.rows), "sha256": t.digest[:16], "source": (t.source.text if t.source else "")}
+                for t in self.files.values()
+            ],
             "rows": [
                 {
                     "name": v["name"],
@@ -378,6 +520,9 @@ class Experiment:
                     "err": v["err"],
                     "status": v["status"],
                     "why": v["why"],
+                    "models": v["models"],
+                    "independent": v["independent"],
+                    "methods": v["methods"],
                     "refs": [
                         {
                             "kind": c["kind"],
@@ -385,6 +530,7 @@ class Experiment:
                             "err": c["err"],
                             "agrees": c["agrees"],
                             "source": c["source"],
+                            "cite": c.get("cite"),
                         }
                         for c in v["compared"]
                     ],

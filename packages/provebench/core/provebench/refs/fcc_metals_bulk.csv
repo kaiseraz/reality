@@ -1,0 +1,12 @@
+# Bulk density at 20 °C and the standard atomic weight, for seven metals that crystallise
+# face-centred cubic. Densities: CRC Handbook of Chemistry and Physics, 97th ed. (2016),
+# the properties-of-the-elements tables. Atomic weights: IUPAC/CIAAW standard atomic weights
+# (2021), https://ciaaw.org/atomic-weights.htm. Tabulated values, not measurements of our own.
+variant,density_kg_m3,molar_mass_g_mol
+nickel,8908,58.6934
+copper,8960,63.5460
+aluminium,2700,26.9815
+silver,10490,107.8682
+gold,19300,196.96657
+palladium,12023,106.4200
+lead,11340,207.2000
