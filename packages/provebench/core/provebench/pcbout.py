@@ -31,10 +31,11 @@ def _layer_z(board):
 
 
 def _slab(board, top, bottom):
-    from build123d import Circle, Pos, RectangleRounded, extrude
+    from build123d import Circle, Pos, Rectangle, RectangleRounded, extrude
 
     W, H = board.size
-    sk = RectangleRounded(W, H, board.corner)
+    # A board with square corners has no radius to round.
+    sk = RectangleRounded(W, H, board.corner) if board.corner > 0 else Rectangle(W, H)
     for x, y in board.holes:
         sk = sk - Pos(x, y) * Circle(board.hole_d / 2)
     return Pos(0, 0, bottom) * extrude(sk, top - bottom)
@@ -55,9 +56,10 @@ def _component_solids(board, c, z_face, up):
         return Pos(cx, cy, zb) * Box(w, d, h, align=(Align.CENTER, Align.CENTER, Align.MIN))
 
     if fp.kind == "chip":
-        # A chip part: ceramic body between two metal end caps.
-        cap = L * 0.22
+        # A chip part: ceramic body between two metal end caps, which sit at the ends of its long
+        # axis — the one the part lies along once it is turned.
         ax = (1, 0) if not round(c.rot / 90) % 2 else (0, 1)
+        cap = (L if ax[0] else Wd) * 0.22
         z0 = z_face + up * STANDOFF
         body = block(x, y, L - 2 * cap if ax[0] else L, Wd if ax[0] else Wd - 2 * cap, z0, Hh)
         ends = []
@@ -226,11 +228,19 @@ def build(board) -> None:
                  "; ".join(f"{l}: {p} and {q}" for l, p, q in (sa or so)[:6]))
     oa, oo = res["open"]["geos"], res["open"]["own"]
     nets = res["nets"]
-    b.note_check(f"{pid}_connected", f"Every net is one piece of copper ({nets} nets)", not oa and not oo and not res["unrouted"],
-                 "GEOS polygon parts joined through vias; union-find over touching primitives",
-                 "All pins of every net are joined, by both methods." if not oa and not oo and not res["unrouted"] else
-                 f"Open (GEOS): {', '.join(oa) or 'none'}. Open (own): {', '.join(oo) or 'none'}. "
-                 f"Unrouted: {', '.join(res['unrouted']) or 'none'}.")
+    # A net whose copper is not all here (a poured fill that was not read) is named, not judged.
+    aside_nets = res.get("not_judged") or []
+    ok = not oa and not oo and not res["unrouted"]
+    title = (f"Every net is one piece of copper ({nets - len(aside_nets)} of {nets} nets)"
+             if aside_nets else f"Every net is one piece of copper ({nets} nets)")
+    detail = ("All pins of every net are joined, by both methods." if ok else
+              f"Open (GEOS): {', '.join(oa) or 'none'}. Open (own): {', '.join(oo) or 'none'}. "
+              f"Unrouted: {', '.join(res['unrouted']) or 'none'}.")
+    if aside_nets:
+        detail += (f" Not judged: {', '.join(aside_nets)}, whose copper is poured as a fill that"
+                   " was not read from the file.")
+    b.note_check(f"{pid}_connected", title, ok,
+                 "GEOS polygon parts joined through vias; union-find over touching primitives", detail)
     h = res["holes"]
     if h["geos"] is not None:
         ok = h["geos"] >= h["rule"] - 1e-6 and h["own"] >= h["rule"] - 1e-6 and abs(h["geos"] - h["own"]) <= 1e-3

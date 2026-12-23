@@ -3,7 +3,7 @@ import type { LabBench, LabCard, LabExample, LabFile } from '@reality/schemas';
 import { api } from '../api.ts';
 import { BenchView, benchSrc, benchState } from '../chat/BenchView.tsx';
 import { Icon } from '../ui/Icon.tsx';
-import { LabView } from './LabView.tsx';
+import { AdoptedBench } from './AdoptedBench.tsx';
 import { relativeTime } from '../ui/status.ts';
 
 /** A file size people read: 820 KB, 3.4 MB. */
@@ -227,8 +227,9 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
         <div className="grow">
           <h1>Lab</h1>
           <p>
-            Everything your bots built, from every chat, and examples of what the lab can do. Open
-            one in 3D, see its checks, and take its build plan, model and tables with you.
+            Everything your bots built, from every chat, and examples of what the lab can do. Every
+            result is on the bench: its parts in 3D, every number measured twice here, and its build
+            plan, model and tables to take with you.
           </p>
         </div>
       </header>
@@ -301,11 +302,11 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
                   </button>
                 )}
               </div>
-              <div className={`lab-viewer ${item.bench?.card ? 'result' : ''}`}>
+              <div className="lab-viewer">
                 {item.bench?.card ? (
-                  <LabView key={item.key} card={item.bench.card} large />
+                  <AdoptedBench key={item.key} taskId={item.bench.taskId} card={item.bench.card} />
                 ) : (
-                  <BenchView key={item.key} src={item.src} panel />
+                  <BenchView key={item.key} src={item.src} panel look="light" />
                 )}
               </div>
               <Downloads files={downloadsOf(item)} />

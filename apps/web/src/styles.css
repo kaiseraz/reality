@@ -6149,25 +6149,6 @@ body.bench-max .app {
 .lab-viewer .pcb-render:not(.paper) {
   background: radial-gradient(115% 90% at 50% 42%, #2a2a2c 0%, #1c1c1d 50%, #141414 100%);
 }
-/* The bench viewer in the app's own neutral dark, not its navy. */
-.lab-viewer .pb-root:not(.pb-light) {
-  --pb-bg: var(--surface);
-  --pb-stage-bg: radial-gradient(115% 90% at 50% 42%, #2a2a2c 0%, #1c1c1d 50%, #141414 100%);
-  --pb-panel: var(--surface);
-  --pb-panel-bg: var(--surface);
-  --pb-surface: var(--surface-2);
-  --pb-card: rgba(38, 38, 38, 0.86);
-  --pb-float: rgba(28, 28, 28, 0.92);
-  --pb-hover: #2c2c2c;
-  --pb-selected: #333333;
-  --pb-line: #303030;
-  --pb-line-soft: rgba(255, 255, 255, 0.1);
-  --pb-line-strong: rgba(255, 255, 255, 0.2);
-  --pb-strong: var(--fg);
-  --pb-text: var(--fg-2);
-  --pb-muted: var(--muted);
-  --pb-faint: var(--faint);
-}
 .lab-viewer.result {
   overflow-y: auto;
   padding: 14px;

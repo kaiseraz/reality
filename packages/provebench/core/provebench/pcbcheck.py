@@ -57,6 +57,9 @@ def _poly(p):
     if p[0] == "rect":
         _, x, y, w, h = p
         return box(x - w / 2, y - h / 2, x + w / 2, y + h / 2)
+    if p[0] == "rrect":
+        _, x, y, w, h, r = p
+        return box(x - w / 2 + r, y - h / 2 + r, x + w / 2 - r, y + h / 2 - r).buffer(r, quad_segs=16)
     _, x, y, r = p
     return Point(x, y).buffer(r, quad_segs=32)
 
@@ -94,6 +97,11 @@ def _skeleton(p):
         return [((p[1], p[2]), (p[3], p[4]))], p[5], None
     if p[0] == "circ":
         return [((p[1], p[2]), (p[1], p[2]))], p[3], None
+    if p[0] == "rrect":
+        _, x, y, w, h, r = p
+        a, b = w / 2 - r, h / 2 - r
+        c = [(x - a, y - b), (x + a, y - b), (x + a, y + b), (x - a, y + b)]
+        return [(c[i], c[(i + 1) % 4]) for i in range(4)], r, (x - a, y - b, x + a, y + b)
     _, x, y, w, h = p
     c = [(x - w / 2, y - h / 2), (x + w / 2, y - h / 2), (x + w / 2, y + h / 2), (x - w / 2, y + h / 2)]
     return [(c[i], c[(i + 1) % 4]) for i in range(4)], 0.0, (x - w / 2, y - h / 2, x + w / 2, y + h / 2)
@@ -120,8 +128,8 @@ def _bbox(p):
     if p[0] == "seg":
         _, x0, y0, x1, y1, r = p
         return min(x0, x1) - r, min(y0, y1) - r, max(x0, x1) + r, max(y0, y1) + r
-    if p[0] == "rect":
-        _, x, y, w, h = p
+    if p[0] in ("rect", "rrect"):
+        x, y, w, h = p[1], p[2], p[3], p[4]
         return x - w / 2, y - h / 2, x + w / 2, y + h / 2
     _, x, y, r = p
     return x - r, y - r, x + r, y + r
@@ -170,6 +178,9 @@ class _UF:
 
 def check(board) -> dict:
     clr = board.clearance
+    # Nets whose copper is not all here (a board read from a file whose poured fills were not
+    # read): their geometry is checked like any other, but whether they are joined is not judged.
+    unread = set(getattr(board, "unread_nets", ()))
     planes = board.plane_nets
     layers = []
     shorts_a, shorts_b = [], []
@@ -241,8 +252,8 @@ def check(board) -> dict:
             if side_layer is not layer:
                 continue
             for pad in c.fp.pads:
-                x, y, w, h = c.pad_world(pad)
-                k = next(i for i, (n, p) in enumerate(prims) if p == ("rect", x, y, w, h))
+                prim = c.pad_primitive(pad)
+                k = next(i for i, (n, p) in enumerate(prims) if p == prim)
                 pin_prim[f"{c.ref}.{pad.name}"] = (layer.name, k)
         layers.append({
             "layer": layer.name, "kind": "signal",
@@ -262,6 +273,8 @@ def check(board) -> dict:
             uf.join(members[0], ("plane", net))
     open_b = []
     for net, pins in board.nets.items():
+        if net in unread:
+            continue
         roots = {uf.find(pin_prim[p]) for p in pins if p in pin_prim}
         if len(roots) > 1:
             open_b.append(net)
@@ -280,6 +293,8 @@ def check(board) -> dict:
             ufa.join(a, b)
     open_a = []
     for net, pins in board.nets.items():
+        if net in unread:
+            continue
         roots = set()
         for pin in pins:
             c, pad = board.pin(pin)
@@ -316,6 +331,7 @@ def check(board) -> dict:
         "clearance": {"rule": clr, "geos": worst_a, "own": worst_b},
         "shorts": {"geos": sorted(set(shorts_a)), "own": sorted(set(shorts_b))},
         "open": {"geos": sorted(open_a), "own": sorted(open_b)},
+        "not_judged": sorted(unread),
         "holes": {"rule": HOLE_GAP, "geos": _r(hole_a), "own": _r(hole_b), "count": len(drills)},
         "unrouted": list(board.unrouted),
         "nets": len(board.nets),

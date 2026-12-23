@@ -551,6 +551,11 @@ export const api = {
   chats: () => fetch('/api/chats').then((r) => json<ChatSummary[]>(r)),
   lab: () => fetch('/api/lab').then((r) => json<LabBench[]>(r)),
   labExamples: () => fetch('/api/lab/examples').then((r) => json<LabExample[]>(r)),
+  /** Reads a result another engine made onto a provebench bench; done once, then kept. */
+  adoptBench: (taskId: string) =>
+    fetch(`/api/tasks/${taskId}/bench/adopt`, { method: 'POST' }).then((r) =>
+      json<{ ready: boolean; files: string[]; step: string }>(r),
+    ),
   chatFolder: (id: string) => fetch(`/api/chats/${id}/folder`).then((r) => json<FolderStatus>(r)),
   setChatFolder: (id: string, path: string) =>
     fetch(`/api/chats/${id}/folder`, {

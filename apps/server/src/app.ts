@@ -1,6 +1,11 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { ApprovalDecision, CreateTaskRequest, type TaskEvent } from '@reality/schemas';
+import {
+  ApprovalDecision,
+  CreateTaskRequest,
+  type LabCard,
+  type TaskEvent,
+} from '@reality/schemas';
 import { modelConfig, resolvePlannerKind, type Config, type PlannerKind } from './config.ts';
 import type { Runtime } from './runtime.ts';
 import { findSample, readSample, SAMPLES } from './samples.ts';
@@ -20,6 +25,7 @@ import { registerKnowledgeRoutes } from './research/knowledge-routes.ts';
 import { registerPageRoutes } from './pages/page-routes.ts';
 import { registerRoutineRoutes } from './routines/routine-routes.ts';
 import { registerLabExampleRoutes } from './lab/examples.ts';
+import { adoptedFiles, adoptResult, ADOPT_STEP } from './lab/adopt.ts';
 import { registerChatRoutes } from './chat/routes.ts';
 import { benchToDesk } from './chat/tools.ts';
 import { registerComputerRoutes } from './computer/routes.ts';
@@ -389,6 +395,25 @@ function registerWorkspaceRoutes(app: FastifyInstance, runtime: Runtime, config:
     }
     const said = await benchToDesk(pc, runtime.files, botId, id, preset.params, 'provebench');
     return { botId, said };
+  });
+
+  /**
+   * Reads a result another engine made onto the bench: its files become a provebench bundle with
+   * parts and checks of its own, so every result in the lab opens in the same viewer. Read once
+   * and kept with the task; a second call while the first still runs waits for it.
+   */
+  app.post('/api/tasks/:id/bench/adopt', async (req, reply) => {
+    const { id } = z.object({ id: z.uuid() }).parse(req.params);
+    const deps = { files: runtime.files, runner: runtime.sandbox.runner };
+    const done = await adoptedFiles(deps, id);
+    if (done.length > 0) return { ready: true, files: done, step: ADOPT_STEP };
+    // The card as a chat shows it, built from the task's own steps: its files are what to read.
+    const cards = await runtime.chats.engine.labCards(id);
+    const card = cards.find((c): c is LabCard => c.kind === 'lab' && (c.files?.length ?? 0) > 0);
+    if (!card) return reply.code(404).send({ error: 'not_found' });
+    const read = await adoptResult(deps, id, card);
+    if (!read.ready) return reply.code(422).send({ error: 'cannot_read', message: read.error });
+    return { ...read, step: ADOPT_STEP };
   });
 
   /**

@@ -19,9 +19,19 @@ export const benchState = (b: Pick<ChatBench, 'status'>): 'working' | 'done' | '
  * place as it works, every number with both of its measurements. `panel` adds the side panel with
  * the checks and parts (the big window); the wall shows the model alone.
  */
-export function BenchView({ src, panel }: { src: string; panel: boolean }) {
+export function BenchView({
+  src,
+  panel,
+  look,
+}: {
+  src: string;
+  panel: boolean;
+  /** 'light' is provebench's own white bench; left out, it follows the app's theme. */
+  look?: 'light' | 'dark';
+}) {
   const host = useRef<HTMLDivElement>(null);
-  const theme = useResolvedTheme();
+  const appTheme = useResolvedTheme();
+  const theme = look ?? appTheme;
   useEffect(() => {
     const el = host.current;
     if (!el) return;

@@ -72,6 +72,9 @@ class Pad:
     y: float
     w: float
     h: float
+    # How far the corners are rounded, in mm: 0 is a sharp rectangle, half the shorter side a
+    # full round pad. Copper reaches to the rounding, not into the corners of a square.
+    corner: float = 0.0
 
 
 @dataclass
@@ -144,6 +147,19 @@ class Component:
     side: str  # top or bottom
     value: str = ""
     mark: str = ""  # laser marking on the package, lines split by "\n"; default: the value
+
+    def pad_primitive(self, pad: Pad):
+        """
+        The pad as a piece of copper: a disc when it is fully round, a rounded rectangle when its
+        corners are, else a plain rectangle.
+        """
+        x, y, w, h = self.pad_world(pad)
+        r = min(float(pad.corner), min(w, h) / 2)
+        if r <= 1e-9:
+            return ("rect", x, y, w, h)
+        if abs(w - h) < 1e-9 and r >= w / 2 - 1e-9:
+            return ("circ", x, y, w / 2)
+        return ("rrect", x, y, w, h, round(r, 6))
 
     def pad_world(self, pad: Pad) -> tuple[float, float, float, float]:
         """Centre and size of a pad on the board (bottom-side parts are mirrored in x)."""
@@ -375,8 +391,7 @@ class Board:
                 continue
             for p in c.fp.pads:
                 net = self.net_of(c.ref, p.name) or f"~{c.ref}.{p.name}"
-                x, y, w, h = c.pad_world(p)
-                out.setdefault(net, []).append(("rect", x, y, w, h))
+                out.setdefault(net, []).append(c.pad_primitive(p))
         for t in self.tracks:
             if t.layer == layer.name:
                 for a, b in zip(t.pts, t.pts[1:]):
