@@ -74,6 +74,30 @@ describe('the lab list', () => {
       'not checked',
     ]);
   });
+  it('puts an experiment with the experiments: a bench whose title is a question', () => {
+    const bench = (title: string): LabBench => ({
+      taskId: title,
+      botId: null,
+      botName: 'Hanna',
+      title,
+      status: 'completed',
+      createdAt: '2026-12-20T00:00:00Z',
+      chatId: 'c',
+      chatTitle: title,
+      files: [],
+    });
+    const groups = labGroups(
+      [bench('Which of these metals packs its atoms closest?'), bench('Bearing block')],
+      [example('Metals', 'Experiments')],
+    );
+    const names = (name: string) =>
+      groups.find((g) => g.name === name)?.own.map((i) => i.title) ?? [];
+    expect(names('Experiments')).toEqual(['Which of these metals packs its atoms closest?']);
+    expect(names('Parts and assemblies')).toEqual(['Bearing block']);
+    expect(groups.find((g) => g.name === 'Experiments')?.examples.map((i) => i.title)).toEqual([
+      'Metals',
+    ]);
+  });
   it('finds across both, and drops subjects with nothing in them', () => {
     const found = labGroups([board('x', '2026-12-01T00:00:00Z', true)], examples, 'lr-1');
     expect(found.map((g) => g.name)).toEqual(['Rockets and engines']);

@@ -1682,6 +1682,34 @@
 .pb-data-panel .pb-sim-plot {
   height: 220px;
 }
+/* An experiment's ranking: one row a variant, the numbers in a column of their own. */
+.pb-rank {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.pb-rank th {
+  text-align: left;
+  font-weight: 500;
+  padding: 2px 8px 2px 0;
+  white-space: nowrap;
+}
+.pb-rank td {
+  padding: 2px 0;
+  vertical-align: baseline;
+}
+.pb-rank-n {
+  white-space: nowrap;
+  padding-right: 6px !important;
+}
+.pb-rank-s {
+  opacity: 0.72;
+  padding: 2px 8px !important;
+}
+.pb-rank-r span {
+  opacity: 0.72;
+  white-space: nowrap;
+}
 .pb-data-panel {
   flex: 0 1 auto;
   max-height: 100%;

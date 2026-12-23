@@ -1,6 +1,8 @@
 // Packs finished provebench bundles as the lab page's examples: samples/lab/<id>/<file>.gz and
 // samples/lab/index.json. Refuses a bundle whose own checks did not all pass.
 //   node samples/pack-lab.mjs <folder with bundles> [<another folder> ...]
+// With --only <id> just that one example is packed and put in its place in the index, so a new
+// example does not ask for every other bundle to be built again.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,10 +27,22 @@ const EXAMPLES = [
   ['quantum', 'quantum', 'Physics', '', []],
   ['molecules', 'molecules', 'Chemistry', '', []],
   ['data', 'data', 'Data', '', []],
+  ['metals_experiment', 'metals-experiment', 'Experiments', '', []],
 ];
 
-const sources = process.argv.slice(2);
-const index = EXAMPLES.map(([bundle, id, kind, note, skip]) => {
+const args = process.argv.slice(2);
+const at = args.indexOf('--only');
+const only = at < 0 ? null : args[at + 1];
+const sources = args.filter((a, i) => a !== '--only' && i !== at + 1);
+if (only && !EXAMPLES.some(([, id]) => id === only))
+  throw new Error(`--only ${only}: no such example`);
+const kept = only ? JSON.parse(readFileSync(join(OUT, 'index.json'), 'utf8')) : [];
+
+const index = EXAMPLES.flatMap(([bundle, id, kind, note, skip]) => {
+  if (only && id !== only) {
+    const was = kept.find((e) => e.id === id);
+    return was ? [was] : [];
+  }
   const dir = sources.map((s) => join(s, bundle)).find((d) => existsSync(join(d, 'scene.json')));
   if (!dir) throw new Error(`${bundle}: no bundle in ${sources.join(', ') || '(no folder given)'}`);
   const scene = JSON.parse(readFileSync(join(dir, 'scene.json'), 'utf8'));
@@ -53,15 +67,17 @@ const index = EXAMPLES.map(([bundle, id, kind, note, skip]) => {
     pack('scene.json', Buffer.from(JSON.stringify(scene))),
     ...[...new Set(names)].map((name) => pack(name, readFileSync(join(dir, name)))),
   ];
-  return {
-    id,
-    kind,
-    title: scene.title,
-    description: scene.description ?? '',
-    note,
-    checks: passed,
-    files,
-  };
+  return [
+    {
+      id,
+      kind,
+      title: scene.title,
+      description: scene.description ?? '',
+      note,
+      checks: passed,
+      files,
+    },
+  ];
 });
 writeFileSync(join(OUT, 'index.json'), JSON.stringify(index, null, 2) + '\n');
-console.log(`${index.length} examples`);
+console.log(`${index.length} examples${only ? ` (${only} packed again)` : ''}`);

@@ -462,5 +462,23 @@
         "sizeBytes": 1486
       }
     ]
+  },
+  {
+    "id": "metals-experiment",
+    "kind": "Experiments",
+    "title": "Which of these metals packs its atoms closest?",
+    "description": "Seven fcc metals, each one's lattice constant computed twice from a Morse pair potential and held against the spacing measured by X-ray diffraction.",
+    "note": "",
+    "checks": 17,
+    "files": [
+      {
+        "name": "scene.json",
+        "sizeBytes": 19479
+      },
+      {
+        "name": "checks.json",
+        "sizeBytes": 8492
+      }
+    ]
   }
 ]

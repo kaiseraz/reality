@@ -56,6 +56,7 @@ export interface LabItem {
 }
 
 const GROUPS = [
+  'Experiments',
   'Rockets and engines',
   'Circuits and boards',
   'Parts and assemblies',
@@ -81,9 +82,12 @@ function ofBench(b: LabBench): LabItem {
     key: b.taskId,
     group: card
       ? (GROUP_OF_DOMAIN[card.domain] ?? 'Physics')
-      : /rocket|rakete/i.test(b.title)
-        ? 'Rockets and engines'
-        : 'Parts and assemblies',
+      : // A bench whose title is a question is an experiment: that is how one starts.
+        /\?\s*$/.test(b.title)
+        ? 'Experiments'
+        : /rocket|rakete/i.test(b.title)
+          ? 'Rockets and engines'
+          : 'Parts and assemblies',
     // A result's own title is generic (Printed circuit board): its chat says which.
     title: card ? b.chatTitle : b.title,
     detail: [card ? b.title : b.chatTitle, b.botName ?? 'Bot', relativeTime(b.createdAt)].join(

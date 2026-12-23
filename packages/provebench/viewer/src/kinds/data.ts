@@ -47,7 +47,25 @@ interface Histogram {
   n: number;
   checks: string[];
 }
-type View = Regression | Compare | Histogram;
+interface Ranking {
+  type: 'ranking';
+  question: string;
+  hypothesis: string;
+  supported: boolean | null;
+  measures: string;
+  unit: string;
+  best: 'max' | 'min';
+  rows: {
+    name: string;
+    value: number;
+    err: number;
+    status: string;
+    why: string;
+    check: string;
+    refs: { kind: string; value: number; err: number; agrees: boolean; source: string }[];
+  }[];
+}
+type View = Regression | Compare | Histogram | Ranking;
 interface Item {
   id: string;
   title: string;
@@ -169,7 +187,30 @@ export const dataKind: Kind = {
           blocks.push(`<section data-v="${key}" data-t="compare"><header><b>${esc(it.title)}: ${esc(v.test)}</b></header>
             <p>${v.significant ? `The groups differ (p = ${num(v.p, 3)} < ${v.alpha}).` : `No difference shown (p = ${num(v.p, 3)} ≥ ${v.alpha}).`}</p>
             <dl><dt>${v.test.includes('ANOVA') ? 'F' : 't'} · p</dt><dd>${num(v.stat, 4)} · ${num(v.p, 3)} ${status(v.p_check)}</dd></dl><div class="pb-sim-plot"></div></section>`);
-        else
+        else if (v.type === 'ranking') {
+          const lead = v.rows[0];
+          const said =
+            v.supported === null
+              ? 'The guess was written in words only, so the bench does not judge it.'
+              : v.supported
+                ? 'The guess held.'
+                : 'The guess did not hold.';
+          blocks.push(`<section data-v="${key}" data-t="ranking"><header><b>${esc(v.question)}</b></header>
+            <p>${esc(lead.name)} ${v.best === 'max' ? 'leads' : 'is lowest'} at ${num(lead.value, 5)} ± ${num(lead.err, 2)} ${esc(v.unit)}. ${esc(said)}</p>
+            <table class="pb-rank"><tbody>${v.rows
+              .map(
+                (r) =>
+                  `<tr><th>${esc(r.name)}</th><td class="pb-rank-n">${num(r.value, 5)} ± ${num(r.err, 2)}</td>
+                    <td>${status(r.check)}</td><td class="pb-rank-s" title="${esc(r.why)}">${esc(r.status)}</td>
+                    <td class="pb-rank-r">${r.refs
+                      .map(
+                        (c) =>
+                          `<span title="${esc(c.source)}">${c.kind === 'literature' ? 'published' : 'measured'} ${num(c.value, 5)} <i class="${c.agrees ? 'pb-ok' : 'pb-bad'}">${c.agrees ? '✓' : '✗'}</i></span>`,
+                      )
+                      .join('')}</td></tr>`,
+              )
+              .join('')}</tbody></table><div class="pb-sim-plot"></div></section>`);
+        } else
           blocks.push(`<section data-v="${key}" data-t="histogram"><header><b>${esc(it.title)}: ${esc(v.name)}</b></header>
             <dl><dt>mean · sd · n</dt><dd>${num(v.mean, 4)} · ${num(v.sd, 3)} · ${v.n} ${status(v.checks[0])}${status(v.checks[1])}</dd></dl><div class="pb-sim-plot"></div></section>`);
       }),
@@ -205,6 +246,15 @@ export const dataKind: Kind = {
             [{ x: v.mean, label: `mean ${num(v.mean, 4)}` }],
           );
           plots.push(p);
+        } else if (v.type === 'ranking') {
+          const p = new Plot(el, { categories: v.rows.map((r) => r.name), yLabel: `${v.measures}${v.unit ? ` (${v.unit})` : ''}` });
+          const refs = v.rows.flatMap((r, i) => r.refs.map((c) => [i, c.value] as const));
+          p.set([
+            { name: 'computed', x: v.rows.map((_, i) => i), y: v.rows.map((r) => r.value), kind: 'bar', color: C().bar },
+            ...v.rows.map((r, i) => ({ name: '', x: [i, i], y: [r.value - r.err, r.value + r.err], color: C().cursor, width: 2.4 })),
+            ...(refs.length ? [{ name: 'published or measured', x: refs.map((q) => q[0]), y: refs.map((q) => q[1]), kind: 'scatter' as const, color: C().b }] : []),
+          ]);
+          plots.push(p);
         } else if (v.type === 'regression' && v.names.length === 1) {
           const p = new Plot(el, { xLabel: v.names[0], yLabel: v.y_name });
           const xs = v.x[v.names[0]];
@@ -230,7 +280,7 @@ export const dataKind: Kind = {
         sections.forEach((s) => {
           const type = s.dataset.t;
           t.step({
-            dur: type === 'regression' ? 6.4 : 4.4,
+            dur: type === 'regression' ? 6.4 : type === 'ranking' ? 5.2 : 4.4,
             move: 2.4,
             shot: () => {
               if (all.isEmpty()) return t.stay();
