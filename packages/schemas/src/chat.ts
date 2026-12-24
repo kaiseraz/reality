@@ -503,6 +503,33 @@ export interface ExperimentSummary {
   variants?: { name: string; value: number; err: number; status: string }[];
 }
 
+/**
+ * What the bench's own validation page adds up to: how many of its comparisons were held
+ * against a measured or published value, and how many of those landed inside both error ranges.
+ */
+export interface LabValidation {
+  generated: string;
+  generator: string;
+  /** The page in one sentence, in the words the bench is allowed to use. */
+  verdict: string;
+  headline: {
+    cases: number;
+    /** Comparisons against a measurement or a published value: a second program is not one. */
+    against_world: number;
+    agree: number;
+    elsewhere: number;
+    elsewhere_agree: number;
+    /** Comparisons whose source cannot be looked up, left out of the counts above. */
+    incomplete: number;
+    /** The largest gap, as a share of the value it was held against. */
+    widest: number | null;
+    widest_on: string;
+    widest_against: string;
+  };
+  notes: string[];
+  runs: { run: string; title: string; question: string; cases: unknown[] }[];
+}
+
 /** One field of a recipe's form, as the bench itself declares it. */
 export interface RecipeField {
   key: string;

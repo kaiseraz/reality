@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { LabBench, LabCard, LabExample, LabExperiment, LabFile } from '@reality/schemas';
+import type {
+  LabBench,
+  LabCard,
+  LabExample,
+  LabExperiment,
+  LabFile,
+  LabValidation,
+} from '@reality/schemas';
 import { api } from '../api.ts';
 import { BenchView, benchSrc, benchState } from '../chat/BenchView.tsx';
 import { Icon } from '../ui/Icon.tsx';
@@ -110,6 +117,16 @@ function ofBench(b: LabBench): LabItem {
   };
 }
 
+/** The validation page in a handful of words; the page itself says the rest. */
+export function heldLine(v: LabValidation): string {
+  const h = v.headline;
+  if (!h.cases) return 'No run of yours has been held against anything yet.';
+  const bits = [`${h.agree} of ${h.against_world} inside both ranges, against the world`];
+  if (h.elsewhere) bits.push(`${h.elsewhere_agree} of ${h.elsewhere} against a second program`);
+  if (h.widest !== null) bits.push(`widest gap ${h.widest.toFixed(2)}% on ${h.widest_on}`);
+  return bits.join(' · ');
+}
+
 /** What an experiment came to, in one line: the bench never says more than it measured. */
 export function runVerdict(r: LabExperiment): string {
   const s = r.summary ?? {};
@@ -208,6 +225,8 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
   const [examples, setExamples] = useState<LabExample[] | null>(null);
   const [runs, setRuns] = useState<LabExperiment[]>([]);
   const [asking, setAsking] = useState(false);
+  const [holding, setHolding] = useState(false);
+  const [held, setHeld] = useState<LabValidation | 'asking' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
@@ -247,6 +266,18 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
       clearTimeout(timer);
     };
   }, []);
+
+  /** The page is built on the bench when it is asked for, so it is asked for on the click. */
+  const holdUp = () => {
+    setHolding(true);
+    setAsking(false);
+    if (held && held !== 'asking') return;
+    setHeld('asking');
+    api
+      .labValidation()
+      .then(setHeld)
+      .catch(() => setHeld(null));
+  };
 
   const groups = useMemo(
     () => labGroups(benches ?? [], examples ?? [], runs, q),
@@ -294,8 +325,17 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
       {benches && examples && (
         <div className="lab-page-split">
           <aside className="lab-list" aria-label="Benches">
-            <button className="btn lab-ask" onClick={() => setAsking(true)}>
+            <button
+              className="btn lab-ask"
+              onClick={() => {
+                setAsking(true);
+                setHolding(false);
+              }}
+            >
               <Icon name="flask" /> Ask the bench something
+            </button>
+            <button className="btn-ghost lab-held" onClick={holdUp}>
+              <Icon name="shield" /> How the bench holds up
             </button>
             <input
               aria-label="Find a bench"
@@ -352,7 +392,40 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
               />
             </section>
           )}
-          {!asking && item && (
+          {holding && (
+            <section className="lab-bench" aria-label="How the bench holds up">
+              <div className="lab-bar">
+                <strong>Validation</strong>
+                <span className="grow muted lab-note">
+                  {held === 'asking'
+                    ? 'Reading the runs back…'
+                    : held
+                      ? heldLine(held)
+                      : 'The bench could not be asked just now.'}
+                </span>
+                <a
+                  className="btn-ghost"
+                  href="/api/lab/validation.html"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <Icon name="arrow" /> Open as a page
+                </a>
+                <button className="btn-ghost" onClick={() => setHolding(false)}>
+                  <Icon name="x" /> Close
+                </button>
+              </div>
+              <div className="lab-viewer">
+                <iframe
+                  className="lab-held-page"
+                  title="How the bench holds up"
+                  src="/api/lab/validation.html"
+                  sandbox=""
+                />
+              </div>
+            </section>
+          )}
+          {!asking && !holding && item && (
             <section className="lab-bench" aria-label={item.title}>
               <div className="lab-bar">
                 <strong>{item.title}</strong>

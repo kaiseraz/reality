@@ -1,0 +1,182 @@
+"""The validation page: it may only count what the runs actually did."""
+
+from provebench.validation import (
+    cases_of,
+    digits_for,
+    html_of,
+    missing_of,
+    report,
+)
+
+
+def a_scene(*variants, question="Does it hold?", unit="Å"):
+    return {
+        "title": question,
+        "created": "2026-12-24T09:00:00+00:00",
+        "generator": "provebench 0.1.0",
+        "experiments": {
+            "items": [
+                {
+                    "question": question,
+                    "hypothesis": "it lands on the measured one",
+                    "field": "condensed matter",
+                    "measures": "distance between neighbouring atoms",
+                    "unit": unit,
+                    "calibrated": True,
+                    "independent": True,
+                    "variants": list(variants),
+                    "evidence": [
+                        {
+                            "file": "fcc_metals_xray.csv",
+                            "sha256": "401da11db7457983" + "0" * 48,
+                            "bytes": 440,
+                            "rows": 7,
+                            "source": {"text": "Kittel, 8th ed. · (2005) · page: chapter 1"},
+                        }
+                    ],
+                }
+            ]
+        },
+    }
+
+
+def a_variant(name="nickel", value=2.4907, err=0.0016, *, refs=(), status="known"):
+    return {
+        "name": name,
+        "value": value,
+        "err": err,
+        "status": status,
+        "independent": True,
+        "methods": ["the energy at five volumes", "X-ray diffraction"],
+        "models": ["GPAW", "Kittel"],
+        "compared": list(refs),
+    }
+
+
+def a_ref(kind="literature", value=2.4918, err=0.004, *, agrees=True, cite=None, off=None):
+    said = cite or {
+        "cite": "CRC Handbook, 97th ed.",
+        "year": 2016,
+        "kind": kind,
+        "locators": {"page": "properties of the elements"},
+    }
+    return {
+        "kind": kind,
+        "value": value,
+        "err": err,
+        "agrees": agrees,
+        "off": abs(2.4907 - value) if off is None else off,
+        "room": 0.0016 + err,
+        "source": said["cite"],
+        "cite": said,
+    }
+
+
+def a_computation():
+    return a_ref(
+        kind="computation",
+        value=2.4903,
+        err=0.0004,
+        cite={
+            "cite": "the same solver on a coarser grid",
+            "year": None,
+            "kind": "computation",
+            "locators": {
+                "program": "GPAW",
+                "version": "22.8.0",
+                "settings": "plane waves to 340 eV",
+            },
+        },
+    )
+
+
+def test_a_case_keeps_how_far_off_it_is_and_how_much_room_there_was():
+    scene = a_scene(a_variant(refs=[a_ref()]))
+    case = cases_of(scene)[0]
+    assert case["variant"] == "nickel"
+    assert round(case["off"], 4) == 0.0011
+    assert round(case["room"], 4) == 0.0056
+    assert case["agrees"] is True
+    assert round(case["percent"], 3) == round(0.0011 / 2.4918 * 100, 3)
+
+
+def test_a_second_program_is_not_the_world():
+    scene = a_scene(a_variant(refs=[a_computation()]))
+    case = cases_of(scene)[0]
+    assert case["world"] is False
+    assert case["worth"] == "computed elsewhere"
+    head = report([("run", scene)])["headline"]
+    assert head["against_world"] == 0
+    assert head["elsewhere"] == 1
+
+
+def test_a_page_with_only_another_program_says_so():
+    data = report([("run", a_scene(a_variant(refs=[a_computation()])))])
+    assert "was held against a measurement or a published value" in data["verdict"]
+    assert data["headline"]["agree"] == 0
+
+
+def test_a_source_without_a_year_is_shown_but_left_out_of_the_numbers():
+    bare = a_ref(cite={"cite": "somebody said so", "year": None, "locators": {}})
+    scene = a_scene(a_variant(refs=[bare]))
+    case = cases_of(scene)[0]
+    assert case["complete"] is False
+    assert "year" in case["missing"]
+    data = report([("run", scene)])
+    assert data["headline"]["against_world"] == 0
+    assert "left out of the numbers" in " ".join(data["notes"])
+    assert "somebody said so" in html_of(data)
+
+
+def test_a_computation_has_to_say_its_program_version_and_settings():
+    assert missing_of({"kind": "computation", "locators": {"program": "GPAW"}}) == [
+        "version",
+        "settings",
+    ]
+    assert missing_of({"kind": "measurement", "locators": {}}) != []
+    assert missing_of({"kind": "measurement", "locators": {"instrument": "a tape"}}) == []
+
+
+def test_the_headline_counts_only_what_agreed_against_the_world():
+    scene = a_scene(
+        a_variant("nickel", refs=[a_ref(), a_computation()]),
+        a_variant(
+            "copper",
+            2.5747,
+            0.0094,
+            refs=[a_ref(value=2.5538, agrees=False, off=0.0209)],
+            status="disagrees",
+        ),
+    )
+    head = report([("run", scene)])["headline"]
+    assert head["cases"] == 3
+    assert head["against_world"] == 2
+    assert head["agree"] == 1
+    assert head["elsewhere"] == 1
+    assert head["widest_on"] == "copper"
+
+
+def test_one_precision_for_a_whole_column():
+    assert digits_for([0.004, 0.0016, None]) == 4
+    assert digits_for([0.2, 0.5]) == 2
+    assert digits_for([None, 0]) == 4
+
+
+def test_the_page_is_one_file_and_names_the_digest_it_read():
+    page = html_of(report([("run", a_scene(a_variant(refs=[a_ref()])))]))
+    assert page.startswith("<!DOCTYPE html>")
+    assert "<script" not in page
+    assert "sha256 401da11db7457983" in page
+    assert "fcc_metals_xray.csv" in page
+
+
+def test_the_page_never_calls_anything_validated_or_a_discovery():
+    page = html_of(report([("run", a_scene(a_variant(refs=[a_ref()])))])).lower()
+    for word in ("validated", "proven", "discovery", "state of the art"):
+        assert word not in page
+
+
+def test_a_bench_with_no_runs_still_makes_a_page():
+    data = report([])
+    assert data["headline"]["cases"] == 0
+    assert "<h1>Validation</h1>" in html_of(data)

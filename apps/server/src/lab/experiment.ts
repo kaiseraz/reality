@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { copyFile, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -50,6 +50,29 @@ except Exception as e:
 print(json.dumps(summary_of(scene, result)))
 `;
 
+const VALIDATION_CODE = String.raw`
+import json, sys
+
+try:
+    from provebench.validation import html_of, report
+except ImportError:
+    print(json.dumps({"error": "${OLD_IMAGE}"}), file=sys.stderr)
+    raise SystemExit(3)
+
+with open("/input/runs.json", encoding="utf-8") as fh:
+    named = json.load(fh)
+
+scenes = []
+for entry in named:
+    with open("/input/" + entry["file"], encoding="utf-8") as fh:
+        scenes.append((entry["run"], json.load(fh)))
+
+data = report(scenes)
+with open("/output/validation.html", "w", encoding="utf-8") as fh:
+    fh.write(html_of(data))
+print(json.dumps(data))
+`;
+
 const VARIANT = z.record(z.string().max(60), z.union([z.string().max(400), z.number(), z.null()]));
 
 const BODY = z
@@ -91,6 +114,16 @@ function solverOf(recipes: unknown, id: string): Solver | undefined {
 }
 
 const RUN_LIMITS = { timeoutMs: 240_000, memoryMb: 3072, cpus: 2 };
+const PAGE_LIMITS = { timeoutMs: 120_000, memoryMb: 1024, cpus: 1 };
+/** The newest runs the page is built from: enough to say something, few enough to stay quick. */
+const PAGE_RUNS = 20;
+/**
+ * The page as it was last built, per person. Reading it back costs a container, so the build
+ * itself is what is kept, not its result: the page and its numbers are asked for together, and
+ * two requests one after the other must not start two containers.
+ */
+const pages = new Map<string, { at: number; built: Promise<BuiltPage> }>();
+const PAGE_TTL = 30_000;
 /** One run at a time per person: a bench run costs real seconds of the machine. */
 const busy = new Set<string>();
 
@@ -117,6 +150,37 @@ export function registerLabExperimentRoutes(app: FastifyInstance, deps: Deps) {
     }
   });
 
+  /**
+   * The validation page, read out of the runs that are already on disk. Every house that sells
+   * simulation writes one of these by hand, once, for the solver as a whole. This one is a
+   * report of what the bench actually did, so it is only ever as good as the runs behind it.
+   */
+  app.get('/api/lab/validation', async (req, reply) => {
+    try {
+      // The page is only true of the runs that are there now, so no copy of it may be kept.
+      void reply.header('cache-control', 'no-store');
+      return (await validation(deps, who(req))).data;
+    } catch (e) {
+      return reply.code(503).send({ error: 'no_bench', message: String((e as Error).message) });
+    }
+  });
+
+  app.get('/api/lab/validation.html', async (req, reply) => {
+    try {
+      const page = await validation(deps, who(req));
+      return (
+        reply
+          .header('content-type', 'text/html; charset=utf-8')
+          .header('x-content-type-options', 'nosniff')
+          // The page carries its own style and nothing else; no script of any origin may run in it.
+          .header('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'")
+          .send(page.html)
+      );
+    } catch (e) {
+      return reply.code(503).send({ error: 'no_bench', message: String((e as Error).message) });
+    }
+  });
+
   app.get('/api/lab/experiments', async (req) => list(deps.dir, who(req)));
 
   app.post('/api/lab/experiments', async (req, reply) => {
@@ -136,6 +200,7 @@ export function registerLabExperimentRoutes(app: FastifyInstance, deps: Deps) {
     try {
       recipes ??= askRecipes(deps);
       const run = await start(deps, me, body, solverOf(await specs(), body.recipe));
+      pages.delete(me);
       return run.ok ? run.run : reply.code(422).send({ error: 'refused', message: run.error });
     } finally {
       busy.delete(me);
@@ -164,6 +229,7 @@ export function registerLabExperimentRoutes(app: FastifyInstance, deps: Deps) {
       return reply.code(404).send({ error: 'not_found' });
     }
     await rm(join(deps.dir, asked.data.id), { recursive: true, force: true });
+    pages.delete(who(req));
     return { deleted: asked.data.id };
   });
 }
@@ -218,6 +284,58 @@ function askRecipes(deps: Deps): Promise<unknown> {
       if (r.status !== 'succeeded') throw new Error(reason(r.stderr, r.status));
       return JSON.parse(r.stdout.trim().split('\n').at(-1) ?? '{}') as unknown;
     });
+}
+
+/**
+ * Build the validation page from the runs this person has kept. The bench reads its own saved
+ * scenes back: no number is recomputed here, and nothing that was not already judged can appear.
+ */
+function validation(deps: Deps, by: string): Promise<BuiltPage> {
+  const fresh = pages.get(by);
+  if (fresh && Date.now() - fresh.at < PAGE_TTL) return fresh.built;
+  const built = buildPage(deps, by);
+  pages.set(by, { at: Date.now(), built });
+  // A build that failed is not worth keeping: the next ask tries again.
+  built.catch(() => pages.delete(by));
+  return built;
+}
+
+interface BuiltPage {
+  data: unknown;
+  html: string;
+}
+
+async function buildPage(deps: Deps, by: string): Promise<BuiltPage> {
+  const runs = (await list(deps.dir, by))
+    .filter((r) => r.files.includes('scene.json'))
+    .slice(0, PAGE_RUNS);
+  // One folder per person, named so that no user id of theirs is ever a path on disk.
+  const key = createHash('sha256').update(by).digest('hex').slice(0, 32);
+  const at = join(deps.dir, '.pages', key);
+  await mkdir(at, { recursive: true });
+  const named = runs.map((r, i) => ({ file: `scene-${i + 1}.json`, run: r.id, title: r.title }));
+  const listing = join(at, 'runs.json');
+  await writeFile(listing, JSON.stringify(named), 'utf8');
+  const result = await deps.runner.run({
+    code: VALIDATION_CODE,
+    inputs: [
+      { name: 'runs.json', hostPath: listing },
+      ...runs.map((r, i) => ({
+        name: `scene-${i + 1}.json`,
+        hostPath: join(deps.dir, r.id, 'scene.json'),
+      })),
+    ],
+    image: PROVEBENCH_IMAGE,
+    limits: PAGE_LIMITS,
+  });
+  try {
+    if (result.status !== 'succeeded') throw new Error(reason(result.stderr, result.status));
+    const page = result.outputs.find((o) => o.name === 'validation.html');
+    if (!page) throw new Error('The bench wrote no page.');
+    return { data: parse(result.stdout) ?? {}, html: await readFile(page.path, 'utf8') };
+  } finally {
+    await result.cleanup();
+  }
 }
 
 async function start(

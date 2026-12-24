@@ -15,6 +15,14 @@ const SPECS = {
     fields: [],
   },
 };
+const PAGE = {
+  format: 'provebench.validation/1',
+  generated: '2026-12-24T10:00:00Z',
+  verdict: '6 of 7 comparisons against a measured or published value land inside both ranges.',
+  headline: { cases: 9, against_world: 7, agree: 6, elsewhere: 2 },
+  notes: [],
+  runs: [],
+};
 const SUMMARY = {
   title: 'Which alloy resists compression best?',
   question: 'Which alloy resists compression best?',
@@ -40,9 +48,18 @@ function fakeRunner(
       const dir = await mkdtemp(join(tmpdir(), 'fake-exp-'));
       const asksForSpecs = req.code.includes('SPECS');
       const isSolver = req.code.includes('EquationOfState');
-      const names =
-        fail || asksForSpecs || isSolver ? [] : ['scene.json', 'checks.json', 'cell.cif'];
-      for (const name of names) await writeFile(join(dir, name), `{"${name}": true}`, 'utf8');
+      const isPage = req.code.includes('provebench.validation');
+      const names = fail
+        ? []
+        : isPage
+          ? ['validation.html']
+          : asksForSpecs || isSolver
+            ? []
+            : ['scene.json', 'checks.json', 'cell.cif'];
+      for (const name of names) {
+        const body = isPage ? '<!DOCTYPE html><h1>Validation</h1>' : `{"${name}": true}`;
+        await writeFile(join(dir, name), body, 'utf8');
+      }
       return {
         runId: 'r1',
         image: req.image ?? 'none',
@@ -51,7 +68,13 @@ function fakeRunner(
         stdout: fail
           ? ''
           : JSON.stringify(
-              asksForSpecs ? SPECS : isSolver ? { solved: opts.solved ?? [] } : SUMMARY,
+              asksForSpecs
+                ? SPECS
+                : isPage
+                  ? PAGE
+                  : isSolver
+                    ? { solved: opts.solved ?? [] }
+                    : SUMMARY,
             ),
         stderr: fail?.stderr ?? '',
         durationMs: 1,
@@ -174,6 +197,39 @@ describe('an experiment started from the lab page', () => {
       const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload });
       expect(res.statusCode).toBe(400);
     }
+  });
+  it('builds the validation page out of the runs that are on disk', async () => {
+    const fake = await serve();
+    await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: BODY });
+    const res = await app.inject({ url: '/api/lab/validation' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().verdict).toContain('inside both ranges');
+    const built = fake.calls.find((c) => c.code.includes('provebench.validation'));
+    // The saved scene goes in as a file; the page is read out of it, never recomputed.
+    expect(built?.inputs?.map((i) => i.name)).toEqual(['runs.json', 'scene-1.json']);
+    expect(built?.inputs?.some((i) => i.hostPath.endsWith('scene.json'))).toBe(true);
+  });
+
+  it('serves the page as a page, with nothing in it allowed to run', async () => {
+    await serve();
+    await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: BODY });
+    const res = await app.inject({ url: '/api/lab/validation.html' });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toContain('text/html');
+    expect(res.headers['content-security-policy']).toContain("default-src 'none'");
+    expect(res.body).toContain('<h1>Validation</h1>');
+  });
+
+  it('keeps the page it built for a moment, and throws it away when a run arrives', async () => {
+    const fake = await serve();
+    await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: BODY });
+    await app.inject({ url: '/api/lab/validation' });
+    await app.inject({ url: '/api/lab/validation.html' });
+    const built = () => fake.calls.filter((c) => c.code.includes('provebench.validation')).length;
+    expect(built()).toBe(1);
+    await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: BODY });
+    await app.inject({ url: '/api/lab/validation' });
+    expect(built()).toBe(2);
   });
 });
 

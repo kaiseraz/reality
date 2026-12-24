@@ -1,0 +1,405 @@
+"""The page that says how well the bench's own numbers hold up.
+
+Every house that sells simulation publishes a validation page: the case, the measurement it
+was held against, the source of that measurement, and how far apart the two are. It is written
+by hand, once, for the solver as a whole, and it says nothing about the run somebody did
+yesterday.
+
+Every run on this bench already carries all of it. Each variant was measured twice, each
+reference came in with a year and a fundstelle or was refused, and the comparison kept what it
+found: how far off, how much room the error ranges leave, whether that is agreement. This module
+only reads those runs and lays them out, so the page is a report of what happened rather than a
+claim about what the bench can do.
+
+Two rules it keeps, because the bench keeps them:
+
+* A number out of a program is not the world. Another program agreeing is worth something, and
+  it is counted apart from measurements and published values; it never makes a case pass.
+* A source that cannot be looked up does not count. It stays on the page, named, with the reason
+  it was left out of the numbers.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from html import escape
+from typing import Any, Iterable, Sequence
+
+from .evidence import COMPUTED_OF, LOCATORS, MEASURED_OF
+
+#: What each kind of reference is worth in a sentence. Nothing here says "validated".
+WORTH = {
+    "literature": "published",
+    "measurement": "measured",
+    "experiment": "measured",
+    "computation": "computed elsewhere",
+}
+
+#: The kinds that are the world. A computation is not among them, however good the program is.
+HARD = ("literature", "measurement", "experiment")
+
+FORMAT = "provebench.validation/1"
+
+
+def _num(value: Any) -> float | None:
+    """The number, or nothing. A missing value is not a zero."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        got = float(value)
+    except (TypeError, ValueError):
+        return None
+    return got if got == got else None  # a nan is not a number either
+
+
+def missing_of(cite: dict[str, Any]) -> list[str]:
+    """What a source would still have to say before anybody could go and look it up."""
+    kind = str(cite.get("kind") or "literature")
+    locators = {k: v for k, v in (cite.get("locators") or {}).items() if str(v).strip()}
+    if kind == "computation":
+        return [k for k in COMPUTED_OF if k not in locators]
+    if kind in ("measurement", "experiment"):
+        return [] if any(k in locators for k in MEASURED_OF) else [" or ".join(MEASURED_OF)]
+    gaps: list[str] = []
+    if not cite.get("year"):
+        gaps.append("year")
+    if not any(k in locators for k in LOCATORS):
+        gaps.append(" or ".join(LOCATORS))
+    return gaps
+
+
+def case_of(item: dict[str, Any], variant: dict[str, Any], ref: dict[str, Any]) -> dict[str, Any]:
+    """One row of the page: this variant, held against this one reference."""
+    cite = dict(ref.get("cite") or {})
+    kind = str(ref.get("kind") or cite.get("kind") or "literature")
+    value, err = _num(variant.get("value")), _num(variant.get("err"))
+    against, against_err = _num(ref.get("value")), _num(ref.get("err"))
+    off, room = _num(ref.get("off")), _num(ref.get("room"))
+    if off is None and value is not None and against is not None:
+        off = abs(value - against)
+    if room is None and err is not None and against_err is not None:
+        room = err + against_err
+    gaps = missing_of(cite)
+    # The percentage is of the reference, because that is the number the world holds.
+    share = None if not against or off is None else off / abs(against) * 100
+    return {
+        "variant": str(variant.get("name") or ""),
+        "kind": kind,
+        "worth": WORTH.get(kind, kind),
+        "world": kind in HARD,
+        "value": value,
+        "err": err,
+        "against": against,
+        "against_err": against_err,
+        "off": off,
+        "room": room,
+        "percent": share,
+        "agrees": bool(ref.get("agrees")) if "agrees" in ref else None,
+        "source": str(ref.get("source") or cite.get("text") or ""),
+        "year": cite.get("year"),
+        "locators": {k: str(v) for k, v in (cite.get("locators") or {}).items() if str(v).strip()},
+        "complete": not gaps,
+        "missing": gaps,
+        "methods": list(variant.get("methods") or []),
+        "models": list(variant.get("models") or []),
+        "independent": bool(variant.get("independent")),
+        "status": str(variant.get("status") or ""),
+        "measures": str(item.get("measures") or ""),
+        "unit": str(item.get("unit") or ""),
+    }
+
+
+def cases_of(scene: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every comparison in one saved run, in the order the run made them."""
+    items = ((scene.get("experiments") or {}).get("items")) or []
+    out: list[dict[str, Any]] = []
+    for item in items:
+        for variant in item.get("variants") or []:
+            for ref in variant.get("compared") or variant.get("refs") or []:
+                out.append(case_of(item, variant, ref))
+    return out
+
+
+def files_of(scene: dict[str, Any]) -> list[dict[str, Any]]:
+    """The files the run read, with the digest it read them at."""
+    items = ((scene.get("experiments") or {}).get("items")) or []
+    seen: dict[str, dict[str, Any]] = {}
+    for item in items:
+        for got in item.get("evidence") or []:
+            name = str(got.get("file") or "")
+            if name and name not in seen:
+                seen[name] = {
+                    "file": name,
+                    "sha256": str(got.get("sha256") or ""),
+                    "bytes": got.get("bytes"),
+                    "rows": got.get("rows"),
+                    "source": str((got.get("source") or {}).get("text") or ""),
+                }
+    return list(seen.values())
+
+
+def run_of(scene: dict[str, Any], run: str = "") -> dict[str, Any]:
+    """One run as the page shows it: what was asked, and every comparison it made."""
+    items = ((scene.get("experiments") or {}).get("items")) or []
+    first = items[0] if items else {}
+    return {
+        "run": run,
+        "title": str(scene.get("title") or ""),
+        "question": str(first.get("question") or ""),
+        "hypothesis": str(first.get("hypothesis") or ""),
+        "field": str(first.get("field") or ""),
+        "measures": str(first.get("measures") or ""),
+        "unit": str(first.get("unit") or ""),
+        "leader": str(first.get("leader") or ""),
+        "calibrated": bool(first.get("calibrated")),
+        "independent": bool(first.get("independent")),
+        "created": str(scene.get("created") or ""),
+        "generator": str(scene.get("generator") or ""),
+        "cases": cases_of(scene),
+        "files": files_of(scene),
+    }
+
+
+def _headline(cases: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """The numbers at the top: counted, never claimed."""
+    world = [c for c in cases if c["world"] and c["complete"]]
+    agree = [c for c in world if c["agrees"]]
+    elsewhere = [c for c in cases if not c["world"] and c["complete"]]
+    incomplete = [c for c in cases if not c["complete"]]
+    widest = max(
+        (c for c in world if c["percent"] is not None),
+        key=lambda c: c["percent"],
+        default=None,
+    )
+    return {
+        "cases": len(cases),
+        "against_world": len(world),
+        "agree": len(agree),
+        "elsewhere": len(elsewhere),
+        "elsewhere_agree": len([c for c in elsewhere if c["agrees"]]),
+        "incomplete": len(incomplete),
+        "widest": None if widest is None else round(widest["percent"], 3),
+        "widest_on": "" if widest is None else widest["variant"],
+        "widest_against": "" if widest is None else widest["source"].split(" · ")[0],
+    }
+
+
+def _verdict(head: dict[str, Any]) -> str:
+    """One sentence about the page, in the words the bench is allowed to use."""
+    if not head["against_world"]:
+        return (
+            "Nothing on this page was held against a measurement or a published value, so none "
+            "of it says the bench is right about the world."
+        )
+    lead = (
+        f"{head['agree']} of {head['against_world']} comparisons against a measured or published "
+        "value land inside both error ranges"
+    )
+    if head["widest"] is not None:
+        lead += (
+            f", and the widest gap is {head['widest']:.2f}% on {head['widest_on']}, "
+            f"against {head['widest_against']}"
+        )
+    tail = ""
+    if head["elsewhere"]:
+        tail = (
+            f" Another {head['elsewhere']} comparisons are against a second program, which is "
+            "worth something and is not the world agreeing."
+        )
+    return lead + "." + tail
+
+
+def report(scenes: Iterable[tuple[str, dict[str, Any]]], *, title: str = "Validation") -> dict:
+    """The whole page as data: the runs, their cases, and what the numbers add up to."""
+    runs = [run_of(scene, run) for run, scene in scenes]
+    cases = [c for r in runs for c in r["cases"]]
+    head = _headline(cases)
+    notes: list[str] = []
+    if head["incomplete"]:
+        notes.append(
+            f"{head['incomplete']} comparison(s) are shown but left out of the numbers, because "
+            "the source does not say enough for anybody to look it up."
+        )
+    if not any(r["independent"] for r in runs):
+        notes.append("No run here measured its variants with two independent methods.")
+    return {
+        "format": FORMAT,
+        "title": title,
+        "generated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "generator": next((r["generator"] for r in runs if r["generator"]), "provebench"),
+        "headline": head,
+        "verdict": _verdict(head),
+        "runs": runs,
+        "notes": notes,
+    }
+
+
+CSS = """
+:root { color-scheme: light }
+* { box-sizing: border-box }
+body { margin: 0; background: #fff; color: #11161c;
+  font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased }
+main { max-width: 1040px; margin: 0 auto; padding: 56px 28px 96px }
+h1 { font-size: 30px; letter-spacing: -0.02em; margin: 0 0 6px; font-weight: 600 }
+h2 { font-size: 19px; letter-spacing: -0.01em; margin: 44px 0 4px; font-weight: 600 }
+p { margin: 8px 0 }
+.lede { font-size: 17px; color: #39414b; max-width: 72ch; margin: 0 0 28px }
+.meta { font-size: 12.5px; color: #78828d; letter-spacing: 0.01em }
+.stats { display: flex; flex-wrap: wrap; gap: 30px; padding: 20px 0 22px;
+  border-top: 1px solid #e6e9ed; border-bottom: 1px solid #e6e9ed; margin: 4px 0 26px }
+.stat b { display: block; font-size: 27px; font-weight: 600; letter-spacing: -0.02em }
+.stat span { font-size: 12px; color: #78828d; text-transform: uppercase; letter-spacing: 0.07em }
+.verdict { font-size: 16px; max-width: 76ch; margin: 0 0 8px }
+.note { font-size: 13.5px; color: #8a5a12; background: #fdf8ef; border: 1px solid #f0e3c8;
+  border-radius: 7px; padding: 9px 12px; margin: 10px 0; max-width: 76ch }
+table { border-collapse: collapse; width: 100%; margin: 14px 0 6px; font-size: 13.5px }
+th { text-align: left; font-weight: 600; font-size: 11.5px; text-transform: uppercase;
+  letter-spacing: 0.07em; color: #78828d; padding: 0 10px 7px 0; border-bottom: 1px solid #e6e9ed }
+td { padding: 9px 10px 9px 0; border-bottom: 1px solid #f1f3f5; vertical-align: top }
+td.n, th.n { text-align: right; padding-right: 16px; font-variant-numeric: tabular-nums }
+.tag { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.07em; font-weight: 600;
+  padding: 2px 7px; border-radius: 999px; border: 1px solid; white-space: nowrap }
+.tag.world { color: #185c3a; border-color: #bfe0cd; background: #f1f9f4 }
+.tag.elsewhere { color: #4b4687; border-color: #d2cfea; background: #f5f4fb }
+.yes { color: #185c3a } .no { color: #9b2226; font-weight: 600 }
+.src { color: #5a636d; font-size: 12.5px; max-width: 46ch }
+.q { font-size: 15px; color: #39414b; max-width: 76ch; margin: 2px 0 2px }
+.rules { margin: 10px 0 0; padding: 0; list-style: none; font-size: 13.5px; color: #39414b }
+.rules li { padding: 5px 0 5px 16px; text-indent: -16px }
+.rules li:before { content: "— "; color: #a4adb6 }
+code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: #5a636d;
+  word-break: break-all }
+footer { margin-top: 52px; padding-top: 20px; border-top: 1px solid #e6e9ed; font-size: 13px;
+  color: #78828d }
+@media print { main { padding: 0 } .stats { break-inside: avoid } table { break-inside: auto }
+  tr { break-inside: avoid } }
+"""
+
+
+def digits_for(errs: Iterable[float | None], fallback: int = 4) -> int:
+    """How many decimals a column should carry: enough for two digits of its smallest error.
+
+    One number per column, not per cell. A table whose rows each pick their own precision reads
+    as though the numbers came from different places, and here they did not. Two digits of the
+    error is what everybody quotes an error to, and more would be pretending.
+    """
+    smallest = min((e for e in errs if e), default=None)
+    if not smallest:
+        return fallback
+    return max(0, min(6, 1 - int(f"{smallest:e}".split("e")[1])))
+
+
+def _fig(
+    value: float | None, err: float | None = None, unit: str = "", digits: int = 4
+) -> str:
+    """A number the way the page prints it."""
+    if value is None:
+        return "—"
+    text = f"{value:.{digits}f}"
+    if err is not None:
+        text += f" ± {err:.{digits}f}"
+    return f"{text} {unit}".strip()
+
+
+def _rows(cases: Sequence[dict[str, Any]], unit: str) -> str:
+    digits = digits_for([c["err"] for c in cases] + [c["against_err"] for c in cases])
+    out = []
+    for c in cases:
+        tag = "world" if c["world"] else "elsewhere"
+        if c["agrees"] is None:
+            mark = '<span class="meta">not judged</span>'
+        elif c["agrees"]:
+            mark = '<span class="yes">inside both ranges</span>'
+        else:
+            mark = '<span class="no">outside both ranges</span>'
+        if not c["complete"]:
+            mark = f'<span class="meta">left out: no {escape(", ".join(c["missing"]))}</span>'
+        share = "—" if c["percent"] is None else f"{c['percent']:.2f}%"
+        out.append(
+            "<tr>"
+            f'<td>{escape(c["variant"])}</td>'
+            f'<td><span class="tag {tag}">{escape(c["worth"])}</span></td>'
+            f'<td class="n">{escape(_fig(c["value"], c["err"], digits=digits))}</td>'
+            f'<td class="n">{escape(_fig(c["against"], c["against_err"], digits=digits))}</td>'
+            f'<td class="n">{escape(_fig(c["off"], digits=digits))}</td>'
+            f'<td class="n">{escape(_fig(c["room"], digits=digits))}</td>'
+            f'<td class="n">{share}</td>'
+            f"<td>{mark}</td>"
+            f'<td class="src">{escape(c["source"])}</td>'
+            "</tr>"
+        )
+    head = (
+        "<tr><th>Variant</th><th>Reference</th>"
+        f'<th class="n">Computed, {escape(unit or "unit")}</th>'
+        f'<th class="n">Reference</th><th class="n">Off by</th>'
+        '<th class="n">Both ranges</th><th class="n">Of the reference</th>'
+        "<th>Verdict</th><th>Source</th></tr>"
+    )
+    return f"<table>{head}{''.join(out)}</table>"
+
+
+def html_of(data: dict[str, Any]) -> str:
+    """The page itself: one file, no scripts, prints as it stands."""
+    head = data["headline"]
+    widest = "—" if head["widest"] is None else f"{head['widest']:.2f}%"
+    parts = [
+        "<!DOCTYPE html>",
+        '<html lang="en"><head><meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        f"<title>{escape(data['title'])} · Provebench</title>",
+        f"<style>{CSS}</style></head><body><main>",
+        f"<h1>{escape(data['title'])}</h1>",
+        '<p class="lede">Every comparison the bench has made between a number it computed and a '
+        "number somebody else published, measured, or computed with another program. This page is "
+        "read out of the runs themselves; nothing on it was written by hand.</p>",
+        '<div class="stats">',
+        f'<div class="stat"><b>{head["cases"]}</b><span>comparisons</span></div>',
+        f'<div class="stat"><b>{head["agree"]} / {head["against_world"]}</b>'
+        "<span>inside both ranges, against the world</span></div>",
+        f'<div class="stat"><b>{head["elsewhere_agree"]} / {head["elsewhere"]}</b>'
+        "<span>against another program</span></div>",
+        f'<div class="stat"><b>{widest}</b><span>widest gap</span></div>',
+        "</div>",
+        f'<p class="verdict">{escape(data["verdict"])}</p>',
+    ]
+    for note in data["notes"]:
+        parts.append(f'<p class="note">{escape(note)}</p>')
+    for run in data["runs"]:
+        parts.append(f"<h2>{escape(run['title'] or run['question'] or 'A run')}</h2>")
+        if run["question"] and run["question"] != run["title"]:
+            parts.append(f'<p class="q">{escape(run["question"])}</p>')
+        if run["hypothesis"]:
+            parts.append(f'<p class="meta">Guess before the run: {escape(run["hypothesis"])}</p>')
+        bits = [b for b in (run["field"], run["measures"], run["created"]) if b]
+        parts.append(f'<p class="meta">{escape(" · ".join(bits))}</p>')
+        parts.append(_rows(run["cases"], run["unit"]))
+        if run["files"]:
+            parts.append('<p class="meta">Read from:</p><ul class="rules">')
+            for got in run["files"]:
+                digest = got["sha256"][:16]
+                parts.append(
+                    f'<li>{escape(got["file"])} — {got["rows"]} rows, {got["bytes"]} bytes, '
+                    f"<code>sha256 {escape(digest)}…</code><br>{escape(got['source'])}</li>"
+                )
+            parts.append("</ul>")
+    parts += [
+        "<h2>How this page is made</h2>",
+        '<ul class="rules">',
+        "<li>Every value was measured twice, by two methods that share no code, and the run says "
+        "whether those two methods are really independent.</li>",
+        "<li>A source is only counted once it says enough to be looked up: a year and a page, "
+        "table or url for a published value; the instrument or sample for a measurement; the "
+        "program, its version and its settings for a computation.</li>",
+        "<li>A second program agreeing is counted apart and never makes a number known. Only a "
+        "measurement or a published value can do that.</li>",
+        "<li>Off by is the distance between the two numbers. Both ranges is what the two error "
+        "ranges together allow. A comparison agrees when the first is inside the second.</li>",
+        "<li>The page makes no claim past the count. It says what each comparison did, in the "
+        "words the bench is allowed to use, and stops there.</li>",
+        "</ul>",
+        f'<footer>Generated {escape(data["generated"])} by {escape(data["generator"])} from '
+        f'{len(data["runs"])} run(s) on this bench.</footer>',
+        "</main></body></html>",
+    ]
+    return "\n".join(parts)
