@@ -26,6 +26,7 @@ from html import escape
 from typing import Any, Iterable, Sequence
 
 from .evidence import ANALYTIC_OF, COMPUTED_OF, LOCATORS, MEASURED_OF
+from .experiment import same_program
 
 #: What each kind of reference is worth in a sentence. Nothing here says "validated".
 WORTH = {
@@ -83,13 +84,30 @@ def case_of(item: dict[str, Any], variant: dict[str, Any], ref: dict[str, Any]) 
     if room is None and err is not None and against_err is not None:
         room = err + against_err
     gaps = missing_of(cite)
+    # Worked out here rather than taken from the run, so that runs saved before the bench could
+    # tell the difference are read correctly too.
+    # A program fitted to the very number it is held against is not a second opinion either: its
+    # agreement is the measurement coming back around. The page says so and scores nothing for it.
+    tuned = str((cite.get("locators") or {}).get("fitted_to", "")).strip()
+    mine = kind == "computation" and any(
+        same_program(str(m), str((cite.get("locators") or {}).get("program", "")))
+        for m in (variant.get("models") or [])[:1] or [variant.get("model_a") or ""]
+    )
     # The percentage is of the reference, because that is the number the world holds.
     share = None if not against or off is None else off / abs(against) * 100
     return {
         "variant": str(variant.get("name") or ""),
         "kind": kind,
-        "worth": WORTH.get(kind, kind),
+        "worth": (
+            "the same solver"
+            if mine
+            else "fitted to this number" if tuned else WORTH.get(kind, kind)
+        ),
         "world": kind in HARD,
+        # A solver run again on a finer grid is not a second opinion: it says the arithmetic has
+        # settled. Counting it as another program would flatter the page, so it is its own line.
+        "same_program": bool(ref.get("same_program")) or mine,
+        "fitted_to": tuned,
         # A closed form is exact about a model and silent about the world: its own tier, between
         # a measurement and another program's number.
         "exact": kind == "analytic",
@@ -171,7 +189,17 @@ def _headline(cases: Sequence[dict[str, Any]]) -> dict[str, Any]:
     world = [c for c in cases if c["world"] and c["complete"]]
     agree = [c for c in world if c["agrees"]]
     exact = [c for c in cases if c["exact"] and c["complete"]]
-    elsewhere = [c for c in cases if not c["world"] and not c["exact"] and c["complete"]]
+    settled = [c for c in cases if c["same_program"] and c["complete"]]
+    tuned = [c for c in cases if c["fitted_to"] and not c["same_program"] and c["complete"]]
+    elsewhere = [
+        c
+        for c in cases
+        if not c["world"]
+        and not c["exact"]
+        and not c["same_program"]
+        and not c["fitted_to"]
+        and c["complete"]
+    ]
     incomplete = [c for c in cases if not c["complete"]]
     widest = max(
         (c for c in world if c["percent"] is not None),
@@ -184,6 +212,9 @@ def _headline(cases: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "agree": len(agree),
         "against_theory": len(exact),
         "theory_agree": len([c for c in exact if c["agrees"]]),
+        "fitted": len(tuned),
+        "self_convergence": len(settled),
+        "settled": len([c for c in settled if c["agrees"]]),
         "elsewhere": len(elsewhere),
         "elsewhere_agree": len([c for c in elsewhere if c["agrees"]]),
         "incomplete": len(incomplete),
@@ -194,40 +225,54 @@ def _headline(cases: Sequence[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _verdict(head: dict[str, Any]) -> str:
-    """One sentence about the page, in the words the bench is allowed to use."""
-    if not head["against_world"]:
+    """
+    The page in a few sentences, in the words the bench is allowed to use.
+
+    Each tier gets its own sentence and none of them stands in for another: the world first,
+    then what a closed form is worth, then a solver agreeing with itself, then another program.
+    """
+    if head["against_world"]:
+        said = (
+            f"{head['agree']} of {head['against_world']} comparisons against a measured or "
+            "published value land inside both error ranges"
+        )
+        if head["widest"] is not None:
+            said += (
+                f", and the widest gap is {head['widest']:.2f}% on {head['widest_on']}, "
+                f"against {head['widest_against']}"
+            )
+        said += "."
+    else:
         said = (
             "Nothing on this page was held against a measurement or a published value, so none "
             "of it says the bench is right about the world."
         )
-        if head["against_theory"]:
-            said += (
-                f" {head['theory_agree']} of {head['against_theory']} comparisons against a "
-                "closed form hold: the solvers solve what they claim to solve."
-            )
-        return said
-    lead = (
-        f"{head['agree']} of {head['against_world']} comparisons against a measured or published "
-        "value land inside both error ranges"
-    )
-    if head["widest"] is not None:
-        lead += (
-            f", and the widest gap is {head['widest']:.2f}% on {head['widest_on']}, "
-            f"against {head['widest_against']}"
-        )
-    tail = ""
     if head["against_theory"]:
-        tail += (
+        said += (
             f" {head['theory_agree']} of {head['against_theory']} comparisons against a closed "
-            "form hold, which says the solver solves what it claims to and nothing about the "
-            "world."
+            "form hold, which says a solver solves what it claims to solve and nothing about "
+            "the world."
+        )
+    if head["self_convergence"]:
+        said += (
+            f" {head['settled']} of {head['self_convergence']} numbers stay put when their own "
+            "solver is run again on a finer grid, which is the arithmetic settling and not a "
+            "second opinion."
+        )
+    if head["fitted"]:
+        many = head["fitted"] > 1
+        said += (
+            f" {head['fitted']} {'comparisons are' if many else 'comparison is'} against a "
+            "program that was fitted to the very number it is held against, and "
+            f"{'they are' if many else 'it is'} counted for nothing: a fit agreeing with what it "
+            "was fitted to is not a second opinion."
         )
     if head["elsewhere"]:
-        tail = (
-            f" Another {head['elsewhere']} comparisons are against a second program, which is "
-            "worth something and is not the world agreeing."
+        said += (
+            f" {head['elsewhere_agree']} of {head['elsewhere']} comparisons against a second "
+            "program hold, which is worth something and is not the world agreeing."
         )
-    return lead + "." + tail
+    return said
 
 
 def report(scenes: Iterable[tuple[str, dict[str, Any]]], *, title: str = "Validation") -> dict:
@@ -282,6 +327,8 @@ td.n, th.n { text-align: right; padding-right: 16px; font-variant-numeric: tabul
 .tag { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.07em; font-weight: 600;
   padding: 2px 7px; border-radius: 999px; border: 1px solid; white-space: nowrap }
 .tag.world { color: #185c3a; border-color: #bfe0cd; background: #f1f9f4 }
+.tag.fitted { color: #8a6d3b; border-color: #e8ddc4; background: #fdfaf2 }
+.tag.self { color: #5c5a52; border-color: #ddd9cf; background: #faf9f5 }
 .tag.exact { color: #1f4f78; border-color: #c6d9e8; background: #f2f7fb }
 .tag.elsewhere { color: #4b4687; border-color: #d2cfea; background: #f5f4fb }
 .yes { color: #185c3a } .no { color: #9b2226; font-weight: 600 }
@@ -328,7 +375,19 @@ def _rows(cases: Sequence[dict[str, Any]], unit: str) -> str:
     digits = digits_for([c["err"] for c in cases] + [c["against_err"] for c in cases])
     out = []
     for c in cases:
-        tag = "world" if c["world"] else "exact" if c["exact"] else "elsewhere"
+        tag = (
+            "world"
+            if c["world"]
+            else (
+                "exact"
+                if c["exact"]
+                else (
+                    "self"
+                    if c["same_program"]
+                    else "fitted" if c["fitted_to"] else "elsewhere"
+                )
+            )
+        )
         if c["agrees"] is None:
             mark = '<span class="meta">not judged</span>'
         elif c["agrees"]:
@@ -379,10 +438,40 @@ def html_of(data: dict[str, Any]) -> str:
         f'<div class="stat"><b>{head["cases"]}</b><span>comparisons</span></div>',
         f'<div class="stat"><b>{head["agree"]} / {head["against_world"]}</b>'
         "<span>inside both ranges, against the world</span></div>",
-        f'<div class="stat"><b>{head["theory_agree"]} / {head["against_theory"]}</b>'
-        "<span>against a closed form</span></div>",
-        f'<div class="stat"><b>{head["elsewhere_agree"]} / {head["elsewhere"]}</b>'
-        "<span>against another program</span></div>",
+        # A tier nobody has run yet is left off rather than shown as a nought: the page counts
+        # what the bench did, and an empty line would read as a score.
+        *(
+            [
+                f'<div class="stat"><b>{head["theory_agree"]} / {head["against_theory"]}</b>'
+                "<span>against a closed form</span></div>"
+            ]
+            if head["against_theory"]
+            else []
+        ),
+        *(
+            [
+                f'<div class="stat"><b>{head["settled"]} / {head["self_convergence"]}</b>'
+                "<span>settled on a finer grid</span></div>"
+            ]
+            if head["self_convergence"]
+            else []
+        ),
+        *(
+            [
+                f'<div class="stat"><b>{head["fitted"]}</b>'
+                "<span>fitted to the number, counted for nothing</span></div>"
+            ]
+            if head["fitted"]
+            else []
+        ),
+        *(
+            [
+                f'<div class="stat"><b>{head["elsewhere_agree"]} / {head["elsewhere"]}</b>'
+                "<span>against another program</span></div>"
+            ]
+            if head["elsewhere"]
+            else []
+        ),
         f'<div class="stat"><b>{widest}</b><span>widest gap</span></div>',
         "</div>",
         f'<p class="verdict">{escape(data["verdict"])}</p>',
@@ -420,6 +509,10 @@ def html_of(data: dict[str, Any]) -> str:
         "and it carries the error its own assumptions are worth.</li>",
         "<li>A second program agreeing is counted apart and never makes a number known. Only a "
         "measurement or a published value can do that.</li>",
+        "<li>A program fitted to the very number it is held against is counted for nothing. "
+        "Its agreement is the measurement coming back around wearing a program's name.</li>",
+        "<li>The same solver, run again on a finer grid, is not a second program. It is counted "
+        "on its own line, because it says the arithmetic has settled and nothing more.</li>",
         "<li>Off by is the distance between the two numbers. Both ranges is what the two error "
         "ranges together allow. A comparison agrees when the first is inside the second.</li>",
         "<li>The page makes no claim past the count. It says what each comparison did, in the "

@@ -6,8 +6,20 @@ import { VOLUME_OWNER_LABEL } from '../src/sandbox/docker-runner.ts';
 
 const ADMIN_URL =
   process.env.TEST_ADMIN_DATABASE_URL ?? 'postgres://reality:reality@localhost:5432/reality';
+/**
+ * One database per worker, not one for the whole run.
+ *
+ * Every test file that needs a database starts by recreating it, and recreating it means
+ * dropping it out from under whoever is connected. Files run side by side in different workers,
+ * so a single shared database means one file's fresh start is another file's lost connection —
+ * a race that passes most days and fails the day the machine is busy. A worker runs its files
+ * one after another, so a database per worker is a database nobody else can pull away.
+ */
+const WORKER = (process.env.VITEST_POOL_ID ?? '1').replace(/[^0-9a-z]/gi, '') || '1';
+
 export const TEST_DATABASE_URL =
-  process.env.TEST_DATABASE_URL ?? 'postgres://reality:reality@localhost:5432/reality_test';
+  process.env.TEST_DATABASE_URL ??
+  `postgres://reality:reality@localhost:5432/reality_test_${WORKER}`;
 
 /** Recreates the test database so every test file starts from an empty schema. */
 export async function resetTestDatabase(): Promise<void> {

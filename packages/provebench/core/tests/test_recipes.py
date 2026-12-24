@@ -221,3 +221,40 @@ def test_the_beam_recipe_refuses_numbers_that_were_typed_in(tmp_path):
             {"recipe": "beam_fem", "variants": [{"name": "a beam", "length_mm": 400}]},
             str(tmp_path),
         )
+
+
+def test_an_embedded_atom_potential_comes_in_as_a_fitted_program(tmp_path):
+    scene, summary = run_recipe(
+        {
+            "recipe": "fcc_dft",
+            "question": "How closely do these metals pack their atoms?",
+            "hypothesis": "the solver lands on the crystal",
+            "variants": [
+                {
+                    "name": "copper",
+                    "a_fine": 3.6356,
+                    "a_coarse": 3.6341,
+                    "program": "GPAW, density-functional theory",
+                    "version": "22.8.0",
+                    "settings_fine": "plane waves to 400 eV",
+                    "settings_coarse": "plane waves to 340 eV",
+                    "a_eam": 3.615,
+                    "eam_err": 0.0005,
+                    "eam_cite": "LAMMPS with an embedded-atom potential",
+                    "eam_program": "LAMMPS",
+                    "eam_version": "29 Sep 2021",
+                    "eam_settings": "Cu_u3.eam, box/relax",
+                    "eam_fitted_to": "the measured lattice constant of copper",
+                }
+            ],
+        },
+        str(tmp_path),
+    )
+    one = scene["experiments"]["items"][0]["variants"][0]
+    fitted = [c for c in one["compared"] if c.get("fitted")]
+    assert len(fitted) == 1
+    assert "LAMMPS" in fitted[0]["source"]
+    # This solver sits high of the crystal, so the fit disagrees, and the bench says what that
+    # is worth: a program that cannot reproduce what it was tuned on is worth looking at.
+    assert "cannot reproduce what it was tuned on" in one["why"]
+    assert "fitted_to" in fitted[0]["source"]

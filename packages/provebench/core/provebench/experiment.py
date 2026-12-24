@@ -31,6 +31,7 @@ says which, in those words. Nothing here is called a discovery.
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 import numpy as np
@@ -51,6 +52,23 @@ def _welford(x) -> tuple[float, float]:
         mean += d / n
         m2 += d * (v - mean)
     return mean, math.sqrt(m2 / (n - 1)) if n > 1 else 0.0
+
+
+def same_program(model: str, program: str) -> bool:
+    """
+    Whether a computed reference came out of the very program that produced the value.
+
+    A solver run again on a finer grid is not a second opinion. It says the arithmetic has
+    settled, which is worth knowing and is not what two programs agreeing means. Everything on
+    the bench that counts a second program has to be able to tell the two apart.
+    """
+    a, b = str(model).strip().lower(), str(program).strip().lower()
+    if not a or not b:
+        return False
+    if a == b or a.startswith(b) or b.startswith(a):
+        return True
+    cut = lambda s: re.split(r"[\s,;·]+", s)[0]
+    return cut(a) == cut(b)
 
 
 class Variant:
@@ -348,11 +366,20 @@ class Experiment:
             room = v.err + ref["err"]
             off = abs(v.value - ref["value"])
             ok = off <= room
+            fitted = bool((ref.get("cite") or {}).get("locators", {}).get("fitted_to"))
+            mine = ref["kind"] == "computation" and same_program(
+                v.models[0], str((ref.get("cite") or {}).get("locators", {}).get("program", ""))
+            )
             word = {
                 "literature": "published",
                 "measurement": "measured",
                 "analytic": "closed-form",
-            }.get(ref["kind"], "computed")
+            }.get(
+                ref["kind"],
+                "the same solver's own"
+                if mine
+                else "a fitted program's" if fitted else "another program's",
+            )
             self.bench.note_check(
                 f"{v.id}_vs_{ref['kind']}_{i}",
                 f"{self.measures} of {v.name} against the {word} value",
@@ -362,7 +389,7 @@ class Experiment:
                 f"± {ref['err']:.3g} {self.unit} · apart by {off:.3g}, room {room:.3g} · "
                 f"source: {ref['source']}",
             )
-            out.append({**ref, "off": off, "room": room, "agrees": ok})
+            out.append({**ref, "off": off, "room": room, "agrees": ok, "same_program": mine, "fitted": fitted})
         return out
 
     def _ranking(self) -> list[dict]:
@@ -470,18 +497,40 @@ class Experiment:
             return [c for c in rows if c["kind"] == "analytic"]
 
         def _also(rows):
-            soft = _soft(rows)
+            soft = [
+                c for c in _soft(rows) if not c.get("same_program") and not c.get("fitted")
+            ]
+            mine = [c for c in _soft(rows) if c.get("same_program")]
+            tuned = [c for c in _soft(rows) if c.get("fitted") and not c.get("same_program")]
+            said = ""
+            for c in tuned:
+                what = str((c.get("cite") or {}).get("locators", {}).get("fitted_to", ""))
+                said += (
+                    f" {c['source'].split(' · ')[0]} agrees, and it is worth nothing here: that "
+                    f"program was fitted to {what}, so its agreement is the measurement coming "
+                    "back around wearing a program's name."
+                    if c["agrees"]
+                    else f" {c['source'].split(' · ')[0]} disagrees by "
+                    f"{c['off']:.3g} {self.unit}, and it was fitted to {what}: a program that "
+                    "cannot reproduce what it was tuned on is worth looking at."
+                )
+            if mine:
+                said += (
+                    " The same solver, run again on a finer grid, lands on the same number"
+                    if mine[0]["agrees"]
+                    else " The same solver on a finer grid moves by more than its own error range"
+                ) + ", which is about the arithmetic settling and not about anything being right."
             if not soft:
-                return ""
+                return said
 
             agree = [c for c in soft if c["agrees"]]
             if agree:
-                return (
+                return said + (
                     " Another program got the same number ("
                     + agree[0]["source"].split(" · ")[0]
                     + "), which is worth something and is not the world agreeing."
                 )
-            return (
+            return said + (
                 " Another program got a different number ("
                 + soft[0]["source"].split(" · ")[0]
                 + f", apart by {soft[0]['off']:.3g} {self.unit}), so the number is not settled."

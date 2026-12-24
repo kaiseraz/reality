@@ -271,6 +271,28 @@ def _fcc_dft(payload: dict, bench: Bench, exp: Experiment) -> None:
                 "settings": str(row.get("settings_coarse") or "unstated"),
             },
         )
+        # A second program, with physics of a different kind: an embedded-atom potential rather
+        # than density-functional theory. It is only here when it ran, and it has to admit that
+        # it was fitted to the measured lattice constant — which is why its agreeing is worth
+        # nothing and its disagreeing is worth a look.
+        a_eam = _num(row, "a_eam")
+        if a_eam is not None:
+            v.computed_elsewhere(
+                a_eam / FCC,
+                err=(_num(row, "eam_err", 0.0) or 0.0) / FCC,
+                source={
+                    "cite": str(row.get("eam_cite") or "an embedded-atom potential"),
+                    "kind": "computation",
+                    "program": str(row.get("eam_program") or "LAMMPS"),
+                    "version": str(row.get("eam_version") or "unstated"),
+                    "settings": str(row.get("eam_settings") or "unstated"),
+                    "fitted_to": str(
+                        row.get("eam_fitted_to")
+                        or "the measured lattice constant of this metal"
+                    ),
+                },
+            )
+
         # What the metal weighs, from tables that were measured rather than computed.
         have = known_bulk.get(name.lower())
         if have:

@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -54,7 +54,7 @@ const SUMMARY = {
 /** A bench that writes what a run leaves behind, and remembers what it was asked. */
 function fakeRunner(
   fail?: { stderr: string },
-  opts: { solverImage?: boolean; solved?: unknown[] } = {},
+  opts: { solverImage?: boolean; solved?: unknown[]; relaxed?: unknown[] } = {},
 ): {
   runner: Pick<DockerRunner, 'run' | 'imageExists'>;
   calls: RunRequest[];
@@ -69,13 +69,14 @@ function fakeRunner(
       const isSolver = req.code.includes('EquationOfState');
       const isBeam = req.code.includes('ccxtools');
       const isPage = req.code.includes('provebench.validation');
+      const isRelax = req.code.includes('box/relax');
       const names = fail
         ? []
         : isPage
           ? ['validation.html']
           : isBeam
             ? ['summary.json']
-            : asksForSpecs || isSolver
+            : asksForSpecs || isSolver || isRelax
               ? []
               : ['scene.json', 'checks.json', 'cell.cif'];
       for (const name of names) {
@@ -98,9 +99,11 @@ function fakeRunner(
                 ? SPECS
                 : isPage
                   ? PAGE
-                  : isSolver
-                    ? { solved: opts.solved ?? [] }
-                    : SUMMARY,
+                  : isRelax
+                    ? { relaxed: opts.relaxed ?? [] }
+                    : isSolver
+                      ? { solved: opts.solved ?? [] }
+                      : SUMMARY,
             ),
         stderr: fail?.stderr ?? '',
         durationMs: 1,
@@ -130,7 +133,7 @@ describe('an experiment started from the lab page', () => {
 
   const serve = async (
     fail?: { stderr: string },
-    opts?: { solverImage?: boolean; solved?: unknown[] },
+    opts?: { solverImage?: boolean; solved?: unknown[]; relaxed?: unknown[] },
   ) => {
     const fake = fakeRunner(fail, opts);
     app = Fastify();
@@ -286,7 +289,11 @@ describe('a recipe the bench cannot answer alone', () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  const serve = async (opts: { solverImage?: boolean; solved?: unknown[] }) => {
+  const serve = async (opts: {
+    solverImage?: boolean;
+    solved?: unknown[];
+    relaxed?: unknown[];
+  }) => {
     const fake = fakeRunner(undefined, opts);
     app = Fastify();
     registerLabExperimentRoutes(app, { runner: fake.runner, dir });
@@ -316,6 +323,69 @@ describe('a recipe the bench cannot answer alone', () => {
     expect(solver?.image).toContain('gpaw');
     const bench = fake.calls.at(-1);
     expect(bench?.image).not.toContain('gpaw');
+  });
+
+  it('asks a second program of another kind and passes on what it was fitted to', async () => {
+    const fake = await serve({
+      solved: [
+        {
+          variant: 'copper',
+          symbol: 'Cu',
+          a_coarse: 3.6404,
+          a_fine: 3.6411,
+          program: 'GPAW',
+          version: 'GPAW 22.8.0',
+          settings_coarse: 'coarse',
+          settings_fine: 'fine',
+          seconds: 290,
+        },
+      ],
+      relaxed: [
+        {
+          variant: 'copper',
+          symbol: 'Cu',
+          a_eam: 3.615,
+          eam_err: 0.0002,
+          eam_cite: 'LAMMPS with the Cu u3 embedded-atom potential',
+          eam_program: 'LAMMPS',
+          eam_version: 'LAMMPS 29 Sep 2021',
+          eam_settings: 'Cu_u3.eam, box/relax iso 0',
+          eam_fitted_to: 'the measured lattice constant of copper',
+        },
+      ],
+    });
+    const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: DFT });
+    expect(res.statusCode).toBe(200);
+    const second = fake.calls.find((c) => c.code.includes('box/relax'));
+    expect(second?.image).toContain('lammps');
+    // What the bench is handed carries the admission, not just the number.
+    const bench = fake.calls.at(-1);
+    const sent = await readFile(String(bench?.inputs?.[0]?.hostPath), 'utf8');
+    expect(sent).toContain('3.615');
+    expect(sent).toContain('the measured lattice constant of copper');
+  });
+
+  it('runs on without a second program when this machine has none', async () => {
+    const fake = await serve({
+      solved: [
+        {
+          variant: 'copper',
+          symbol: 'Cu',
+          a_coarse: 3.6404,
+          a_fine: 3.6411,
+          program: 'GPAW',
+          version: 'GPAW 22.8.0',
+          settings_coarse: 'coarse',
+          settings_fine: 'fine',
+          seconds: 290,
+        },
+      ],
+      relaxed: [],
+    });
+    const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: DFT });
+    expect(res.statusCode).toBe(200);
+    const sent = await readFile(String(fake.calls.at(-1)?.inputs?.[0]?.hostPath), 'utf8');
+    expect(sent).not.toContain('a_eam');
   });
 
   it('says so in plain words when the solver image is not there', async () => {

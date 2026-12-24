@@ -78,12 +78,12 @@ def a_computation():
         value=2.4903,
         err=0.0004,
         cite={
-            "cite": "the same solver on a coarser grid",
+            "cite": "Quantum ESPRESSO, the same crystal",
             "year": None,
             "kind": "computation",
             "locators": {
-                "program": "GPAW",
-                "version": "22.8.0",
+                "program": "Quantum ESPRESSO",
+                "version": "7.2",
                 "settings": "plane waves to 340 eV",
             },
         },
@@ -214,7 +214,7 @@ def test_a_closed_form_is_its_own_tier_between_the_world_and_another_program():
 def test_a_page_held_up_only_by_formulas_says_what_that_is_worth():
     data = report([("run", a_scene(a_variant(refs=[an_analytic_ref()])))])
     assert "says the bench is right about the world" in data["verdict"]
-    assert "solve what they claim to solve" in data["verdict"]
+    assert "solves what it claims to solve" in data["verdict"]
     assert "closed form" in html_of(data)
 
 
@@ -224,3 +224,76 @@ def test_a_closed_form_has_to_name_its_theory_to_be_counted():
     scene = a_scene(a_variant(refs=[bare]))
     assert cases_of(scene)[0]["missing"] == ["assumptions"]
     assert report([("run", scene)])["headline"]["against_theory"] == 0
+
+
+def a_self_ref(value=2.4902, err=0.0004, *, program="GPAW 22.8.0, PBE"):
+    return {
+        "kind": "computation",
+        "value": value,
+        "err": err,
+        "agrees": True,
+        "off": abs(2.4907 - value),
+        "room": 0.0016 + err,
+        "same_program": True,
+        "source": "the same solver on a coarser grid",
+        "cite": {
+            "cite": "the same solver on a coarser grid",
+            "year": None,
+            "kind": "computation",
+            "locators": {"program": program, "version": "22.8.0", "settings": "340 eV"},
+        },
+    }
+
+
+def test_the_same_solver_on_a_finer_grid_is_not_counted_as_another_program():
+    scene = a_scene(a_variant(refs=[a_self_ref()]))
+    case = cases_of(scene)[0]
+    assert case["same_program"] is True
+    assert case["worth"] == "the same solver"
+    head = report([("run", scene)])["headline"]
+    assert head["elsewhere"] == 0
+    assert (head["self_convergence"], head["settled"]) == (1, 1)
+
+
+def test_the_page_says_what_settling_on_a_finer_grid_is_worth():
+    data = report([("run", a_scene(a_variant(refs=[a_self_ref()])))])
+    assert "the arithmetic settling and not a second opinion" in data["verdict"]
+    assert "the same solver" in html_of(data)
+
+
+def a_fitted_ref(value=2.4907, *, agrees=True):
+    return {
+        "kind": "computation",
+        "value": value,
+        "err": 0.0005,
+        "agrees": agrees,
+        "off": abs(2.4907 - value),
+        "room": 0.0021,
+        "source": "LAMMPS with an embedded-atom potential",
+        "cite": {
+            "cite": "LAMMPS with an embedded-atom potential",
+            "year": None,
+            "kind": "computation",
+            "locators": {
+                "program": "LAMMPS",
+                "version": "29 Sep 2021",
+                "settings": "Ni_u3.eam, box/relax",
+                "fitted_to": "the measured lattice constant of nickel",
+            },
+        },
+    }
+
+
+def test_a_program_fitted_to_the_number_is_counted_for_nothing():
+    scene = a_scene(a_variant(refs=[a_fitted_ref()]))
+    case = cases_of(scene)[0]
+    assert case["worth"] == "fitted to this number"
+    head = report([("run", scene)])["headline"]
+    assert (head["fitted"], head["elsewhere"]) == (1, 0)
+
+
+def test_the_page_says_why_a_fit_agreeing_proves_nothing():
+    data = report([("run", a_scene(a_variant(refs=[a_fitted_ref()])))])
+    assert "1 comparison is against a program that was fitted" in data["verdict"]
+    assert "counted for nothing" in data["verdict"]
+    assert "fitted to this number" in html_of(data)

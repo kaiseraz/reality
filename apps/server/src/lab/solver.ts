@@ -198,6 +198,168 @@ function solverReason(stderr: string, status: string): string {
 }
 
 /* ---------------------------------------------------------------------------------------------
+ * A second program on the same crystal, with physics of another kind.
+ *
+ * Density-functional theory works the electrons out from the start. An embedded-atom potential
+ * does nothing of the sort: it is a fitted function of where the atoms are, and it relaxes the
+ * box until the forces vanish. Two programs that different landing on the same spacing is worth
+ * something — except that the potential was fitted to the measured lattice constant of the very
+ * metal it is being asked about. So the run says so, in the source it hands the bench, and the
+ * bench counts its agreement for nothing. A fit that cannot reproduce what it was tuned on is
+ * the interesting case, and that one the bench does report.
+ * ------------------------------------------------------------------------------------------- */
+
+/** The image the molecular-dynamics program lives in; the tag is the instrument's own. */
+export const LAMMPS_IMAGE = process.env.LAMMPS_IMAGE || 'reality-instrument-lammps:9549e83879d3';
+
+/**
+ * The shipped potential per metal, and what each was fitted to. Only metals with a potential in
+ * the image are offered: lead has none here, and the bench is simply told nothing about it
+ * rather than being handed a number from somewhere else.
+ */
+const EAM: Record<string, { file: string; style: string; cite: string }> = {
+  Al: {
+    file: 'Al_jnp.eam',
+    style: 'eam',
+    cite: 'LAMMPS with the Al embedded-atom potential of Jacobsen, Norskov and Puska',
+  },
+  Ni: { file: 'Ni_u3.eam', style: 'eam', cite: 'LAMMPS with the Ni u3 embedded-atom potential' },
+  Cu: { file: 'Cu_u3.eam', style: 'eam', cite: 'LAMMPS with the Cu u3 embedded-atom potential' },
+  Pd: { file: 'Pd_u3.eam', style: 'eam', cite: 'LAMMPS with the Pd u3 embedded-atom potential' },
+  Ag: { file: 'Ag_u3.eam', style: 'eam', cite: 'LAMMPS with the Ag u3 embedded-atom potential' },
+  Au: { file: 'Au_u3.eam', style: 'eam', cite: 'LAMMPS with the Au u3 embedded-atom potential' },
+};
+
+export interface RelaxedCrystal {
+  variant: string;
+  symbol: string;
+  a_eam: number;
+  eam_err: number;
+  eam_cite: string;
+  eam_program: string;
+  eam_version: string;
+  eam_settings: string;
+  eam_fitted_to: string;
+}
+
+/** Runs in the potential's image: values in, numbers out, and nothing of the caller's is run. */
+const EAM_CODE = String.raw`
+import json, os, re, subprocess, sys, tempfile
+
+with open("/input/relax.json", encoding="utf-8") as fh:
+    ask = json.load(fh)
+
+SCRIPT = """
+units           metal
+boundary        p p p
+atom_style      atomic
+lattice         fcc {start}
+region          box block 0 1 0 1 0 1
+create_box      1 box
+create_atoms    1 box
+pair_style      {style}
+pair_coeff      1 1 /usr/share/lammps/potentials/{file}
+neighbor        1.0 bin
+fix             relax all box/relax iso 0.0 vmax 0.001
+min_style       cg
+minimize        {tol} {tol} 20000 200000
+variable        a equal lx
+print           "RESULT a=$a"
+"""
+
+
+def relaxed(item, tol):
+    """The lattice constant the potential settles on, with the box free to breathe."""
+    text = SCRIPT.format(start=item["start"], style=item["style"], file=item["file"], tol=tol)
+    with tempfile.NamedTemporaryFile("w", suffix=".in", delete=False, encoding="utf-8") as fh:
+        fh.write(text)
+        path = fh.name
+    run = subprocess.run(
+        ["lmp", "-in", path, "-log", "none"], capture_output=True, text=True, timeout=600
+    )
+    os.unlink(path)
+    if run.returncode != 0:
+        raise RuntimeError((run.stderr or run.stdout).strip()[-400:])
+    found = re.search(r"RESULT a=([0-9.eE+-]+)", run.stdout)
+    if not found:
+        raise RuntimeError("the program printed no lattice constant")
+    version = re.search(r"LAMMPS (([^)]+))", run.stdout)
+    return float(found.group(1)), (version.group(1) if version else "unstated")
+
+
+out = []
+for item in ask["variants"]:
+    try:
+        # Twice over, with the minimiser held to two different tolerances. What they differ by is
+        # the numerical error of the relaxation, and it goes into the error range.
+        loose, version = relaxed(item, "1e-12")
+        tight, _ = relaxed(item, "1e-25")
+    except Exception as e:  # one metal failing must not take the rest of the run with it
+        print(json.dumps({"skipped": item["variant"], "why": str(e)}), file=sys.stderr)
+        continue
+    out.append({
+        "variant": item["variant"],
+        "symbol": item["symbol"],
+        "a_eam": round(tight, 5),
+        "eam_err": round(max(abs(tight - loose), 1e-4), 5),
+        "eam_cite": item["cite"],
+        "eam_program": "LAMMPS, an embedded-atom potential relaxed with a free box",
+        "eam_version": "LAMMPS %s" % version,
+        "eam_settings": "%s, pair_style %s, fcc cell of four atoms, box/relax iso 0, "
+        "conjugate gradients" % (item["file"], item["style"]),
+        "eam_fitted_to": item["fitted_to"],
+    })
+
+print(json.dumps({"relaxed": out}))
+`;
+
+/** The relaxation is seconds of work, not minutes: a four-atom cell and a fitted function. */
+const EAM_LIMITS = { timeoutMs: 300_000, memoryMb: 2048, cpus: 1 };
+
+/**
+ * Relaxes every metal the image has a potential for. Metals it has none for are left out rather
+ * than guessed at, and a program that is not on this machine means no second opinion at all —
+ * never a quieter page.
+ */
+export async function relaxFcc(
+  runner: Pick<DockerRunner, 'run' | 'imageExists'>,
+  names: readonly string[],
+  write: (name: string, text: string) => Promise<string>,
+): Promise<RelaxedCrystal[]> {
+  const variants = names
+    .map((name) => ({ name, symbol: SYMBOL[name.trim().toLowerCase()] ?? '' }))
+    .filter((v) => EAM[v.symbol])
+    .map(({ name, symbol }) => ({
+      variant: name,
+      symbol,
+      start: START[symbol],
+      ...EAM[symbol],
+      fitted_to: `the measured lattice constant of ${name}`,
+    }));
+  if (!variants.length) return [];
+  if (!(await runner.imageExists(LAMMPS_IMAGE))) return [];
+
+  const path = await write('relax.json', JSON.stringify({ variants }));
+  const result = await runner.run({
+    code: EAM_CODE,
+    inputs: [{ name: 'relax.json', hostPath: path }],
+    image: LAMMPS_IMAGE,
+    limits: EAM_LIMITS,
+  });
+  try {
+    if (result.status !== 'succeeded') return [];
+    const last = result.stdout.trim().split('\n').at(-1) ?? '';
+    const parsed = JSON.parse(last) as { relaxed?: RelaxedCrystal[] };
+    return parsed.relaxed ?? [];
+  } catch {
+    // A second opinion that cannot be read is no second opinion. The run goes on without it.
+    return [];
+  } finally {
+    await result.cleanup();
+  }
+}
+
+/* ---------------------------------------------------------------------------------------------
  * The second solver: a beam, solved as a solid.
  *
  * The structures lab already computes a part by finite elements for a bot. The bench asks it the

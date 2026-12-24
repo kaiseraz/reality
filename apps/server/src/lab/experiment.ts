@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { mediaTypeOf } from '../artifacts/file-store.ts';
 import type { DockerRunner } from '../sandbox/docker-runner.ts';
 import { PROVEBENCH_IMAGE } from './provebench.ts';
-import { SolverRefused, solveBeams, solveFcc } from './solver.ts';
+import { SolverRefused, relaxFcc, solveBeams, solveFcc } from './solver.ts';
 
 /**
  * Experiments a person starts from the lab page: a question, a guess, and the variants to
@@ -362,11 +362,16 @@ async function start(
         solver === 'gpaw'
           ? await solveFcc(deps.runner, names, keep)
           : await solveBeams(deps.runner, body.variants, keep);
+      // A second program of a different kind, where this machine has one. It is an extra, not a
+      // requirement: a run without it loses a comparison, never a number.
+      const second = solver === 'gpaw' ? await relaxFcc(deps.runner, names, keep) : [];
       asked = {
         ...body,
         variants: body.variants.map((v) => {
-          const got = solved.find((s) => s.variant === String(v.name ?? '').trim());
-          return got ? { ...v, ...got } : v;
+          const name = String(v.name ?? '').trim();
+          const got = solved.find((s) => s.variant === name);
+          const also = second.find((s) => s.variant === name);
+          return { ...v, ...(got ?? {}), ...(also ?? {}) };
         }),
       };
     } catch (e) {

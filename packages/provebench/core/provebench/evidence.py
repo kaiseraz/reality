@@ -43,6 +43,13 @@ MEASURED_OF = ("instrument", "when")
 #: anything if somebody else can run the same program the same way and get it again.
 COMPUTED_OF = ("program", "version", "settings")
 
+#: What a program that was fitted has to admit about itself. An empirical potential tuned to a
+#: measured lattice constant cannot be evidence for that lattice constant: it would be the
+#: measurement coming back around wearing a program's name. The bench can only say so if the
+#: source says what the program was fitted to, so there is a place to say it. It is never
+#: required — most programs are fitted to nothing in particular — and it is never ignored.
+FITTED_OF = ("fitted_to",)
+
 #: What a closed form has to say about itself. A formula is exact about the model it belongs to
 #: and silent about the world, so it has to name the theory and what that theory throws away.
 ANALYTIC_OF = ("theory", "assumptions")
@@ -104,7 +111,7 @@ class Source:
         bits = [self.cite]
         if self.year:
             bits.append(f"({self.year})")
-        for k in (*LOCATORS, *MEASURED_OF, *COMPUTED_OF, *ANALYTIC_OF):
+        for k in (*LOCATORS, *MEASURED_OF, *COMPUTED_OF, *ANALYTIC_OF, *FITTED_OF):
             v = self.locators.get(k)
             if v:
                 bits.append(f"{k}: {v}")
@@ -125,7 +132,7 @@ class Source:
 
 def source(cite: str, *, year: int | None = None, kind: str = "literature", note: str = "", **locators) -> Source:
     """`source("Kittel ...", year=2005, isbn="...", page="table 2.3")` — keywords are locators."""
-    known = (*LOCATORS, *MEASURED_OF, *COMPUTED_OF, *ANALYTIC_OF)
+    known = (*LOCATORS, *MEASURED_OF, *COMPUTED_OF, *ANALYTIC_OF, *FITTED_OF)
     unknown = [k for k in locators if k not in known]
     if unknown:
         raise ValueError("A source is looked up by " + ", ".join(known) + f", not by {unknown[0]}.")
@@ -144,7 +151,7 @@ def as_source(what, **kw) -> Source:
             year=_year(d.pop("year", None)),
             kind=str(d.pop("kind", "literature") or "literature"),
             note=str(d.pop("note", "") or ""),
-            **{k: v for k, v in d.items() if k in (*LOCATORS, *MEASURED_OF, *COMPUTED_OF, *ANALYTIC_OF) and v},
+            **{k: v for k, v in d.items() if k in (*LOCATORS, *MEASURED_OF, *COMPUTED_OF, *ANALYTIC_OF, *FITTED_OF) and v},
         )
     return source(str(what or ""), **kw)
 

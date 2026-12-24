@@ -264,3 +264,75 @@ def test_a_closed_form_given_as_bare_prose_is_refused():
     # The words alone say nothing about which theory it is, or what that theory throws away.
     with pytest.raises(ValueError, match="has to name its theory and assumptions"):
         v.from_theory(3.8, source="Euler-Bernoulli, FL³/3EI")
+
+
+def test_a_solver_agreeing_with_itself_is_not_a_second_program():
+    bench = Bench("A beam", "the deflection of a clamped beam")
+    exp = Experiment(
+        bench, "run", question="q?", hypothesis="h", measures="deflection", unit="mm", best="min",
+    )
+    v = exp.variant("slender", {})
+    v.twice(
+        3.8043, 3.8170,
+        method_a="a solid in tetrahedra", method_b="beam theory with shear",
+        model_a="CalculiX 2.20, second-order tetrahedra",
+        model_b="Timoshenko beam theory", err=0.0096,
+    )
+    v.computed_elsewhere(
+        3.8031, err=0.0012,
+        source={
+            "cite": "the same solver on a coarser mesh", "kind": "computation",
+            "program": "CalculiX 2.20, second-order tetrahedra",
+            "version": "ccx 2.20", "settings": "mesh 8 mm",
+        },
+    )
+    one = exp.conclude()["variants"][0]
+    assert one["compared"][0]["same_program"] is True
+    assert "arithmetic settling" in one["why"]
+    assert "Another program" not in one["why"]
+
+
+def test_a_different_program_still_counts_as_one():
+    bench = Bench("A metal", "the spacing of a metal")
+    exp = Experiment(bench, "run", question="q?", hypothesis="h", measures="spacing", unit="Å")
+    v = exp.variant("copper", {})
+    v.twice(
+        2.556, 2.556,
+        method_a="plane waves", method_b="X-ray diffraction",
+        model_a="GPAW 22.8.0, PBE", model_b="X-ray diffraction", err=0.002,
+    )
+    v.computed_elsewhere(
+        2.557, err=0.002,
+        source={
+            "cite": "an embedded-atom potential", "kind": "computation",
+            "program": "LAMMPS 29Sep2021", "version": "29Sep2021", "settings": "Cu_u3.eam",
+        },
+    )
+    one = exp.conclude()["variants"][0]
+    assert one["compared"][0]["same_program"] is False
+    assert "Another program got the same number" in one["why"]
+
+
+def test_a_program_fitted_to_the_very_number_is_told_its_agreement_is_worth_nothing():
+    bench = Bench("A metal", "the spacing of a metal")
+    exp = Experiment(bench, "run", question="q?", hypothesis="h", measures="spacing", unit="Å")
+    v = exp.variant("copper", {})
+    v.twice(
+        2.5562, 2.5560,
+        method_a="plane waves", method_b="X-ray diffraction",
+        model_a="GPAW 22.8.0, PBE", model_b="X-ray diffraction", err=0.003,
+    )
+    v.computed_elsewhere(
+        2.5562, err=0.0005,
+        source={
+            "cite": "LAMMPS with an embedded-atom potential", "kind": "computation",
+            "program": "LAMMPS", "version": "29 Sep 2021", "settings": "Cu_u3.eam, box/relax",
+            "fitted_to": "the measured lattice constant of copper",
+        },
+    )
+    one = exp.conclude()["variants"][0]
+    assert one["compared"][0]["fitted"] is True
+    assert "worth nothing here" in one["why"]
+    assert "wearing a program's name" in one["why"]
+    assert "Another program got the same number" not in one["why"]
+
