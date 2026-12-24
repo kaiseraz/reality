@@ -14,6 +14,12 @@ const SPECS = {
     solver: 'gpaw',
     fields: [],
   },
+  beam_fem: {
+    id: 'beam_fem',
+    title: 'A steel beam against the theory that built it',
+    solver: 'fem',
+    fields: [],
+  },
 };
 const PAGE = {
   format: 'provebench.validation/1',
@@ -22,6 +28,19 @@ const PAGE = {
   headline: { cases: 9, against_world: 7, agree: 6, elsewhere: 2 },
   notes: [],
   runs: [],
+};
+/** What the structures engine writes when it has solved a beam on two meshes. */
+const BEAM_SUMMARY = {
+  shape: 'beam',
+  E_MPa: 210000,
+  nu: 0.3,
+  nodes: 13241,
+  mesh_mm: 5,
+  coarse_mesh_mm: 8,
+  fem_displacement_mm: 3.804341,
+  coarse_displacement_mm: 3.80313,
+  solve_s: 9.6,
+  versions: { calculix: '2.20', freecad: '0.20.2' },
 };
 const SUMMARY = {
   title: 'Which alloy resists compression best?',
@@ -48,16 +67,23 @@ function fakeRunner(
       const dir = await mkdtemp(join(tmpdir(), 'fake-exp-'));
       const asksForSpecs = req.code.includes('SPECS');
       const isSolver = req.code.includes('EquationOfState');
+      const isBeam = req.code.includes('ccxtools');
       const isPage = req.code.includes('provebench.validation');
       const names = fail
         ? []
         : isPage
           ? ['validation.html']
-          : asksForSpecs || isSolver
-            ? []
-            : ['scene.json', 'checks.json', 'cell.cif'];
+          : isBeam
+            ? ['summary.json']
+            : asksForSpecs || isSolver
+              ? []
+              : ['scene.json', 'checks.json', 'cell.cif'];
       for (const name of names) {
-        const body = isPage ? '<!DOCTYPE html><h1>Validation</h1>' : `{"${name}": true}`;
+        const body = isPage
+          ? '<!DOCTYPE html><h1>Validation</h1>'
+          : isBeam
+            ? JSON.stringify(BEAM_SUMMARY)
+            : `{"${name}": true}`;
         await writeFile(join(dir, name), body, 'utf8');
       }
       return {
@@ -237,6 +263,13 @@ describe('a recipe the bench cannot answer alone', () => {
   let app: FastifyInstance;
   let dir: string;
 
+  const BEAM = {
+    recipe: 'beam_fem',
+    question: 'Does a solid-element solver get a beam right?',
+    hypothesis: 'It lands on beam theory',
+    variants: [{ name: 'slender', length_mm: 400, width_mm: 20, height_mm: 20, force_N: 500 }],
+  };
+
   const DFT = {
     recipe: 'fcc_dft',
     question: 'Does quantum mechanics get the spacing right?',
@@ -290,6 +323,45 @@ describe('a recipe the bench cannot answer alone', () => {
     const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: DFT });
     expect(res.statusCode).toBe(422);
     expect(res.json().message).toContain('not on this machine');
+  });
+
+  it('solves a beam in the structures image and hands the deflection to the bench', async () => {
+    const fake = await serve({});
+    const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: BEAM });
+    expect(res.statusCode).toBe(200);
+    const solved = fake.calls.find((c) => c.code.includes('ccxtools'));
+    expect(solved?.image).toContain('fem');
+    // The beam goes to the solver as values; the bench is asked afterwards, in its own image.
+    expect(solved?.code).toMatch(/length_mm[^0-9]*400/);
+    const bench = fake.calls.at(-1);
+    expect(bench?.image).not.toContain('fem');
+    expect(bench?.inputs?.[0]?.name).toBe('run.json');
+  });
+
+  it('refuses a block that is too stubby to be a beam', async () => {
+    await serve({});
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/lab/experiments',
+      payload: {
+        ...BEAM,
+        variants: [{ name: 'a block', length_mm: 40, width_mm: 20, height_mm: 40, force_N: 500 }],
+      },
+    });
+    expect(res.statusCode).toBe(422);
+    expect(res.json().message).toContain('a block');
+    expect(res.json().message).toContain('not a beam');
+  });
+
+  it('says so when a beam is missing a measurement of itself', async () => {
+    await serve({});
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/lab/experiments',
+      payload: { ...BEAM, variants: [{ name: 'half a beam', length_mm: 400, width_mm: 20 }] },
+    });
+    expect(res.statusCode).toBe(422);
+    expect(res.json().message).toContain('height mm');
   });
 
   it('refuses a crystal the solver has no datasets for', async () => {

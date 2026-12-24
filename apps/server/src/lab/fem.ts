@@ -424,6 +424,22 @@ dev_s = None if ref["stress"] is None else (fine["stress"] - ref["stress"]) / re
 dev_d = None if ref["disp"] is None else (fine["disp"] - ref["disp"]) / ref["disp"] * 100
 ok = sf >= P["required_safety_factor"] and (P.get("max_displacement_mm") is None or fine["max_displacement_mm"] <= P["max_displacement_mm"])
 rf_mag = None if rf is None else math.sqrt(sum(v * v for v in rf))
+def versions():
+    """Which programs actually produced this, in their own words. A number is only repeatable
+    when it says what solved it."""
+    import subprocess
+    got = {}
+    try:
+        got["calculix"] = subprocess.run(["ccx", "-v"], capture_output=True, text=True,
+                                         timeout=20).stdout.split()[-1]
+    except Exception:
+        got["calculix"] = "unstated"
+    try:
+        got["freecad"] = ".".join(FreeCAD.Version()[:3])
+    except Exception:
+        got["freecad"] = "unstated"
+    return got
+
 out = {
     "shape": S, "material": P["material"] if isinstance(P["material"], str) else "custom",
     "E_MPa": E, "nu": NU, "density_kg_m3": RHO, "yield_MPa": YIELD,
@@ -437,8 +453,12 @@ out = {
     "fem_displacement_mm": fine["disp"], "reference_displacement_mm": ref["disp"], "displacement_compared": ref["disp_where"],
     "displacement_deviation_pct": dev_d,
     "coarse_stress_MPa": coarse["stress"], "convergence_pct": conv, "stress_convergence_pct": stress_conv,
+    # The coarse mesh's own compared displacement: what the bench needs to say how far the
+    # answer still moves with the mesh, rather than taking a percentage on trust.
+    "coarse_displacement_mm": coarse["disp"], "coarse_max_displacement_mm": coarse["max_displacement_mm"],
     "applied_load_N": ref["applied"], "reaction_N": rf_mag, "reaction_vector_N": rf,
     "volume_mm3": ref["volume"], "mass_kg": mass, "design_ok": bool(ok), "solve_s": time.time() - t0,
+    "versions": versions(),
 }
 if S == "part":
     bb = PART.BoundBox

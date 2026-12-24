@@ -176,3 +176,48 @@ def test_the_dft_recipe_takes_four_metals_at_most(tmp_path):
             },
             str(tmp_path),
         )
+
+
+BEAM = {
+    "name": "slender 400x20x20",
+    "length_mm": 400, "width_mm": 20, "height_mm": 20, "force_N": 500,
+    "E_MPa": 210000, "nu": 0.3,
+    "fem_displacement_mm": 3.804341, "coarse_displacement_mm": 3.803130,
+    "nodes": 13241, "mesh_mm": 5.0, "solve_s": 9.6,
+    "program": "CalculiX 2.20, linear static, second-order tetrahedra",
+    "version": "ccx 2.20, FreeCAD 0.20.2",
+    "settings": "mesh 5.0 mm", "settings_coarse": "the same beam on a 8.0 mm mesh",
+}
+
+
+def test_the_beam_recipe_works_both_formulas_out_itself(tmp_path):
+    scene, result = run_recipe({"recipe": "beam_fem", "variants": [BEAM]}, str(tmp_path))
+    one = result["variants"][0]
+    kinds = {c["kind"]: c for c in one["compared"]}
+    # FL³/3EI with I = 20·20³/12: the bench computes it, it is not handed in.
+    assert round(kinds["analytic"]["value"], 4) == 3.8095
+    assert kinds["analytic"]["cite"]["locators"]["theory"] == "Euler-Bernoulli beam theory"
+    assert kinds["computation"]["value"] == BEAM["coarse_displacement_mm"]
+    assert one["status"] == "right for the model"
+    # Nothing was measured, so nothing may be called known.
+    assert result["calibrated"] is False
+    assert result["candidates"] == []
+
+
+def test_the_beam_recipe_gives_the_old_formula_the_error_its_assumptions_are_worth(tmp_path):
+    # A stubby beam: Euler-Bernoulli drops shear, which is worth about (h/L)² of the answer.
+    stocky = {**BEAM, "name": "stocky", "length_mm": 120, "height_mm": 40,
+              "fem_displacement_mm": 0.014165, "coarse_displacement_mm": 0.014145}
+    scene, result = run_recipe({"recipe": "beam_fem", "variants": [stocky]}, str(tmp_path))
+    kinds = {c["kind"]: c for c in result["variants"][0]["compared"]}
+    assert kinds["analytic"]["err"] == pytest.approx(kinds["analytic"]["value"] * (40 / 120) ** 2)
+    assert kinds["analytic"]["agrees"] is True
+    assert result["variants"][0]["status"] == "right for the model"
+
+
+def test_the_beam_recipe_refuses_numbers_that_were_typed_in(tmp_path):
+    with pytest.raises(ValueError, match="answered by the solver first"):
+        run_recipe(
+            {"recipe": "beam_fem", "variants": [{"name": "a beam", "length_mm": 400}]},
+            str(tmp_path),
+        )

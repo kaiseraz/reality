@@ -199,3 +199,68 @@ def test_nothing_to_conclude_without_a_measurement():
         exp.conclude()
     with pytest.raises(ValueError):
         exp.variant("A")
+
+
+def test_a_closed_form_shows_the_solver_right_without_making_it_known():
+    bench = Bench("A beam", "the deflection of a clamped beam")
+    exp = Experiment(
+        bench, "run", question="Does the solver get a beam right?",
+        hypothesis="it lands on beam theory", measures="deflection", unit="mm", best="min",
+    )
+    v = exp.variant("slender", {})
+    v.twice(
+        3.8043, 3.8170,
+        method_a="a solid in tetrahedra, solved for its displacements",
+        method_b="beam theory with shear",
+        model_a="CalculiX 2.20", model_b="Timoshenko beam theory", err=0.0096,
+    )
+    v.from_theory(
+        3.8095, err=0.0095,
+        source={
+            "cite": "Euler-Bernoulli, FL³/3EI", "kind": "analytic",
+            "theory": "Euler-Bernoulli beam theory", "assumptions": "slender, no shear",
+        },
+    )
+    got = exp.conclude()
+    one = got["variants"][0]
+    assert one["status"] == "right for the model"
+    assert "silent about the world" in one["why"]
+    # A formula is not the world: nothing here may be called known or calibrated.
+    assert got["calibrated"] is False
+    assert got["candidates"] == []
+    assert got["off_theory"] == []
+
+
+def test_a_number_that_misses_its_own_closed_form_is_a_question_about_the_method():
+    bench = Bench("A beam", "the deflection of a clamped beam")
+    exp = Experiment(
+        bench, "run", question="Does the solver get a beam right?",
+        hypothesis="it lands on beam theory", measures="deflection", unit="mm", best="min",
+    )
+    v = exp.variant("wrong", {})
+    v.twice(
+        1.90, 1.91,
+        method_a="a solid in tetrahedra", method_b="beam theory with shear",
+        model_a="CalculiX 2.20", model_b="Timoshenko beam theory", err=0.01,
+    )
+    v.from_theory(
+        3.81, err=0.01,
+        source={
+            "cite": "Euler-Bernoulli, FL³/3EI", "kind": "analytic",
+            "theory": "Euler-Bernoulli beam theory", "assumptions": "slender, no shear",
+        },
+    )
+    got = exp.conclude()
+    assert got["variants"][0]["status"] == "misses the closed form"
+    assert got["off_theory"] == ["wrong"]
+    assert got["disagreements"] == []
+    assert "not about the world" in got["variants"][0]["why"]
+
+
+def test_a_closed_form_given_as_bare_prose_is_refused():
+    bench = Bench("A beam", "the deflection of a clamped beam")
+    exp = Experiment(bench, "run", question="q?", hypothesis="h", measures="deflection", unit="mm")
+    v = exp.variant("slender", {})
+    # The words alone say nothing about which theory it is, or what that theory throws away.
+    with pytest.raises(ValueError, match="has to name its theory and assumptions"):
+        v.from_theory(3.8, source="Euler-Bernoulli, FL³/3EI")

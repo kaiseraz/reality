@@ -43,6 +43,10 @@ MEASURED_OF = ("instrument", "when")
 #: anything if somebody else can run the same program the same way and get it again.
 COMPUTED_OF = ("program", "version", "settings")
 
+#: What a closed form has to say about itself. A formula is exact about the model it belongs to
+#: and silent about the world, so it has to name the theory and what that theory throws away.
+ANALYTIC_OF = ("theory", "assumptions")
+
 
 @dataclass(frozen=True)
 class Source:
@@ -57,8 +61,10 @@ class Source:
     def __post_init__(self):
         if not str(self.cite).strip():
             raise ValueError("A source starts with the words to look it up by.")
-        if self.kind not in ("literature", "measurement", "computation"):
-            raise ValueError('A source is "literature", "measurement" or "computation".')
+        if self.kind not in ("literature", "measurement", "computation", "analytic"):
+            raise ValueError(
+                'A source is "literature", "measurement", "computation" or "analytic".'
+            )
         if self.kind == "literature":
             if not self.year:
                 raise ValueError(f'"{self.cite}" needs the year it was published.')
@@ -76,6 +82,14 @@ class Source:
                     + " and ".join(missing)
                     + " it was measured."
                 )
+        elif self.kind == "analytic":
+            missing = [k for k in ANALYTIC_OF if not self.locators.get(k)]
+            if missing:
+                raise ValueError(
+                    f'"{self.cite}" is a closed form, so it has to name its '
+                    + " and ".join(missing)
+                    + ": it is exact about a model, not about the world."
+                )
         else:
             missing = [k for k in COMPUTED_OF if not self.locators.get(k)]
             if missing:
@@ -90,7 +104,7 @@ class Source:
         bits = [self.cite]
         if self.year:
             bits.append(f"({self.year})")
-        for k in (*LOCATORS, *MEASURED_OF, *COMPUTED_OF):
+        for k in (*LOCATORS, *MEASURED_OF, *COMPUTED_OF, *ANALYTIC_OF):
             v = self.locators.get(k)
             if v:
                 bits.append(f"{k}: {v}")
@@ -111,7 +125,7 @@ class Source:
 
 def source(cite: str, *, year: int | None = None, kind: str = "literature", note: str = "", **locators) -> Source:
     """`source("Kittel ...", year=2005, isbn="...", page="table 2.3")` — keywords are locators."""
-    known = (*LOCATORS, *MEASURED_OF, *COMPUTED_OF)
+    known = (*LOCATORS, *MEASURED_OF, *COMPUTED_OF, *ANALYTIC_OF)
     unknown = [k for k in locators if k not in known]
     if unknown:
         raise ValueError("A source is looked up by " + ", ".join(known) + f", not by {unknown[0]}.")
@@ -130,7 +144,7 @@ def as_source(what, **kw) -> Source:
             year=_year(d.pop("year", None)),
             kind=str(d.pop("kind", "literature") or "literature"),
             note=str(d.pop("note", "") or ""),
-            **{k: v for k, v in d.items() if k in (*LOCATORS, *MEASURED_OF, *COMPUTED_OF) and v},
+            **{k: v for k, v in d.items() if k in (*LOCATORS, *MEASURED_OF, *COMPUTED_OF, *ANALYTIC_OF) and v},
         )
     return source(str(what or ""), **kw)
 

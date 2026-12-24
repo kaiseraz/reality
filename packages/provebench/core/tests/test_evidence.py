@@ -197,3 +197,17 @@ def test_a_computed_value_is_not_a_published_one(tmp_path):
     assert "not the world agreeing" in row["why"]
     with pytest.raises(ValueError, match="which program"):
         v.computed_elsewhere(2.57, source={"cite": "somebody's spreadsheet", "year": 2024, "page": "3"})
+
+
+def test_a_closed_form_has_to_name_its_theory_and_what_it_assumes():
+    with pytest.raises(ValueError, match="closed form"):
+        source("FL³/3EI", kind="analytic", theory="Euler-Bernoulli beam theory")
+    got = source(
+        "FL³/3EI",
+        kind="analytic",
+        theory="Euler-Bernoulli beam theory",
+        assumptions="slender, no shear",
+    )
+    assert got.kind == "analytic"
+    assert "theory: Euler-Bernoulli beam theory" in got.text
+    assert "assumptions: slender, no shear" in got.text

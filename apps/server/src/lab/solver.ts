@@ -1,4 +1,7 @@
+import { readFile } from 'node:fs/promises';
 import type { DockerRunner } from '../sandbox/docker-runner.ts';
+import { buildLabCode } from './engines.ts';
+import { FEM_ENGINE, FEM_IMAGE } from './fem.ts';
 
 /**
  * A real solver in front of the bench.
@@ -192,4 +195,147 @@ function solverReason(stderr: string, status: string): string {
   }
   const tail = stderr.trim().split('\n').slice(-2).join(' ').slice(0, 300);
   return `The solver ${status}${tail ? `: ${tail}` : '.'}`;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * The second solver: a beam, solved as a solid.
+ *
+ * The structures lab already computes a part by finite elements for a bot. The bench asks it the
+ * same question a textbook asks, and then checks the answer against the textbook itself. Nothing
+ * of beam theory reaches the solver: it meshes a block, clamps one end, pushes on the other and
+ * solves for displacements. What comes back is the deflection on two meshes, the material it
+ * used, and which programs did it.
+ * ------------------------------------------------------------------------------------------- */
+
+/** A beam as the form asks for it. Everything in millimetres and newtons. */
+export interface AskedBeam {
+  name: string;
+  length_mm: number;
+  width_mm: number;
+  height_mm: number;
+  force_N: number;
+  material?: string;
+}
+
+export interface SolvedBeam {
+  variant: string;
+  length_mm: number;
+  width_mm: number;
+  height_mm: number;
+  force_N: number;
+  fem_displacement_mm: number;
+  coarse_displacement_mm: number;
+  E_MPa: number;
+  nu: number;
+  nodes: number;
+  mesh_mm: number;
+  solve_s: number;
+  program: string;
+  version: string;
+  settings: string;
+  settings_coarse: string;
+}
+
+/** A beam has to be a beam: four times as long as it is deep, or theory has nothing to say. */
+const SLENDEST = 2;
+
+function askedBeam(row: Record<string, unknown>): AskedBeam {
+  const name = String(row.name ?? '').trim();
+  if (!name) throw new SolverRefused('Every beam needs a name.');
+  const num = (key: string): number => {
+    const got = Number(row[key]);
+    if (!Number.isFinite(got) || got <= 0) {
+      throw new SolverRefused(`${name} needs a ${key.replace(/_/g, ' ')} greater than zero.`);
+    }
+    return got;
+  };
+  const beam = {
+    name,
+    length_mm: num('length_mm'),
+    width_mm: num('width_mm'),
+    height_mm: num('height_mm'),
+    force_N: num('force_N'),
+    material: String(row.material ?? 'steel_s355'),
+  };
+  if (beam.length_mm < SLENDEST * beam.height_mm) {
+    throw new SolverRefused(
+      `${name} is ${beam.length_mm} mm long and ${beam.height_mm} mm deep, which is a block, ` +
+        'not a beam. Beam theory has nothing to say about it, so there would be nothing to hold ' +
+        'the solver against.',
+    );
+  }
+  return beam;
+}
+
+export async function solveBeams(
+  runner: Pick<DockerRunner, 'run' | 'imageExists'>,
+  rows: readonly Record<string, unknown>[],
+  write: (name: string, text: string) => Promise<string>,
+): Promise<SolvedBeam[]> {
+  const beams = rows.map(askedBeam);
+  if (!(await runner.imageExists(FEM_IMAGE))) {
+    throw new SolverRefused(
+      `The structures image ${FEM_IMAGE} is not on this machine, so no beam can be solved here.`,
+    );
+  }
+  const solved: SolvedBeam[] = [];
+  for (const beam of beams) {
+    // One beam, one container: the engine solves a single shape, on two meshes, by itself.
+    const built = buildLabCode(FEM_ENGINE, {
+      shape: 'beam',
+      length_mm: beam.length_mm,
+      width_mm: beam.width_mm,
+      height_mm: beam.height_mm,
+      force_N: beam.force_N,
+      material: beam.material,
+    });
+    if ('error' in built) throw new SolverRefused(`${beam.name}: ${built.error}`);
+    const result = await runner.run({
+      code: built.code,
+      image: FEM_IMAGE,
+      limits: { timeoutMs: 900_000, memoryMb: 3072, cpus: 2, ...FEM_ENGINE.limits },
+    });
+    try {
+      if (result.status !== 'succeeded') {
+        throw new SolverRefused(solverReason(result.stderr, result.status));
+      }
+      const file = result.outputs.find((o) => o.name === 'summary.json');
+      if (!file) throw new SolverRefused(`${beam.name}: the solver wrote no summary.`);
+      const got = JSON.parse(await readFile(file.path, 'utf8')) as Record<string, number> & {
+        versions?: Record<string, string>;
+      };
+      const need = (key: string): number => {
+        const value = Number(got[key]);
+        if (!Number.isFinite(value)) {
+          throw new SolverRefused(`${beam.name}: the solver said nothing about ${key}.`);
+        }
+        return value;
+      };
+      const calculix = got.versions?.calculix ?? 'unstated';
+      solved.push({
+        variant: beam.name,
+        length_mm: beam.length_mm,
+        width_mm: beam.width_mm,
+        height_mm: beam.height_mm,
+        force_N: beam.force_N,
+        fem_displacement_mm: need('fem_displacement_mm'),
+        coarse_displacement_mm: need('coarse_displacement_mm'),
+        E_MPa: need('E_MPa'),
+        nu: need('nu'),
+        nodes: need('nodes'),
+        mesh_mm: need('mesh_mm'),
+        solve_s: need('solve_s'),
+        program:
+          `CalculiX ${calculix}, linear static, small strains, linear-elastic, ` +
+          'second-order tetrahedra meshed by Gmsh',
+        version: `ccx ${calculix}, FreeCAD ${got.versions?.freecad ?? 'unstated'}`,
+        settings: `clamped at one end, ${beam.force_N} N down at the free end, mesh ${need('mesh_mm')} mm, ${need('nodes')} nodes`,
+        settings_coarse: `the same beam on a ${Number(got.coarse_mesh_mm ?? 0)} mm mesh`,
+      });
+    } finally {
+      await result.cleanup();
+    }
+  }
+  await write('solve.json', JSON.stringify({ solved }, null, 1));
+  return solved;
 }

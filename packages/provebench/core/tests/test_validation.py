@@ -180,3 +180,47 @@ def test_a_bench_with_no_runs_still_makes_a_page():
     data = report([])
     assert data["headline"]["cases"] == 0
     assert "<h1>Validation</h1>" in html_of(data)
+
+
+def an_analytic_ref(value=2.4890, err=0.0015, *, agrees=True):
+    return {
+        "kind": "analytic",
+        "value": value,
+        "err": err,
+        "agrees": agrees,
+        "off": abs(2.4907 - value),
+        "room": 0.0016 + err,
+        "source": "Euler-Bernoulli beam theory",
+        "cite": {
+            "cite": "Euler-Bernoulli beam theory",
+            "year": None,
+            "kind": "analytic",
+            "locators": {"theory": "Euler-Bernoulli beam theory", "assumptions": "no shear"},
+        },
+    }
+
+
+def test_a_closed_form_is_its_own_tier_between_the_world_and_another_program():
+    scene = a_scene(a_variant(refs=[an_analytic_ref()]))
+    case = cases_of(scene)[0]
+    assert case["world"] is False
+    assert case["exact"] is True
+    assert case["worth"] == "closed form"
+    head = report([("run", scene)])["headline"]
+    assert (head["against_world"], head["against_theory"], head["elsewhere"]) == (0, 1, 0)
+    assert head["theory_agree"] == 1
+
+
+def test_a_page_held_up_only_by_formulas_says_what_that_is_worth():
+    data = report([("run", a_scene(a_variant(refs=[an_analytic_ref()])))])
+    assert "says the bench is right about the world" in data["verdict"]
+    assert "solve what they claim to solve" in data["verdict"]
+    assert "closed form" in html_of(data)
+
+
+def test_a_closed_form_has_to_name_its_theory_to_be_counted():
+    bare = an_analytic_ref()
+    bare["cite"]["locators"] = {"theory": "beam theory"}
+    scene = a_scene(a_variant(refs=[bare]))
+    assert cases_of(scene)[0]["missing"] == ["assumptions"]
+    assert report([("run", scene)])["headline"]["against_theory"] == 0

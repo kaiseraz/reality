@@ -48,6 +48,23 @@ function Field({
   );
 }
 
+/**
+ * What the bench offers to fill in. A recipe that only needs a name offers names; one that needs
+ * a whole beam offers the beam, so a person can try the interesting case without typing it.
+ */
+function asSuggestion(got: string | Record<string, string | number>): {
+  name: string;
+  values: Row;
+} {
+  if (typeof got === 'string') return { name: got, values: {} };
+  const { name, ...rest } = got;
+  // Every field of this form is text the person can still change, numbers included.
+  return {
+    name: String(name ?? ''),
+    values: Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, String(v)])),
+  };
+}
+
 export function NewExperiment({
   onDone,
   onClose,
@@ -137,11 +154,15 @@ export function NewExperiment({
         <Icon name="flask" />
         <b>{spec?.solver ? 'The solver is working' : 'The bench is measuring'}</b>
         <p>
-          {spec?.solver
+          {spec?.solver === 'gpaw'
             ? 'The physics is being solved from first principles, twice over on two grids, before the bench sees a single number. About five minutes per ' +
               spec.variant_label +
               '; leaving this page does not stop it.'
-            : 'Every variant is worked out twice over and held against what is published. Nothing is called a discovery here; the verdict says what each number is.'}
+            : spec?.solver
+              ? 'Each ' +
+                spec.variant_label +
+                ' is being meshed and solved as a solid, twice over on two meshes, before the bench sees a single number. A minute or two each; leaving this page does not stop it.'
+              : 'Every variant is worked out twice over and held against what is published. Nothing is called a discovery here; the verdict says what each number is.'}
         </p>
         <span className="lab-reading-bar" />
       </div>
@@ -232,19 +253,19 @@ export function NewExperiment({
           </div>
           {(spec.suggest ?? []).length > 0 && (
             <ul className="plain exp-suggest" aria-label={`Known ${spec.variant_label}s`}>
-              {(spec.suggest ?? []).map((n) => (
-                <li key={n}>
+              {(spec.suggest ?? []).map(asSuggestion).map((got) => (
+                <li key={got.name}>
                   <button
                     className="chip"
-                    disabled={names.includes(n) || names.length >= (spec.max_variants ?? 24)}
+                    disabled={names.includes(got.name) || names.length >= (spec.max_variants ?? 24)}
                     onClick={() =>
                       setRows((r) => [
                         ...filled(r).map((x) => ({ ...blank(spec), ...x })),
-                        { ...blank(spec), name: n },
+                        { ...blank(spec), ...got.values, name: got.name },
                       ])
                     }
                   >
-                    <Icon name="plus" /> {n}
+                    <Icon name="plus" /> {got.name}
                   </button>
                 </li>
               ))}

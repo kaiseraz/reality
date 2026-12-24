@@ -25,13 +25,14 @@ from datetime import datetime, timezone
 from html import escape
 from typing import Any, Iterable, Sequence
 
-from .evidence import COMPUTED_OF, LOCATORS, MEASURED_OF
+from .evidence import ANALYTIC_OF, COMPUTED_OF, LOCATORS, MEASURED_OF
 
 #: What each kind of reference is worth in a sentence. Nothing here says "validated".
 WORTH = {
     "literature": "published",
     "measurement": "measured",
     "experiment": "measured",
+    "analytic": "closed form",
     "computation": "computed elsewhere",
 }
 
@@ -58,6 +59,8 @@ def missing_of(cite: dict[str, Any]) -> list[str]:
     locators = {k: v for k, v in (cite.get("locators") or {}).items() if str(v).strip()}
     if kind == "computation":
         return [k for k in COMPUTED_OF if k not in locators]
+    if kind == "analytic":
+        return [k for k in ANALYTIC_OF if k not in locators]
     if kind in ("measurement", "experiment"):
         return [] if any(k in locators for k in MEASURED_OF) else [" or ".join(MEASURED_OF)]
     gaps: list[str] = []
@@ -87,6 +90,9 @@ def case_of(item: dict[str, Any], variant: dict[str, Any], ref: dict[str, Any]) 
         "kind": kind,
         "worth": WORTH.get(kind, kind),
         "world": kind in HARD,
+        # A closed form is exact about a model and silent about the world: its own tier, between
+        # a measurement and another program's number.
+        "exact": kind == "analytic",
         "value": value,
         "err": err,
         "against": against,
@@ -164,7 +170,8 @@ def _headline(cases: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """The numbers at the top: counted, never claimed."""
     world = [c for c in cases if c["world"] and c["complete"]]
     agree = [c for c in world if c["agrees"]]
-    elsewhere = [c for c in cases if not c["world"] and c["complete"]]
+    exact = [c for c in cases if c["exact"] and c["complete"]]
+    elsewhere = [c for c in cases if not c["world"] and not c["exact"] and c["complete"]]
     incomplete = [c for c in cases if not c["complete"]]
     widest = max(
         (c for c in world if c["percent"] is not None),
@@ -175,6 +182,8 @@ def _headline(cases: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "cases": len(cases),
         "against_world": len(world),
         "agree": len(agree),
+        "against_theory": len(exact),
+        "theory_agree": len([c for c in exact if c["agrees"]]),
         "elsewhere": len(elsewhere),
         "elsewhere_agree": len([c for c in elsewhere if c["agrees"]]),
         "incomplete": len(incomplete),
@@ -187,10 +196,16 @@ def _headline(cases: Sequence[dict[str, Any]]) -> dict[str, Any]:
 def _verdict(head: dict[str, Any]) -> str:
     """One sentence about the page, in the words the bench is allowed to use."""
     if not head["against_world"]:
-        return (
+        said = (
             "Nothing on this page was held against a measurement or a published value, so none "
             "of it says the bench is right about the world."
         )
+        if head["against_theory"]:
+            said += (
+                f" {head['theory_agree']} of {head['against_theory']} comparisons against a "
+                "closed form hold: the solvers solve what they claim to solve."
+            )
+        return said
     lead = (
         f"{head['agree']} of {head['against_world']} comparisons against a measured or published "
         "value land inside both error ranges"
@@ -201,6 +216,12 @@ def _verdict(head: dict[str, Any]) -> str:
             f"against {head['widest_against']}"
         )
     tail = ""
+    if head["against_theory"]:
+        tail += (
+            f" {head['theory_agree']} of {head['against_theory']} comparisons against a closed "
+            "form hold, which says the solver solves what it claims to and nothing about the "
+            "world."
+        )
     if head["elsewhere"]:
         tail = (
             f" Another {head['elsewhere']} comparisons are against a second program, which is "
@@ -261,6 +282,7 @@ td.n, th.n { text-align: right; padding-right: 16px; font-variant-numeric: tabul
 .tag { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.07em; font-weight: 600;
   padding: 2px 7px; border-radius: 999px; border: 1px solid; white-space: nowrap }
 .tag.world { color: #185c3a; border-color: #bfe0cd; background: #f1f9f4 }
+.tag.exact { color: #1f4f78; border-color: #c6d9e8; background: #f2f7fb }
 .tag.elsewhere { color: #4b4687; border-color: #d2cfea; background: #f5f4fb }
 .yes { color: #185c3a } .no { color: #9b2226; font-weight: 600 }
 .src { color: #5a636d; font-size: 12.5px; max-width: 46ch }
@@ -306,7 +328,7 @@ def _rows(cases: Sequence[dict[str, Any]], unit: str) -> str:
     digits = digits_for([c["err"] for c in cases] + [c["against_err"] for c in cases])
     out = []
     for c in cases:
-        tag = "world" if c["world"] else "elsewhere"
+        tag = "world" if c["world"] else "exact" if c["exact"] else "elsewhere"
         if c["agrees"] is None:
             mark = '<span class="meta">not judged</span>'
         elif c["agrees"]:
@@ -357,6 +379,8 @@ def html_of(data: dict[str, Any]) -> str:
         f'<div class="stat"><b>{head["cases"]}</b><span>comparisons</span></div>',
         f'<div class="stat"><b>{head["agree"]} / {head["against_world"]}</b>'
         "<span>inside both ranges, against the world</span></div>",
+        f'<div class="stat"><b>{head["theory_agree"]} / {head["against_theory"]}</b>'
+        "<span>against a closed form</span></div>",
         f'<div class="stat"><b>{head["elsewhere_agree"]} / {head["elsewhere"]}</b>'
         "<span>against another program</span></div>",
         f'<div class="stat"><b>{widest}</b><span>widest gap</span></div>',
@@ -391,6 +415,9 @@ def html_of(data: dict[str, Any]) -> str:
         "<li>A source is only counted once it says enough to be looked up: a year and a page, "
         "table or url for a published value; the instrument or sample for a measurement; the "
         "program, its version and its settings for a computation.</li>",
+        "<li>A closed form is exact about the model it belongs to and silent about the world. It "
+        "can show that a solver solves what it claims to solve; it can never make a number known, "
+        "and it carries the error its own assumptions are worth.</li>",
         "<li>A second program agreeing is counted apart and never makes a number known. Only a "
         "measurement or a published value can do that.</li>",
         "<li>Off by is the distance between the two numbers. Both ranges is what the two error "

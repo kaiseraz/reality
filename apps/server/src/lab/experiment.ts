@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { mediaTypeOf } from '../artifacts/file-store.ts';
 import type { DockerRunner } from '../sandbox/docker-runner.ts';
 import { PROVEBENCH_IMAGE } from './provebench.ts';
-import { SolverRefused, solveFcc } from './solver.ts';
+import { SolverRefused, solveBeams, solveFcc } from './solver.ts';
 
 /**
  * Experiments a person starts from the lab page: a question, a guess, and the variants to
@@ -106,11 +106,12 @@ interface Deps {
 }
 
 /** Recipes the bench cannot answer alone: a solver runs first and its numbers go in. */
-type Solver = 'gpaw';
+type Solver = 'gpaw' | 'fem';
 
 function solverOf(recipes: unknown, id: string): Solver | undefined {
   const spec = (recipes as Record<string, { solver?: string } | undefined>)?.[id];
-  return spec?.solver === 'gpaw' ? 'gpaw' : undefined;
+  const named = spec?.solver;
+  return named === 'gpaw' || named === 'fem' ? named : undefined;
 }
 
 const RUN_LIMITS = { timeoutMs: 240_000, memoryMb: 3072, cpus: 2 };
@@ -348,18 +349,19 @@ async function start(
   const dir = join(deps.dir, id);
   await mkdir(dir, { recursive: true });
   let asked = body;
-  if (solver === 'gpaw') {
+  if (solver) {
     // The physics is solved first, in the solver's own image; the bench then judges the numbers.
+    const keep = async (name: string, text: string) => {
+      const at = join(dir, name);
+      await writeFile(at, text, 'utf8');
+      return at;
+    };
     try {
-      const solved = await solveFcc(
-        deps.runner,
-        body.variants.map((v) => String(v.name ?? '').trim()),
-        async (name, text) => {
-          const at = join(dir, name);
-          await writeFile(at, text, 'utf8');
-          return at;
-        },
-      );
+      const names = body.variants.map((v) => String(v.name ?? '').trim());
+      const solved =
+        solver === 'gpaw'
+          ? await solveFcc(deps.runner, names, keep)
+          : await solveBeams(deps.runner, body.variants, keep);
       asked = {
         ...body,
         variants: body.variants.map((v) => {

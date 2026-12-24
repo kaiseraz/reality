@@ -193,6 +193,32 @@ class Variant:
             }
         )
 
+    def from_theory(self, value: float, *, err: float = 0.0, source, **cite) -> None:
+        """
+        The closed form for this very quantity: what the theory says, worked out by hand.
+
+        A formula is exact about the model it belongs to and says nothing about the world, so it
+        can show that the solver solves what it claims to solve and it can never make a number
+        known. It has to name its theory and the assumptions that theory makes, because those
+        assumptions are the whole of what it leaves out. Give it the error those assumptions are
+        worth, not zero: a beam formula that drops shear is wrong by about the square of its
+        slenderness, and pretending otherwise turns a known simplification into a failure.
+        """
+        src = as_source(source, kind="analytic", **cite)
+        if src.kind != "analytic":
+            raise ValueError(
+                "A closed form needs an analytic source: which theory, and what it assumes."
+            )
+        self.refs.append(
+            {
+                "kind": "analytic",
+                "value": float(value),
+                "err": abs(float(err)),
+                "source": src.text,
+                "cite": src.as_dict(),
+            }
+        )
+
     def measured_from(
         self,
         table: Table,
@@ -322,7 +348,11 @@ class Experiment:
             room = v.err + ref["err"]
             off = abs(v.value - ref["value"])
             ok = off <= room
-            word = {"literature": "published", "measurement": "measured"}.get(ref["kind"], "computed")
+            word = {
+                "literature": "published",
+                "measurement": "measured",
+                "analytic": "closed-form",
+            }.get(ref["kind"], "computed")
             self.bench.note_check(
                 f"{v.id}_vs_{ref['kind']}_{i}",
                 f"{self.measures} of {v.name} against the {word} value",
@@ -436,10 +466,14 @@ class Experiment:
         def _soft(rows):
             return [c for c in rows if c["kind"] == "computation"]
 
+        def _exact(rows):
+            return [c for c in rows if c["kind"] == "analytic"]
+
         def _also(rows):
             soft = _soft(rows)
             if not soft:
                 return ""
+
             agree = [c for c in soft if c["agrees"]]
             if agree:
                 return (
@@ -460,6 +494,7 @@ class Experiment:
             rows = compared[name]
             agrees = [c for c in _hard(rows) if c["agrees"]]
             differs = [c for c in _hard(rows) if not c["agrees"]]
+            exact = _exact(rows)
             also = _also(rows)
             if differs:
                 status, why = (
@@ -474,6 +509,25 @@ class Experiment:
                     "known",
                     f"it matches a {agrees[0]['kind']} value inside both error ranges, so it says "
                     "the method works, not that anything new was found." + also,
+                )
+            elif [c for c in exact if not c["agrees"]]:
+                wrong = [c for c in exact if not c["agrees"]][0]
+                status, why = (
+                    "misses the closed form",
+                    f"it is {wrong['off']:.3g} {self.unit} away from "
+                    f"{wrong['cite'].get('locators', {}).get('theory', 'the theory')}, more than "
+                    f"the {wrong['room']:.3g} both error ranges leave. The solver is not solving "
+                    "what it claims to solve, or the formula does not hold here; either way it is "
+                    "a question about the method, not about the world." + also,
+                )
+            elif exact:
+                status, why = (
+                    "right for the model",
+                    "it matches "
+                    + exact[0]["cite"].get("locators", {}).get("theory", "the closed form")
+                    + " inside both error ranges, so the solver solves what it claims to solve. "
+                    "A formula is exact about its model and silent about the world, so nothing "
+                    "here says the model is true of anything." + also,
                 )
             elif not row["independent"]:
                 status, why = (
@@ -517,6 +571,9 @@ class Experiment:
 
         candidates = [v["name"] for v in verdicts if v["status"] == "candidate"]
         disagreements = [v["name"] for v in verdicts if v["status"] == "disagrees with what is known"]
+        # A number that misses its own closed form is a question about the method, kept apart
+        # from one that disagrees with the world: the first is ours to fix, the second is not.
+        off_theory = [v["name"] for v in verdicts if v["status"] == "misses the closed form"]
         result = {
             "id": self.id,
             "question": self.question,
@@ -536,6 +593,7 @@ class Experiment:
             "evidence": [t.provenance() for t in self.files.values()],
             "candidates": candidates,
             "disagreements": disagreements,
+            "off_theory": off_theory,
             "variants": verdicts,
             # Enough to run the very same experiment again.
             "repeat": {

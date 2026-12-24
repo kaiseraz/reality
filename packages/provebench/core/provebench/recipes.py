@@ -88,6 +88,45 @@ SPECS: dict[str, dict] = {
         "max_variants": 4,
         "suggest": [],
     },
+    "beam_fem": {
+        "id": "beam_fem",
+        "title": "A steel beam against the theory that built it",
+        "field": "structural mechanics",
+        "solver": "fem",
+        "about": (
+            "How far the free end of a clamped beam bends under a load at its tip. CalculiX "
+            "solves the beam as a three-dimensional solid in second-order tetrahedra, on two "
+            "meshes, knowing nothing of beam theory; the bench works out the same deflection "
+            "from Timoshenko's beam theory and holds the two against each other. Euler and "
+            "Bernoulli's older formula, which throws shear away, comes in as a second closed "
+            "form, and the coarser mesh as a third number. Nothing here was measured in a "
+            "laboratory, so the run can say the solver is right about its model and must stop "
+            "there."
+        ),
+        "measures": "deflection of the free end",
+        "unit": "mm",
+        "best": "min",
+        "question": "Does a solid-element solver get a beam right?",
+        "hypothesis": "The computed deflection lands on the one beam theory gives, inside the error ranges",
+        "variant_label": "beam",
+        "fields": [
+            {"key": "name", "label": "beam", "type": "text", "required": True},
+            {"key": "length_mm", "label": "length", "type": "number", "unit": "mm", "required": True},
+            {"key": "width_mm", "label": "width", "type": "number", "unit": "mm", "required": True},
+            {"key": "height_mm", "label": "height", "type": "number", "unit": "mm", "required": True},
+            {"key": "force_N", "label": "load at the tip", "type": "number", "unit": "N", "required": True},
+        ],
+        "note": (
+            "Meshing and solving a beam twice takes a minute or two each, so at most three at a "
+            "time. A short, deep beam is where the old formula starts to fail and the newer one "
+            "holds: that is worth trying on purpose."
+        ),
+        "max_variants": 3,
+        "suggest": [
+            {"name": "slender 400×20×20", "length_mm": 400, "width_mm": 20, "height_mm": 20, "force_N": 500},
+            {"name": "stocky 120×20×40", "length_mm": 120, "width_mm": 20, "height_mm": 40, "force_N": 500},
+        ],
+    },
     "table": {
         "id": "table",
         "title": "Numbers you already have, judged the same way",
@@ -281,6 +320,89 @@ def _table(payload: dict, bench: Bench, exp: Experiment) -> None:
             v.literature(ref, err=_num(row, "ref_err", 0.0) or 0.0, source=as_source(cite))
 
 
+def _beam_fem(payload: dict, bench: Bench, exp: Experiment) -> None:
+    """
+    A beam the solver computed, held against the theory the solver knows nothing about.
+
+    The bench works both closed forms out itself rather than taking the solver's word for them:
+    a comparison is only worth something when the two sides were arrived at apart.
+    """
+    for row in payload["variants"]:
+        name = str(row.get("name", "")).strip()
+        if not name:
+            raise ValueError("Every beam needs a name.")
+        fine, coarse = _num(row, "fem_displacement_mm"), _num(row, "coarse_displacement_mm")
+        if fine is None or coarse is None:
+            raise ValueError(
+                f"{name} has no solved deflection. This recipe is answered by the solver first "
+                "and the bench second; it cannot be run on typed-in numbers."
+            )
+        length = _num(row, "length_mm")
+        width = _num(row, "width_mm")
+        height = _num(row, "height_mm")
+        force = _num(row, "force_N")
+        stiffness = _num(row, "E_MPa")
+        poisson = _num(row, "nu", 0.3) or 0.3
+        if not all((length, width, height, force, stiffness)):
+            raise ValueError(f"{name} is missing the beam itself: length, section, load and E.")
+        # Both formulas, worked out here. N, mm and MPa go together: a millimetre comes out.
+        second_moment = width * height**3 / 12
+        euler = force * length**3 / (3 * stiffness * second_moment)
+        shear_modulus = stiffness / (2 * (1 + poisson))
+        timoshenko = euler + force * length / ((5 / 6) * shear_modulus * width * height)
+        # What each side is worth: the solver, how far it still moved with the mesh; the theory,
+        # the order of the terms it drops, which is the square of how stubby the beam is.
+        mesh_move = abs(fine - coarse)
+        stubby = (height / length) ** 2
+        v = exp.variant(
+            name,
+            {
+                "length_mm": length,
+                "width_mm": width,
+                "height_mm": height,
+                "force_N": force,
+                "E_MPa": stiffness,
+                "nu": poisson,
+                "nodes": _num(row, "nodes", 0.0),
+                "mesh_mm": _num(row, "mesh_mm", 0.0),
+                "solver_seconds": _num(row, "solve_s", 0.0),
+            },
+            note=str(row.get("settings") or ""),
+        )
+        v.twice(
+            fine,
+            timoshenko,
+            method_a="a three-dimensional solid in second-order tetrahedra, solved for its displacements",
+            method_b="beam theory with shear, worked out from the section and the load",
+            model_a=str(row.get("program") or "a finite-element solver"),
+            model_b="Timoshenko beam theory",
+            err=math.sqrt(mesh_move**2 + (timoshenko * stubby) ** 2),
+            rel=5e-3,
+        )
+        v.from_theory(
+            euler,
+            err=euler * stubby,
+            source={
+                "cite": "Euler-Bernoulli beam theory, tip deflection of a cantilever, FL³/3EI",
+                "kind": "analytic",
+                "theory": "Euler-Bernoulli beam theory",
+                "assumptions": "a slender beam, plane sections staying plane and normal, no "
+                "shear deformation, small deflections, linear-elastic material",
+            },
+        )
+        v.computed_elsewhere(
+            coarse,
+            err=mesh_move,
+            source={
+                "cite": "the same solver on a coarser mesh",
+                "kind": "computation",
+                "program": str(row.get("program") or "a finite-element solver"),
+                "version": str(row.get("version") or "unstated"),
+                "settings": str(row.get("settings_coarse") or "unstated"),
+            },
+        )
+
+
 def _fill_suggestions() -> None:
     """What the form can offer: the metals the shipped table already holds."""
     try:
@@ -297,6 +419,7 @@ _fill_suggestions()
 RECIPES: dict[str, Callable[[dict, Bench, Experiment], None]] = {
     "fcc_spacing": _fcc_spacing,
     "fcc_dft": _fcc_dft,
+    "beam_fem": _beam_fem,
     "table": _table,
 }
 
@@ -352,6 +475,7 @@ def summary_of(scene: dict, result: dict) -> dict[str, Any]:
         "calibrated": result["calibrated"],
         "candidates": result["candidates"],
         "disagreements": result["disagreements"],
+        "off_theory": result.get("off_theory", []),
         "checks_passed": s["passed"],
         "checks_failed": s["failed"],
         "variants": [

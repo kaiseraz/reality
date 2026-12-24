@@ -555,7 +555,11 @@ export interface RecipeSpec {
   variant_label: string;
   fields: RecipeField[];
   /** Variant names the bench already has values for, offered as one click each. */
-  suggest?: string[];
+  /**
+   * What the bench already knows to offer: a name on its own, or a whole variant with its
+   * fields filled in, for a recipe that asks for more than a name.
+   */
+  suggest?: (string | Record<string, string | number>)[];
   note?: string;
   from_table?: string;
   /** A recipe the bench cannot answer alone: a solver runs before it, and that costs minutes. */
