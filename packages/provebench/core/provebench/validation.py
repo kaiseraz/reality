@@ -224,6 +224,15 @@ def _headline(cases: Sequence[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _many(word: str, count: int) -> str:
+    """The plural of a counted thing, so a page about one run does not read like a template."""
+    return word if count == 1 else word + "s"
+
+
+def _holds(count: int) -> str:
+    return "holds" if count == 1 else "hold"
+
+
 def _verdict(head: dict[str, Any]) -> str:
     """
     The page in a few sentences, in the words the bench is allowed to use.
@@ -249,28 +258,33 @@ def _verdict(head: dict[str, Any]) -> str:
         )
     if head["against_theory"]:
         said += (
-            f" {head['theory_agree']} of {head['against_theory']} comparisons against a closed "
-            "form hold, which says a solver solves what it claims to solve and nothing about "
-            "the world."
+            f" {head['theory_agree']} of {head['against_theory']} "
+            f"{_many('comparison', head['against_theory'])} against a closed form "
+            f"{_holds(head['against_theory'])}, which says a solver solves what it claims to "
+            "solve and nothing about the world."
         )
     if head["self_convergence"]:
         said += (
-            f" {head['settled']} of {head['self_convergence']} numbers stay put when their own "
-            "solver is run again on a finer grid, which is the arithmetic settling and not a "
-            "second opinion."
+            f" {head['settled']} of {head['self_convergence']} "
+            f"{_many('number', head['self_convergence'])} "
+            f"{'stay' if head['self_convergence'] > 1 else 'stays'} put when its own solver is "
+            "run again on a finer grid, which is the arithmetic settling and not a second "
+            "opinion."
         )
     if head["fitted"]:
-        many = head["fitted"] > 1
+        plural = head["fitted"] > 1
         said += (
-            f" {head['fitted']} {'comparisons are' if many else 'comparison is'} against a "
+            f" {head['fitted']} {'comparisons are' if plural else 'comparison is'} against a "
             "program that was fitted to the very number it is held against, and "
-            f"{'they are' if many else 'it is'} counted for nothing: a fit agreeing with what it "
-            "was fitted to is not a second opinion."
+            f"{'they are' if plural else 'it is'} counted for nothing: a fit agreeing with what "
+            "it was fitted to is not a second opinion."
         )
     if head["elsewhere"]:
         said += (
-            f" {head['elsewhere_agree']} of {head['elsewhere']} comparisons against a second "
-            "program hold, which is worth something and is not the world agreeing."
+            f" {head['elsewhere_agree']} of {head['elsewhere']} "
+            f"{_many('comparison', head['elsewhere'])} against a second program "
+            f"{_holds(head['elsewhere'])}, which is worth something and is not the world "
+            "agreeing."
         )
     return said
 

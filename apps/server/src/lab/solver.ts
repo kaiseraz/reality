@@ -198,6 +198,193 @@ function solverReason(stderr: string, status: string): string {
 }
 
 /* ---------------------------------------------------------------------------------------------
+ * A second finite-element program on the same beam.
+ *
+ * One solver agreeing with itself on a finer mesh says the arithmetic has settled. Two programs
+ * written by different people, in different languages, each meshing the part itself and solving
+ * it its own way, agreeing — that is worth something. Elmer comes from CSC in Finland and has
+ * been in use for decades; nothing of our setup reaches it but the shape, the material and the
+ * load. It is fitted to nothing, so the bench counts it as the second opinion it is.
+ * ------------------------------------------------------------------------------------------- */
+
+/** The image the second structural solver lives in. */
+export const ELMER_IMAGE = process.env.ELMER_IMAGE || 'reality-instrument-elmer:dev';
+
+export interface SecondedBeam {
+  variant: string;
+  elmer_displacement_mm: number;
+  elmer_nodes: number;
+  elmer_program: string;
+  elmer_version: string;
+  elmer_settings: string;
+}
+
+/** Runs in Elmer's image: values in, numbers out, and nothing of the caller's is executed. */
+const ELMER_CODE = String.raw`
+import json, re, subprocess, sys
+
+with open("/input/second.json", encoding="utf-8") as fh:
+    ask = json.load(fh)
+
+GEO = """SetFactory("OpenCASCADE");
+L = {length}; W = {width}; H = {height}; eps = 1e-6;
+Box(1) = {{0, 0, 0, L, W, H}};
+Physical Volume(1) = {{1}};
+sf() = Surface In BoundingBox{{-eps, -eps, -eps, eps, W+eps, H+eps}};
+Physical Surface(1) = {{sf()}};
+sl() = Surface In BoundingBox{{L-eps, -eps, -eps, L+eps, W+eps, H+eps}};
+Physical Surface(2) = {{sl()}};
+Mesh.CharacteristicLengthMax = {mesh};
+Mesh.ElementOrder = 2;
+Mesh.MshFileVersion = 2.2;
+"""
+
+SIF = """Header
+  Mesh DB "." "beam"
+End
+Simulation
+  Coordinate System = Cartesian
+  Simulation Type = Steady state
+  Steady State Max Iterations = 1
+  Output Intervals = 0
+End
+Body 1
+  Equation = 1
+  Material = 1
+End
+Material 1
+  Youngs Modulus = {young}
+  Poisson Ratio = {poisson}
+  Density = 7850.0
+End
+Equation 1
+  Active Solvers(2) = 1 2
+End
+Solver 1
+  Equation = Linear elasticity
+  Procedure = "StressSolve" "StressSolver"
+  Variable = -dofs 3 Displacement
+  Linear System Solver = Direct
+  Linear System Direct Method = Umfpack
+  Steady State Convergence Tolerance = 1.0e-8
+End
+Solver 2
+  Equation = SaveScalars
+  Procedure = "SaveData" "SaveScalars"
+  Filename = "res.dat"
+  Variable 1 = Displacement 3
+  Operator 1 = min
+End
+Boundary Condition 1
+  Target Boundaries(1) = 1
+  Displacement 1 = 0.0
+  Displacement 2 = 0.0
+  Displacement 3 = 0.0
+End
+Boundary Condition 2
+  Target Boundaries(1) = 2
+  Force 3 = {traction}
+End
+"""
+
+
+def run(args):
+    done = subprocess.run(args, capture_output=True, text=True, timeout=900, cwd="/tmp")
+    if done.returncode != 0:
+        raise RuntimeError(" ".join(args) + ": " + (done.stderr or done.stdout).strip()[-300:])
+    return done.stdout
+
+
+def solved(item):
+    """The beam as Elmer meshes and solves it, in metres and pascals, its own way throughout."""
+    length, width = item["length_mm"] / 1000.0, item["width_mm"] / 1000.0
+    height = item["height_mm"] / 1000.0
+    # Elmer picks its own mesh, as fine as a quarter of the smaller side of the cross-section.
+    mesh = min(width, height) / 4.0
+    with open("/tmp/beam.geo", "w", encoding="utf-8") as fh:
+        fh.write(GEO.format(length=length, width=width, height=height, mesh=mesh))
+    with open("/tmp/case.sif", "w", encoding="utf-8") as fh:
+        fh.write(SIF.format(
+            young=item["E_MPa"] * 1.0e6,
+            poisson=item["nu"],
+            traction=-item["force_N"] / (width * height),
+        ))
+    run(["gmsh", "-3", "/tmp/beam.geo", "-o", "/tmp/beam.msh", "-format", "msh2"])
+    run(["ElmerGrid", "14", "2", "beam.msh", "-autoclean"])
+    out = run(["ElmerSolver", "case.sif"])
+    with open("/tmp/res.dat", encoding="utf-8") as fh:
+        lowest = float(fh.read().split()[0])
+    found = re.search(r"Number of nodes[^0-9]*([0-9]+)", out)
+    said = re.search(r"ELMER SOLVER \(v ([^)]+)\)", out)
+    return {
+        "variant": item["variant"],
+        "elmer_displacement_mm": round(abs(lowest) * 1000.0, 6),
+        "elmer_nodes": int(found.group(1)) if found else 0,
+        "elmer_program": "Elmer, linear elasticity on second-order tetrahedra it meshed itself",
+        "elmer_version": "ElmerSolver %s" % (said.group(1) if said else "unstated"),
+        "elmer_settings": "clamped at one end, %g N over the free end face, mesh %.1f mm, "
+        "direct solve" % (item["force_N"], mesh * 1000.0),
+    }
+
+
+out = []
+for item in ask["beams"]:
+    try:
+        out.append(solved(item))
+    except Exception as e:  # one beam failing must not take the rest of the run with it
+        print(json.dumps({"skipped": item["variant"], "why": str(e)}), file=sys.stderr)
+
+print(json.dumps({"seconded": out}))
+`;
+
+/** Meshing and a direct solve: tens of seconds for a beam, not minutes. */
+const ELMER_LIMITS = { timeoutMs: 900_000, memoryMb: 3072, cpus: 2 };
+
+/**
+ * Solves the same beams a second time, in the second program. It is an extra, never a
+ * requirement: a machine without the image loses a comparison, not a number.
+ */
+export async function secondBeams(
+  runner: Pick<DockerRunner, 'run' | 'imageExists'>,
+  beams: readonly SolvedBeam[],
+  write: (name: string, text: string) => Promise<string>,
+): Promise<SecondedBeam[]> {
+  if (!beams.length) return [];
+  if (!(await runner.imageExists(ELMER_IMAGE))) return [];
+  const path = await write(
+    'second.json',
+    JSON.stringify({
+      beams: beams.map((b) => ({
+        variant: b.variant,
+        length_mm: b.length_mm,
+        width_mm: b.width_mm,
+        height_mm: b.height_mm,
+        force_N: b.force_N,
+        E_MPa: b.E_MPa,
+        nu: b.nu,
+      })),
+    }),
+  );
+  const result = await runner.run({
+    code: ELMER_CODE,
+    inputs: [{ name: 'second.json', hostPath: path }],
+    image: ELMER_IMAGE,
+    limits: ELMER_LIMITS,
+  });
+  try {
+    if (result.status !== 'succeeded') return [];
+    const last = result.stdout.trim().split('\n').at(-1) ?? '';
+    const parsed = JSON.parse(last) as { seconded?: SecondedBeam[] };
+    return parsed.seconded ?? [];
+  } catch {
+    // A second opinion that cannot be read is no second opinion. The run goes on without it.
+    return [];
+  } finally {
+    await result.cleanup();
+  }
+}
+
+/* ---------------------------------------------------------------------------------------------
  * A second program on the same crystal, with physics of another kind.
  *
  * Density-functional theory works the electrons out from the start. An embedded-atom potential

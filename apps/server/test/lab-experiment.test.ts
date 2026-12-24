@@ -54,7 +54,12 @@ const SUMMARY = {
 /** A bench that writes what a run leaves behind, and remembers what it was asked. */
 function fakeRunner(
   fail?: { stderr: string },
-  opts: { solverImage?: boolean; solved?: unknown[]; relaxed?: unknown[] } = {},
+  opts: {
+    solverImage?: boolean;
+    solved?: unknown[];
+    relaxed?: unknown[];
+    seconded?: unknown[];
+  } = {},
 ): {
   runner: Pick<DockerRunner, 'run' | 'imageExists'>;
   calls: RunRequest[];
@@ -70,13 +75,14 @@ function fakeRunner(
       const isBeam = req.code.includes('ccxtools');
       const isPage = req.code.includes('provebench.validation');
       const isRelax = req.code.includes('box/relax');
+      const isSecond = req.code.includes('ElmerSolver');
       const names = fail
         ? []
         : isPage
           ? ['validation.html']
           : isBeam
             ? ['summary.json']
-            : asksForSpecs || isSolver || isRelax
+            : asksForSpecs || isSolver || isRelax || isSecond
               ? []
               : ['scene.json', 'checks.json', 'cell.cif'];
       for (const name of names) {
@@ -99,11 +105,13 @@ function fakeRunner(
                 ? SPECS
                 : isPage
                   ? PAGE
-                  : isRelax
-                    ? { relaxed: opts.relaxed ?? [] }
-                    : isSolver
-                      ? { solved: opts.solved ?? [] }
-                      : SUMMARY,
+                  : isSecond
+                    ? { seconded: opts.seconded ?? [] }
+                    : isRelax
+                      ? { relaxed: opts.relaxed ?? [] }
+                      : isSolver
+                        ? { solved: opts.solved ?? [] }
+                        : SUMMARY,
             ),
         stderr: fail?.stderr ?? '',
         durationMs: 1,
@@ -133,7 +141,7 @@ describe('an experiment started from the lab page', () => {
 
   const serve = async (
     fail?: { stderr: string },
-    opts?: { solverImage?: boolean; solved?: unknown[]; relaxed?: unknown[] },
+    opts?: { solverImage?: boolean; solved?: unknown[]; relaxed?: unknown[]; seconded?: unknown[] },
   ) => {
     const fake = fakeRunner(fail, opts);
     app = Fastify();
@@ -293,6 +301,7 @@ describe('a recipe the bench cannot answer alone', () => {
     solverImage?: boolean;
     solved?: unknown[];
     relaxed?: unknown[];
+    seconded?: unknown[];
   }) => {
     const fake = fakeRunner(undefined, opts);
     app = Fastify();
@@ -406,6 +415,36 @@ describe('a recipe the bench cannot answer alone', () => {
     const bench = fake.calls.at(-1);
     expect(bench?.image).not.toContain('fem');
     expect(bench?.inputs?.[0]?.name).toBe('run.json');
+  });
+
+  it('asks a second finite-element program and hands its number to the bench too', async () => {
+    const fake = await serve({
+      seconded: [
+        {
+          variant: 'slender',
+          elmer_displacement_mm: 3.801747,
+          elmer_nodes: 12044,
+          elmer_program: 'Elmer, linear elasticity on second-order tetrahedra it meshed itself',
+          elmer_version: 'ElmerSolver 26.2',
+          elmer_settings: 'clamped at one end, mesh 5.0 mm, direct solve',
+        },
+      ],
+    });
+    const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: BEAM });
+    expect(res.statusCode).toBe(200);
+    const second = fake.calls.find((c) => c.code.includes('ElmerSolver'));
+    expect(second?.image).toContain('elmer');
+    const sent = await readFile(String(fake.calls.at(-1)?.inputs?.[0]?.hostPath), 'utf8');
+    expect(sent).toContain('3.801747');
+    expect(sent).toContain('ElmerSolver 26.2');
+  });
+
+  it('solves the beam anyway when the second program is not on this machine', async () => {
+    const fake = await serve({ seconded: [] });
+    const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: BEAM });
+    expect(res.statusCode).toBe(200);
+    const sent = await readFile(String(fake.calls.at(-1)?.inputs?.[0]?.hostPath), 'utf8');
+    expect(sent).not.toContain('elmer_displacement_mm');
   });
 
   it('refuses a block that is too stubby to be a beam', async () => {

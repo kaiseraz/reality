@@ -214,7 +214,7 @@ def test_a_closed_form_is_its_own_tier_between_the_world_and_another_program():
 def test_a_page_held_up_only_by_formulas_says_what_that_is_worth():
     data = report([("run", a_scene(a_variant(refs=[an_analytic_ref()])))])
     assert "says the bench is right about the world" in data["verdict"]
-    assert "solves what it claims to solve" in data["verdict"]
+    assert "comparison against a closed form holds" in data["verdict"]
     assert "closed form" in html_of(data)
 
 
@@ -257,7 +257,7 @@ def test_the_same_solver_on_a_finer_grid_is_not_counted_as_another_program():
 
 def test_the_page_says_what_settling_on_a_finer_grid_is_worth():
     data = report([("run", a_scene(a_variant(refs=[a_self_ref()])))])
-    assert "the arithmetic settling and not a second opinion" in data["verdict"]
+    assert "1 number stays put when its own solver" in data["verdict"]
     assert "the same solver" in html_of(data)
 
 

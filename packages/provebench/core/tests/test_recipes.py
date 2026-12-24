@@ -258,3 +258,70 @@ def test_an_embedded_atom_potential_comes_in_as_a_fitted_program(tmp_path):
     # is worth: a program that cannot reproduce what it was tuned on is worth looking at.
     assert "cannot reproduce what it was tuned on" in one["why"]
     assert "fitted_to" in fitted[0]["source"]
+
+
+def test_a_second_finite_element_program_counts_as_one(tmp_path):
+    scene, _ = run_recipe(
+        {
+            "recipe": "beam_fem",
+            "question": "Does a solid-element solver get a beam right?",
+            "hypothesis": "it lands on beam theory",
+            "variants": [
+                {
+                    "name": "slender 400x20x20",
+                    "length_mm": 400,
+                    "width_mm": 20,
+                    "height_mm": 20,
+                    "force_N": 500,
+                    "fem_displacement_mm": 3.804341,
+                    "coarse_displacement_mm": 3.803013,
+                    "E_MPa": 210000,
+                    "nu": 0.3,
+                    "program": "CalculiX 2.20, second-order tetrahedra",
+                    "version": "ccx 2.20",
+                    "settings_coarse": "the same beam on an 8 mm mesh",
+                    "elmer_displacement_mm": 3.801747,
+                    "elmer_program": "Elmer, linear elasticity on second-order tetrahedra",
+                    "elmer_version": "ElmerSolver 26.2",
+                    "elmer_settings": "clamped at one end, mesh 5.0 mm, direct solve",
+                }
+            ],
+        },
+        str(tmp_path),
+    )
+    one = scene["experiments"]["items"][0]["variants"][0]
+    second = [c for c in one["compared"] if "Elmer" in c["source"]]
+    assert len(second) == 1
+    # The other program is nobody's own: it is neither the same solver nor fitted to anything.
+    assert second[0]["same_program"] is False
+    assert second[0]["fitted"] is False
+    assert "Another program got the same number" in one["why"]
+
+
+def test_a_beam_whose_meshes_disagree_is_sent_back(tmp_path):
+    with pytest.raises(ValueError, match="has not converged"):
+        run_recipe(
+            {
+                "recipe": "beam_fem",
+                "question": "Does a solid-element solver get a beam right?",
+                "hypothesis": "it lands on beam theory",
+                "variants": [
+                    {
+                        "name": "slender",
+                        "length_mm": 400,
+                        "width_mm": 20,
+                        "height_mm": 20,
+                        "force_N": 500,
+                        # What a solve cut short looks like: a third of the answer on one mesh.
+                        "fem_displacement_mm": 1.2431,
+                        "coarse_displacement_mm": 3.8031,
+                        "E_MPa": 210000,
+                        "nu": 0.3,
+                        "program": "CalculiX 2.20",
+                        "version": "ccx 2.20",
+                        "settings_coarse": "an 8 mm mesh",
+                    }
+                ],
+            },
+            str(tmp_path),
+        )

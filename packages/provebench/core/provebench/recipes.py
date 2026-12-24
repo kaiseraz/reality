@@ -375,6 +375,16 @@ def _beam_fem(payload: dict, bench: Bench, exp: Experiment) -> None:
         # What each side is worth: the solver, how far it still moved with the mesh; the theory,
         # the order of the terms it drops, which is the square of how stubby the beam is.
         mesh_move = abs(fine - coarse)
+        # Two meshes that disagree by a large part of the answer have not converged on anything,
+        # and the gap between them is what the bench would use as the error range — so the worse
+        # the run, the wider the bars, and the more readily everything "agrees". A number like
+        # that is not held against the world at all; it is sent back.
+        if fine and mesh_move / abs(fine) > 0.05:
+            raise ValueError(
+                f"{name}: the two meshes are {mesh_move / abs(fine) * 100:.0f}% apart "
+                f"({coarse:.4g} and {fine:.4g} mm), so the solve has not converged. A number "
+                "whose error range is as wide as itself agrees with everything and says nothing."
+            )
         stubby = (height / length) ** 2
         v = exp.variant(
             name,
@@ -423,6 +433,22 @@ def _beam_fem(payload: dict, bench: Bench, exp: Experiment) -> None:
                 "settings": str(row.get("settings_coarse") or "unstated"),
             },
         )
+        # A second program, if one ran: another house's solver, meshing the beam itself and
+        # solving it its own way. It is fitted to nothing, so when it agrees that is worth
+        # something — and it is still not the world agreeing.
+        other = _num(row, "elmer_displacement_mm")
+        if other is not None:
+            v.computed_elsewhere(
+                other,
+                err=mesh_move,
+                source={
+                    "cite": str(row.get("elmer_program") or "a second finite-element program"),
+                    "kind": "computation",
+                    "program": str(row.get("elmer_program") or "Elmer"),
+                    "version": str(row.get("elmer_version") or "unstated"),
+                    "settings": str(row.get("elmer_settings") or "unstated"),
+                },
+            )
 
 
 def _fill_suggestions() -> None:

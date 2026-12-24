@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { mediaTypeOf } from '../artifacts/file-store.ts';
 import type { DockerRunner } from '../sandbox/docker-runner.ts';
 import { PROVEBENCH_IMAGE } from './provebench.ts';
-import { SolverRefused, relaxFcc, solveBeams, solveFcc } from './solver.ts';
+import { SolverRefused, relaxFcc, secondBeams, solveBeams, solveFcc } from './solver.ts';
 
 /**
  * Experiments a person starts from the lab page: a question, a guess, and the variants to
@@ -358,13 +358,19 @@ async function start(
     };
     try {
       const names = body.variants.map((v) => String(v.name ?? '').trim());
-      const solved =
-        solver === 'gpaw'
-          ? await solveFcc(deps.runner, names, keep)
-          : await solveBeams(deps.runner, body.variants, keep);
-      // A second program of a different kind, where this machine has one. It is an extra, not a
-      // requirement: a run without it loses a comparison, never a number.
-      const second = solver === 'gpaw' ? await relaxFcc(deps.runner, names, keep) : [];
+      // The physics first, and then — where this machine has one — a second program on the same
+      // question. The second one is an extra, never a requirement: a run without it loses a
+      // comparison, not a number.
+      let solved: { variant: string }[];
+      let second: { variant: string }[];
+      if (solver === 'gpaw') {
+        solved = await solveFcc(deps.runner, names, keep);
+        second = await relaxFcc(deps.runner, names, keep);
+      } else {
+        const beams = await solveBeams(deps.runner, body.variants, keep);
+        solved = beams;
+        second = await secondBeams(deps.runner, beams, keep);
+      }
       asked = {
         ...body,
         variants: body.variants.map((v) => {

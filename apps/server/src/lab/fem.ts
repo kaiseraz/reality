@@ -424,6 +424,18 @@ dev_s = None if ref["stress"] is None else (fine["stress"] - ref["stress"]) / re
 dev_d = None if ref["disp"] is None else (fine["disp"] - ref["disp"]) / ref["disp"] * 100
 ok = sf >= P["required_safety_factor"] and (P.get("max_displacement_mm") is None or fine["max_displacement_mm"] <= P["max_displacement_mm"])
 rf_mag = None if rf is None else math.sqrt(sum(v * v for v in rf))
+# The supports have to push back with everything the load puts in. When they do not, the solver
+# was cut short or the load never landed, and what came out is a fraction of an answer rather
+# than an answer — a partial increment reads exactly like a converged one. Stopping here is the
+# only way such a run cannot be reported as a number.
+if ref["applied"] and rf_mag is not None:
+    adrift = abs(rf_mag - ref["applied"]) / ref["applied"]
+    if adrift > 0.02:
+        raise RuntimeError(
+            "the supports carry %.1f N of the %.1f N put on the part, which is %.1f%% adrift: "
+            "the solve did not finish or the load did not land, and a part of an answer is not "
+            "an answer" % (rf_mag, ref["applied"], adrift * 100)
+        )
 def versions():
     """Which programs actually produced this, in their own words. A number is only repeatable
     when it says what solved it."""
