@@ -63,6 +63,10 @@ SPECS: dict[str, dict] = {
         "title": "First principles against the crystal",
         "field": "condensed matter",
         "solver": "gpaw",
+        # What a second opinion would have to compute. Which program that is, is nobody's
+        # business here: whoever on the machine offers this quantity is asked, and has to pass
+        # a case with a known answer first.
+        "second_opinion_on": "lattice_constant_A",
         "about": (
             "The distance between neighbouring atoms, solved from quantum mechanics and then held "
             "against the crystal. GPAW computes the energy of the metal at five volumes and fits "
@@ -93,6 +97,7 @@ SPECS: dict[str, dict] = {
         "title": "A steel beam against the theory that built it",
         "field": "structural mechanics",
         "solver": "fem",
+        "second_opinion_on": "tip_deflection_mm",
         "about": (
             "How far the free end of a clamped beam bends under a load at its tip. CalculiX "
             "solves the beam as a three-dimensional solid in second-order tetrahedra, on two "

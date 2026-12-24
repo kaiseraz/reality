@@ -12,12 +12,14 @@ const SPECS = {
     id: 'fcc_dft',
     title: 'First principles against the crystal',
     solver: 'gpaw',
+    second_opinion_on: 'lattice_constant_A',
     fields: [],
   },
   beam_fem: {
     id: 'beam_fem',
     title: 'A steel beam against the theory that built it',
     solver: 'fem',
+    second_opinion_on: 'tip_deflection_mm',
     fields: [],
   },
 };
@@ -59,6 +61,9 @@ function fakeRunner(
     solved?: unknown[];
     relaxed?: unknown[];
     seconded?: unknown[];
+    /** What the second programs answer their entry exam with; right, unless a test says otherwise. */
+    proofCrystal?: number;
+    proofBeam?: number;
   } = {},
 ): {
   runner: Pick<DockerRunner, 'run' | 'imageExists'>;
@@ -76,6 +81,12 @@ function fakeRunner(
       const isPage = req.code.includes('provebench.validation');
       const isRelax = req.code.includes('box/relax');
       const isSecond = req.code.includes('ElmerSolver');
+      // Which call this is: the gate's known case, or the run's own numbers.
+      const asked = req.inputs?.[0]?.hostPath
+        ? await readFile(String(req.inputs[0].hostPath), 'utf8').catch(() => '')
+        : '';
+      const isProof =
+        (isRelax && asked.includes('aluminium')) || (isSecond && asked.includes('"proof"'));
       const names = fail
         ? []
         : isPage
@@ -106,9 +117,38 @@ function fakeRunner(
                 : isPage
                   ? PAGE
                   : isSecond
-                    ? { seconded: opts.seconded ?? [] }
+                    ? {
+                        seconded: isProof
+                          ? [
+                              {
+                                variant: 'proof',
+                                elmer_displacement_mm: opts.proofBeam ?? 3.801747,
+                                elmer_nodes: 13141,
+                                elmer_program: 'Elmer',
+                                elmer_version: 'ElmerSolver 26.2',
+                                elmer_settings: 'proof',
+                              },
+                            ]
+                          : (opts.seconded ?? []),
+                      }
                     : isRelax
-                      ? { relaxed: opts.relaxed ?? [] }
+                      ? {
+                          relaxed: isProof
+                            ? [
+                                {
+                                  variant: 'proof',
+                                  symbol: 'Al',
+                                  a_eam: opts.proofCrystal ?? 4.05,
+                                  eam_err: 0.0001,
+                                  eam_cite: 'proof',
+                                  eam_program: 'LAMMPS',
+                                  eam_version: 'LAMMPS 29 Sep 2021',
+                                  eam_settings: 'proof',
+                                  eam_fitted_to: 'measured lattice constants',
+                                },
+                              ]
+                            : (opts.relaxed ?? []),
+                        }
                       : isSolver
                         ? { solved: opts.solved ?? [] }
                         : SUMMARY,
@@ -141,7 +181,14 @@ describe('an experiment started from the lab page', () => {
 
   const serve = async (
     fail?: { stderr: string },
-    opts?: { solverImage?: boolean; solved?: unknown[]; relaxed?: unknown[]; seconded?: unknown[] },
+    opts?: {
+      solverImage?: boolean;
+      solved?: unknown[];
+      relaxed?: unknown[];
+      seconded?: unknown[];
+      proofCrystal?: number;
+      proofBeam?: number;
+    },
   ) => {
     const fake = fakeRunner(fail, opts);
     app = Fastify();
@@ -302,6 +349,8 @@ describe('a recipe the bench cannot answer alone', () => {
     solved?: unknown[];
     relaxed?: unknown[];
     seconded?: unknown[];
+    proofCrystal?: number;
+    proofBeam?: number;
   }) => {
     const fake = fakeRunner(undefined, opts);
     app = Fastify();
@@ -482,5 +531,104 @@ describe('a recipe the bench cannot answer alone', () => {
     });
     expect(res.statusCode).toBe(422);
     expect(res.json().message).toContain('unobtainium');
+  });
+});
+
+describe('the gate in front of a second program', () => {
+  let app: FastifyInstance;
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'gate-'));
+  });
+  afterEach(async () => {
+    await app?.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const serve = (opts: Parameters<typeof fakeRunner>[1]) => {
+    const fake = fakeRunner(undefined, opts);
+    app = Fastify();
+    registerLabExperimentRoutes(app, { runner: fake.runner, dir });
+    return app.ready().then(() => fake);
+  };
+
+  const DFT = {
+    recipe: 'fcc_dft',
+    question: 'Does quantum mechanics get the spacing right?',
+    hypothesis: 'It lands on the measured one',
+    variants: [{ name: 'copper' }],
+  };
+  const CRYSTAL = {
+    variant: 'copper',
+    symbol: 'Cu',
+    a_eam: 3.615,
+    eam_err: 0.0002,
+    eam_cite: 'LAMMPS with the Cu u3 embedded-atom potential',
+    eam_program: 'LAMMPS',
+    eam_version: 'LAMMPS 29 Sep 2021',
+    eam_settings: 'Cu_u3.eam, box/relax iso 0',
+    eam_fitted_to: 'the measured lattice constant of copper',
+  };
+  const SOLVED = [
+    {
+      variant: 'copper',
+      symbol: 'Cu',
+      a_coarse: 3.6404,
+      a_fine: 3.6411,
+      program: 'GPAW',
+      version: 'GPAW 22.8.0',
+      settings_coarse: 'coarse',
+      settings_fine: 'fine',
+      seconds: 290,
+    },
+  ];
+
+  it('asks a program for a case with a known answer before it takes its numbers', async () => {
+    const fake = await serve({ solved: SOLVED, relaxed: [CRYSTAL] });
+    const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: DFT });
+    expect(res.statusCode).toBe(200);
+    // Twice into the same image: the known case first, the run's own metal after it.
+    const asked = fake.calls.filter((c) => c.code.includes('box/relax'));
+    expect(asked.length).toBe(2);
+    const first = await readFile(String(asked[0]?.inputs?.[0]?.hostPath), 'utf8');
+    expect(first).toContain('aluminium');
+    const sent = await readFile(String(fake.calls.at(-1)?.inputs?.[0]?.hostPath), 'utf8');
+    expect(sent).toContain('3.615');
+  });
+
+  it('takes nothing from a program that misses the known answer, and writes down the miss', async () => {
+    const fake = await serve({ solved: SOLVED, relaxed: [CRYSTAL], proofCrystal: 3.2 });
+    const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: DFT });
+    expect(res.statusCode).toBe(200);
+    const sent = await readFile(String(fake.calls.at(-1)?.inputs?.[0]?.hostPath), 'utf8');
+    expect(sent).not.toContain('a_eam');
+    const id = (res.json() as { id: string }).id;
+    const gate = JSON.parse(await readFile(join(dir, id, 'gate.json'), 'utf8')) as {
+      id: string;
+      ok: boolean;
+      why: string;
+    }[];
+    expect(gate[0]?.id).toBe('lammps');
+    expect(gate[0]?.ok).toBe(false);
+    expect(gate[0]?.why).toContain('missed');
+  });
+
+  it('puts a program through the gate once per build, not once per run', async () => {
+    const fake = await serve({ solved: SOLVED, relaxed: [CRYSTAL] });
+    for (let run = 0; run < 2; run++) {
+      const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: DFT });
+      expect(res.statusCode).toBe(200);
+    }
+    // Two runs, three visits to the image: one exam, then a metal each time.
+    expect(fake.calls.filter((c) => c.code.includes('box/relax')).length).toBe(3);
+  });
+
+  it('asks nobody when the recipe wants no second opinion', async () => {
+    const fake = await serve({});
+    const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: BODY });
+    expect(res.statusCode).toBe(200);
+    expect(fake.calls.some((c) => c.code.includes('box/relax'))).toBe(false);
+    expect(fake.calls.some((c) => c.code.includes('ElmerSolver'))).toBe(false);
   });
 });

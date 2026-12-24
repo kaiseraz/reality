@@ -7,7 +7,9 @@ import { z } from 'zod';
 import { mediaTypeOf } from '../artifacts/file-store.ts';
 import type { DockerRunner } from '../sandbox/docker-runner.ts';
 import { PROVEBENCH_IMAGE } from './provebench.ts';
-import { SolverRefused, relaxFcc, secondBeams, solveBeams, solveFcc } from './solver.ts';
+import { OFFERED } from './solver.ts';
+import { SolverRefused, solveBeams, solveFcc } from './solver.ts';
+import { secondOpinions } from './opinions.ts';
 
 /**
  * Experiments a person starts from the lab page: a question, a guess, and the variants to
@@ -114,6 +116,12 @@ function solverOf(recipes: unknown, id: string): Solver | undefined {
   return named === 'gpaw' || named === 'fem' ? named : undefined;
 }
 
+/** The quantity the recipe would like a second program on, if anybody can compute it. */
+function wantedOf(recipes: unknown, id: string): string {
+  const spec = (recipes as Record<string, { second_opinion_on?: string } | undefined>)?.[id];
+  return String(spec?.second_opinion_on ?? '').trim();
+}
+
 const RUN_LIMITS = { timeoutMs: 240_000, memoryMb: 3072, cpus: 2 };
 const PAGE_LIMITS = { timeoutMs: 120_000, memoryMb: 1024, cpus: 1 };
 /** The newest runs the page is built from: enough to say something, few enough to stay quick. */
@@ -200,7 +208,14 @@ export function registerLabExperimentRoutes(app: FastifyInstance, deps: Deps) {
     busy.add(me);
     try {
       recipes ??= askRecipes(deps);
-      const run = await start(deps, me, body, solverOf(await specs(), body.recipe));
+      const spec = await specs();
+      const run = await start(
+        deps,
+        me,
+        body,
+        solverOf(spec, body.recipe),
+        wantedOf(spec, body.recipe),
+      );
       pages.delete(me);
       return run.ok ? run.run : reply.code(422).send({ error: 'refused', message: run.error });
     } finally {
@@ -344,6 +359,7 @@ async function start(
   by: string,
   body: z.infer<typeof BODY>,
   solver?: Solver,
+  wanted = '',
 ): Promise<{ ok: true; run: ExperimentRun } | { ok: false; error: string }> {
   const id = randomUUID();
   const dir = join(deps.dir, id);
@@ -358,19 +374,39 @@ async function start(
     };
     try {
       const names = body.variants.map((v) => String(v.name ?? '').trim());
-      // The physics first, and then — where this machine has one — a second program on the same
-      // question. The second one is an extra, never a requirement: a run without it loses a
-      // comparison, not a number.
+      // The physics first. Then the run says which quantity it would like a second program on,
+      // and whoever on this machine offers that quantity is asked — after passing a case whose
+      // answer is already known. No recipe names a program, and no program is named here.
       let solved: { variant: string }[];
-      let second: { variant: string }[];
+      let input: unknown;
       if (solver === 'gpaw') {
         solved = await solveFcc(deps.runner, names, keep);
-        second = await relaxFcc(deps.runner, names, keep);
+        input = names;
       } else {
         const beams = await solveBeams(deps.runner, body.variants, keep);
         solved = beams;
-        second = await secondBeams(deps.runner, beams, keep);
+        input = beams.map((b) => ({
+          variant: b.variant,
+          length_mm: b.length_mm,
+          width_mm: b.width_mm,
+          height_mm: b.height_mm,
+          force_N: b.force_N,
+          E_MPa: b.E_MPa,
+          nu: b.nu,
+        }));
       }
+      const { rows, gate } = wanted
+        ? await secondOpinions(
+            { runner: deps.runner, dir: deps.dir },
+            OFFERED,
+            { quantity: wanted, not: solver, input },
+            keep,
+          )
+        : { rows: [], gate: [] };
+      // What happened at the gate travels with the run: a program that failed a known case is
+      // the most interesting thing on the page, and it must not vanish because it was skipped.
+      if (gate.length) await keep('gate.json', JSON.stringify(gate, null, 2));
+      const second = rows as { variant?: string }[];
       asked = {
         ...body,
         variants: body.variants.map((v) => {

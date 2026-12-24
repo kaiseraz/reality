@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import type { DockerRunner } from '../sandbox/docker-runner.ts';
 import { buildLabCode } from './engines.ts';
 import { FEM_ENGINE, FEM_IMAGE } from './fem.ts';
+import type { Opinion } from './opinions.ts';
 
 /**
  * A real solver in front of the bench.
@@ -344,9 +345,15 @@ const ELMER_LIMITS = { timeoutMs: 900_000, memoryMb: 3072, cpus: 2 };
  * Solves the same beams a second time, in the second program. It is an extra, never a
  * requirement: a machine without the image loses a comparison, not a number.
  */
+/** All a second program is told about a beam: no mesh, no first answer, nothing to copy. */
+export type BeamToSecond = Pick<
+  SolvedBeam,
+  'variant' | 'length_mm' | 'width_mm' | 'height_mm' | 'force_N' | 'E_MPa' | 'nu'
+>;
+
 export async function secondBeams(
   runner: Pick<DockerRunner, 'run' | 'imageExists'>,
-  beams: readonly SolvedBeam[],
+  beams: readonly BeamToSecond[],
   write: (name: string, text: string) => Promise<string>,
 ): Promise<SecondedBeam[]> {
   if (!beams.length) return [];
@@ -688,3 +695,65 @@ export async function solveBeams(
   await write('solve.json', JSON.stringify({ solved }, null, 1));
   return solved;
 }
+
+/* ---------------------------------------------------------------------------------------------
+ * What these two programs offer, and what they must pass first.
+ *
+ * Neither is named by a recipe any more. Each says which quantity it speaks about and brings a
+ * case whose answer is known without it; the gate in opinions.ts asks for that case before a run
+ * takes anything else it says. Elmer's case is the one thing a cantilever has that no solver can
+ * argue with: a closed form. The potential's case is weaker on purpose — it was fitted to
+ * lattice constants, so hitting one proves only that it runs and is driven right, which is what
+ * the gate is for. That it is a fit at all is carried separately, and the bench discounts it.
+ * ------------------------------------------------------------------------------------------- */
+
+/** Timoshenko's tip deflection for the proof beam, worked out where anyone can check it:
+ *  F L³/3EI + F L/(5/6 · G · b · h) with F = 500 N, L = 400 mm, b = h = 20 mm, E = 210 GPa. */
+const PROOF_BEAM_MM = 3.816952;
+
+export const ELMER_OPINION: Opinion = {
+  id: 'elmer',
+  image: ELMER_IMAGE,
+  quantity: 'tip_deflection_mm',
+  basis: 'linear elasticity on second-order tetrahedra it meshed itself',
+  proof: {
+    name: 'a 400 mm steel cantilever against the closed form',
+    input: [
+      {
+        variant: 'proof',
+        length_mm: 400,
+        width_mm: 20,
+        height_mm: 20,
+        force_N: 500,
+        E_MPa: 210000,
+        nu: 0.3,
+      },
+    ],
+    expect: PROOF_BEAM_MM,
+    tolerance_pct: 2,
+    source: 'Timoshenko cantilever deflection, bending and shear, computed in this file',
+  },
+  ask: (runner, beams, write) => secondBeams(runner, beams as readonly BeamToSecond[], write),
+  read: (rows) => (rows[0] as SecondedBeam | undefined)?.elmer_displacement_mm,
+};
+
+export const LAMMPS_OPINION: Opinion = {
+  id: 'lammps',
+  image: LAMMPS_IMAGE,
+  quantity: 'lattice_constant_A',
+  basis: 'an embedded-atom potential relaxed until the forces vanish',
+  fittedTo: 'measured lattice constants of the metals it carries potentials for',
+  proof: {
+    name: 'the lattice constant of aluminium',
+    input: ['aluminium'],
+    expect: 4.05,
+    tolerance_pct: 1,
+    source: 'CRC Handbook of Chemistry and Physics, 97th ed.',
+  },
+  ask: (runner, names, write) => relaxFcc(runner, names as readonly string[], write),
+  read: (rows) => (rows[0] as RelaxedCrystal | undefined)?.a_eam,
+};
+
+/** Everyone on this machine who offers a second opinion. A fetched instrument joins this list
+ *  by being fetched; nothing here is a recipe's business. */
+export const OFFERED = [ELMER_OPINION, LAMMPS_OPINION] as const;

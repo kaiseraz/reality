@@ -297,3 +297,114 @@ def test_the_page_says_why_a_fit_agreeing_proves_nothing():
     assert "1 comparison is against a program that was fitted" in data["verdict"]
     assert "counted for nothing" in data["verdict"]
     assert "fitted to this number" in html_of(data)
+
+
+def test_the_page_writes_out_what_it_is_missing():
+    scene = {
+        "title": "First principles against the crystal",
+        "experiments": {
+            "items": [
+                {
+                    "question": "Does quantum mechanics get the spacing of a metal right?",
+                    "measures": "distance between neighbouring atoms",
+                    "unit": "Å",
+                    "variants": [
+                        {
+                            "name": "copper",
+                            "value": 3.6411,
+                            "err": 0.0007,
+                            "compared": [
+                                {
+                                    "kind": "measurement",
+                                    "value": 3.615,
+                                    "err": 0.001,
+                                    "agrees": False,
+                                    "source": "CRC Handbook, 97th ed.",
+                                    "cite": {
+                                        "text": "CRC Handbook, 97th ed.",
+                                        "year": 2016,
+                                        "kind": "measurement",
+                                        "locators": {
+                                            "instrument": "X-ray diffraction",
+                                            "when": "2016",
+                                        },
+                                    },
+                                },
+                                {
+                                    "kind": "computation",
+                                    "value": 3.615,
+                                    "err": 0.0002,
+                                    "agrees": True,
+                                    "source": "LAMMPS with an embedded-atom potential",
+                                    "cite": {
+                                        "text": "LAMMPS",
+                                        "year": 2021,
+                                        "kind": "computation",
+                                        "locators": {
+                                            "program": "LAMMPS",
+                                            "version": "29 Sep 2021",
+                                            "settings": "Cu_u3.eam, box/relax iso 0",
+                                            "fitted_to": "the measured lattice constant of copper",
+                                        },
+                                    },
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ]
+        },
+    }
+    data = report([("run-1", scene)])
+    want = data["wanted"]
+    assert len(want) == 1
+    assert want[0]["quantity"] == "distance between neighbouring atoms"
+    assert "fitted" in want[0]["why"]
+    assert want[0]["not_fitted_to"] == "the measured lattice constant of copper"
+    # The order carries the exam with it, so nobody has to invent one later.
+    assert want[0]["proof"]["expect"] == 3.615
+    page = html_of(data)
+    assert "What this bench is still missing" in page
+    assert "must not be fitted to" in page
+
+
+def test_a_question_a_second_program_already_answered_is_not_wanted():
+    scene = {
+        "title": "A beam",
+        "experiments": {
+            "items": [
+                {
+                    "question": "Does a solid-element solver get a beam right?",
+                    "measures": "tip deflection",
+                    "unit": "mm",
+                    "variants": [
+                        {
+                            "name": "slender",
+                            "value": 3.8043,
+                            "err": 0.0013,
+                            "compared": [
+                                {
+                                    "kind": "computation",
+                                    "value": 3.8017,
+                                    "err": 0.002,
+                                    "agrees": True,
+                                    "source": "Elmer, linear elasticity",
+                                    "cite": {
+                                        "text": "Elmer",
+                                        "year": 2026,
+                                        "kind": "computation",
+                                        "locators": {
+                                            "program": "Elmer",
+                                            "version": "26.2",
+                                            "settings": "second-order tetrahedra",
+                                        },
+                                    },
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ]
+        },
+    }
+    assert report([("run-1", scene)])["wanted"] == []

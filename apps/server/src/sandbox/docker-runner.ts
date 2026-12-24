@@ -264,6 +264,16 @@ export class DockerRunner {
     }
   }
 
+  /**
+   * What Docker says an image actually is. A tag is a name somebody can reuse; this is the
+   * build. Anything that trusts an image because it passed a test once has to know whether the
+   * bytes under the tag are still the ones that passed.
+   */
+  async imageId(name: string): Promise<string> {
+    const r = await exec(this.bin, ['image', 'inspect', '--format', '{{.Id}}', name]);
+    return r.code === 0 ? r.stdout.trim() : '';
+  }
+
   async volumeExists(name: string): Promise<boolean> {
     if (!SAFE_VOLUME.test(name)) return false;
     const r = await exec(this.bin, ['volume', 'inspect', '--format', '{{.Name}}', name]);

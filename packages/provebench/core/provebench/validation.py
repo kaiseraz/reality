@@ -184,6 +184,60 @@ def run_of(scene: dict[str, Any], run: str = "") -> dict[str, Any]:
     }
 
 
+def wanted_of(runs: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What the bench is missing, in the form somebody could go and fetch.
+
+    A page that only reports what it has is a brochure. This is the other half: for every
+    question where nothing but Reality's own program has spoken, the bench writes out what a
+    second opinion would have to be — the quantity, what it must not have been tuned on, and a
+    case it would have to get right first. Nobody is named. Which program can do it is not the
+    bench's business, and a program that answers this is still a stranger until it passes.
+    """
+    want: dict[str, dict[str, Any]] = {}
+    for run in runs:
+        cases = run["cases"]
+        if not cases:
+            continue
+        others = [
+            c
+            for c in cases
+            if not c["world"]
+            and not c["same_program"]
+            and not c["fitted_to"]
+            and not c["exact"]
+            and c["complete"]
+        ]
+        if others:
+            continue
+        tuned = [c for c in cases if c["fitted_to"] and not c["same_program"]]
+        known = next((c for c in cases if c["world"] and c["complete"]), None)
+        key = run["measures"] or run["question"]
+        if key in want:
+            continue
+        want[key] = {
+            "quantity": run["measures"],
+            "unit": run["unit"],
+            "question": run["question"],
+            "why": (
+                "every program that spoke here was fitted to the number it is held against"
+                if tuned
+                else "nothing but the program that computed it has spoken about this number"
+            ),
+            "not_fitted_to": (tuned[0]["fitted_to"] if tuned else ""),
+            "proof": (
+                {
+                    "case": known["variant"],
+                    "expect": known["against"],
+                    "unit": run["unit"],
+                    "source": known["source"],
+                }
+                if known
+                else None
+            ),
+        }
+    return list(want.values())
+
+
 def _headline(cases: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """The numbers at the top: counted, never claimed."""
     world = [c for c in cases if c["world"] and c["complete"]]
@@ -294,6 +348,7 @@ def report(scenes: Iterable[tuple[str, dict[str, Any]]], *, title: str = "Valida
     runs = [run_of(scene, run) for run, scene in scenes]
     cases = [c for r in runs for c in r["cases"]]
     head = _headline(cases)
+    wanted = wanted_of(runs)
     notes: list[str] = []
     if head["incomplete"]:
         notes.append(
@@ -310,6 +365,7 @@ def report(scenes: Iterable[tuple[str, dict[str, Any]]], *, title: str = "Valida
         "headline": head,
         "verdict": _verdict(head),
         "runs": runs,
+        "wanted": wanted,
         "notes": notes,
     }
 
@@ -492,6 +548,31 @@ def html_of(data: dict[str, Any]) -> str:
     ]
     for note in data["notes"]:
         parts.append(f'<p class="note">{escape(note)}</p>')
+    # What is missing, written as an order anybody could fill. A page that lists only its own
+    # strengths is advertising; this is the bench saying out loud where it cannot yet be held.
+    if data.get("wanted"):
+        parts.append("<h2>What this bench is still missing</h2>")
+        parts.append(
+            '<p class="q">No program is named here. Whoever can compute these has to get the '
+            "stated case right first, and is a stranger until then.</p>"
+        )
+        parts.append("<ul class=\"rules\">")
+        for want in data["wanted"]:
+            said = f"A second program for {want['quantity'] or want['question']}"
+            if want["unit"]:
+                said += f" (in {want['unit']})"
+            said += f" — {want['why']}"
+            if want["not_fitted_to"]:
+                said += f", and it must not be fitted to {want['not_fitted_to']}"
+            proof = want.get("proof")
+            if proof and proof["expect"] is not None:
+                said += (
+                    f". It would have to get {proof['case']} right first: "
+                    f"{proof['expect']:.6g} {proof['unit']}".rstrip()
+                    + f", from {proof['source']}"
+                )
+            parts.append(f"<li>{escape(said)}.</li>")
+        parts.append("</ul>")
     for run in data["runs"]:
         parts.append(f"<h2>{escape(run['title'] or run['question'] or 'A run')}</h2>")
         if run["question"] and run["question"] != run["title"]:
