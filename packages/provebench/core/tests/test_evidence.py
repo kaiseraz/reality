@@ -158,3 +158,42 @@ def test_a_file_may_carry_its_own_data_columns_too(tmp_path):
     assert exp.references_from(table(path)) == 1
     assert "metallic radii" in exp.variants[0].refs[0]["source"]
     assert "293" not in exp.variants[0].refs[0]["source"]
+
+
+def test_a_number_out_of_a_program_has_to_say_which_program():
+    s = source(
+        "GPAW run of fcc copper",
+        kind="computation",
+        program="GPAW with PBE",
+        version="22.8.0",
+        settings="plane waves to 400 eV, 8^3 k-points",
+    )
+    assert s.kind == "computation"
+    assert "22.8.0" in s.text
+    with pytest.raises(ValueError, match="run it again"):
+        source("GPAW run of fcc copper", kind="computation", program="GPAW with PBE")
+
+
+def test_a_computed_value_is_not_a_published_one(tmp_path):
+    bench = Bench("T")
+    exp = experiment(bench)
+    v = exp.variant("copper")
+    v.twice(2.5746, 2.5562, method_a="a", method_b="b", model_a="DFT", model_b="X-ray", err=0.001)
+    v.computed_elsewhere(
+        2.5742,
+        err=0.0005,
+        source={
+            "cite": "the same solver on a coarser grid",
+            "kind": "computation",
+            "program": "GPAW with PBE",
+            "version": "22.8.0",
+            "settings": "plane waves to 340 eV, 6^3 k-points",
+        },
+    )
+    out = exp.conclude()
+    row = out["variants"][0]
+    # Another program agreeing is said out loud, and it is not the world agreeing.
+    assert row["status"] != "known"
+    assert "not the world agreeing" in row["why"]
+    with pytest.raises(ValueError, match="which program"):
+        v.computed_elsewhere(2.57, source={"cite": "somebody's spreadsheet", "year": 2024, "page": "3"})

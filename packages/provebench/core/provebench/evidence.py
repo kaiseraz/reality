@@ -14,6 +14,8 @@ Two rules, and they are not advice:
 * A published value without a year and without something to look it up by (a DOI, an ISBN, a
   URL, a page or a table) is refused. A line of prose is not a source.
 * A measured value is refused unless it says who measured it, with what, and when.
+* A number out of a program is refused unless it says which program, which version, and with
+  which settings, so the same run can be done again.
 
 A table is read from a real file. Its SHA-256, its size and its row count go onto the bench, so
 a value cannot be quietly changed afterwards without the digest saying so. The file is parsed
@@ -37,6 +39,10 @@ LOCATORS = ("doi", "isbn", "issn", "url", "page", "table", "figure", "arxiv", "p
 #: What a measurement has to say about itself, beyond who took it.
 MEASURED_OF = ("instrument", "when")
 
+#: What a computed number has to say about itself. A number out of a program is only worth
+#: anything if somebody else can run the same program the same way and get it again.
+COMPUTED_OF = ("program", "version", "settings")
+
 
 @dataclass(frozen=True)
 class Source:
@@ -51,8 +57,8 @@ class Source:
     def __post_init__(self):
         if not str(self.cite).strip():
             raise ValueError("A source starts with the words to look it up by.")
-        if self.kind not in ("literature", "measurement"):
-            raise ValueError('A source is either "literature" or "measurement".')
+        if self.kind not in ("literature", "measurement", "computation"):
+            raise ValueError('A source is "literature", "measurement" or "computation".')
         if self.kind == "literature":
             if not self.year:
                 raise ValueError(f'"{self.cite}" needs the year it was published.')
@@ -62,7 +68,7 @@ class Source:
                     + ", ".join(LOCATORS)
                     + "."
                 )
-        else:
+        elif self.kind == "measurement":
             missing = [k for k in MEASURED_OF if not self.locators.get(k)]
             if missing:
                 raise ValueError(
@@ -70,13 +76,21 @@ class Source:
                     + " and ".join(missing)
                     + " it was measured."
                 )
+        else:
+            missing = [k for k in COMPUTED_OF if not self.locators.get(k)]
+            if missing:
+                raise ValueError(
+                    f'"{self.cite}" came out of a program, so it has to say its '
+                    + " and ".join(missing)
+                    + ", or nobody can run it again."
+                )
 
     @property
     def text(self) -> str:
         bits = [self.cite]
         if self.year:
             bits.append(f"({self.year})")
-        for k in (*LOCATORS, *MEASURED_OF):
+        for k in (*LOCATORS, *MEASURED_OF, *COMPUTED_OF):
             v = self.locators.get(k)
             if v:
                 bits.append(f"{k}: {v}")
@@ -97,11 +111,10 @@ class Source:
 
 def source(cite: str, *, year: int | None = None, kind: str = "literature", note: str = "", **locators) -> Source:
     """`source("Kittel ...", year=2005, isbn="...", page="table 2.3")` — keywords are locators."""
-    unknown = [k for k in locators if k not in LOCATORS and k not in MEASURED_OF]
+    known = (*LOCATORS, *MEASURED_OF, *COMPUTED_OF)
+    unknown = [k for k in locators if k not in known]
     if unknown:
-        raise ValueError(
-            "A source is looked up by " + ", ".join((*LOCATORS, *MEASURED_OF)) + f", not by {unknown[0]}."
-        )
+        raise ValueError("A source is looked up by " + ", ".join(known) + f", not by {unknown[0]}.")
     return Source(cite, year=year, kind=kind, locators={k: str(v) for k, v in locators.items() if v}, note=note)
 
 
@@ -117,7 +130,7 @@ def as_source(what, **kw) -> Source:
             year=_year(d.pop("year", None)),
             kind=str(d.pop("kind", "literature") or "literature"),
             note=str(d.pop("note", "") or ""),
-            **{k: v for k, v in d.items() if (k in LOCATORS or k in MEASURED_OF) and v},
+            **{k: v for k, v in d.items() if k in (*LOCATORS, *MEASURED_OF, *COMPUTED_OF) and v},
         )
     return source(str(what or ""), **kw)
 

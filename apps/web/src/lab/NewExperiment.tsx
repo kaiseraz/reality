@@ -135,10 +135,13 @@ export function NewExperiment({
     return (
       <div className="lab-reading exp-running">
         <Icon name="flask" />
-        <b>The bench is measuring</b>
+        <b>{spec?.solver ? 'The solver is working' : 'The bench is measuring'}</b>
         <p>
-          Every variant is worked out twice over and held against what is published. Nothing is
-          called a discovery here; the verdict says what each number is.
+          {spec?.solver
+            ? 'The physics is being solved from first principles, twice over on two grids, before the bench sees a single number. About five minutes per ' +
+              spec.variant_label +
+              '; leaving this page does not stop it.'
+            : 'Every variant is worked out twice over and held against what is published. Nothing is called a discovery here; the verdict says what each number is.'}
         </p>
         <span className="lab-reading-bar" />
       </div>
@@ -233,7 +236,7 @@ export function NewExperiment({
                 <li key={n}>
                   <button
                     className="chip"
-                    disabled={names.includes(n)}
+                    disabled={names.includes(n) || names.length >= (spec.max_variants ?? 24)}
                     onClick={() =>
                       setRows((r) => [
                         ...filled(r).map((x) => ({ ...blank(spec), ...x })),
@@ -272,7 +275,11 @@ export function NewExperiment({
           </div>
           {spec.note && <p className="muted small">{spec.note}</p>}
           <div className="exp-line">
-            <button className="btn-ghost" onClick={() => setRows((r) => [...r, blank(spec)])}>
+            <button
+              className="btn-ghost"
+              disabled={rows.length >= (spec.max_variants ?? 24)}
+              onClick={() => setRows((r) => [...r, blank(spec)])}
+            >
               <Icon name="plus" /> One more {spec.variant_label}
             </button>
             <span className="grow" />

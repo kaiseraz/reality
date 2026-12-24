@@ -170,6 +170,29 @@ class Variant:
             }
         )
 
+    def computed_elsewhere(self, value: float, *, err: float = 0.0, source, **cite) -> None:
+        """
+        A number for this very quantity out of another program: a solver, a simulation, a code
+        somebody else can run. It needs the program, its version and its settings, or it is not
+        repeatable. Agreeing with it is not the same as agreeing with the world: the verdict keeps
+        the two apart, and a run held up only by another program is never called known.
+        """
+        src = as_source(source, kind="computation", **cite)
+        if src.kind != "computation":
+            raise ValueError(
+                "A computed value needs a computation source: which program, which version, "
+                "with which settings."
+            )
+        self.refs.append(
+            {
+                "kind": "computation",
+                "value": float(value),
+                "err": abs(float(err)),
+                "source": src.text,
+                "cite": src.as_dict(),
+            }
+        )
+
     def measured_from(
         self,
         table: Table,
@@ -299,7 +322,7 @@ class Experiment:
             room = v.err + ref["err"]
             off = abs(v.value - ref["value"])
             ok = off <= room
-            word = "published" if ref["kind"] == "literature" else "measured"
+            word = {"literature": "published", "measurement": "measured"}.get(ref["kind"], "computed")
             self.bench.note_check(
                 f"{v.id}_vs_{ref['kind']}_{i}",
                 f"{self.measures} of {v.name} against the {word} value",
@@ -405,61 +428,90 @@ class Experiment:
             supported = None
 
         # What each variant is, in plain words. Nothing is a discovery; a few things are candidates.
-        calibrated = any(c["agrees"] for rows in compared.values() for c in rows)
+        # A reference is only a hold on the world if somebody measured or published it. Another
+        # program agreeing is worth saying, but it is not the world agreeing.
+        def _hard(rows):
+            return [c for c in rows if c["kind"] in ("literature", "measurement")]
+
+        def _soft(rows):
+            return [c for c in rows if c["kind"] == "computation"]
+
+        def _also(rows):
+            soft = _soft(rows)
+            if not soft:
+                return ""
+            agree = [c for c in soft if c["agrees"]]
+            if agree:
+                return (
+                    " Another program got the same number ("
+                    + agree[0]["source"].split(" · ")[0]
+                    + "), which is worth something and is not the world agreeing."
+                )
+            return (
+                " Another program got a different number ("
+                + soft[0]["source"].split(" · ")[0]
+                + f", apart by {soft[0]['off']:.3g} {self.unit}), so the number is not settled."
+            )
+
+        calibrated = any(c["agrees"] for rows in compared.values() for c in _hard(rows))
         verdicts = []
         for row in ranking:
             name = row["name"]
             rows = compared[name]
-            agrees = [c for c in rows if c["agrees"]]
-            differs = [c for c in rows if not c["agrees"]]
+            agrees = [c for c in _hard(rows) if c["agrees"]]
+            differs = [c for c in _hard(rows) if not c["agrees"]]
+            also = _also(rows)
             if differs:
                 status, why = (
                     "disagrees with what is known",
                     f"it is {differs[0]['off']:.3g} {self.unit} away from the {differs[0]['kind']} "
                     f"value, more than the {differs[0]['room']:.3g} both error ranges leave. "
                     "Either the bench or the reference is wrong; this is worth looking at, and it "
-                    "is not a finding.",
+                    "is not a finding." + also,
                 )
             elif agrees:
                 status, why = (
                     "known",
                     f"it matches a {agrees[0]['kind']} value inside both error ranges, so it says "
-                    "the method works, not that anything new was found.",
+                    "the method works, not that anything new was found." + also,
                 )
             elif not row["independent"]:
                 status, why = (
                     "not a candidate",
                     "both numbers rest on the same model, or no model was named for them, so a "
-                    "mistake in it would show up twice and look like agreement.",
+                    "mistake in it would show up twice and look like agreement." + also,
                 )
             elif row["agreed"] is False:
                 status, why = (
                     "not a candidate",
-                    "the two methods did not agree on it, so the number itself is not settled.",
+                    "the two methods did not agree on it, so the number itself is not settled."
+                    + also,
                 )
             elif name != lead["name"]:
                 status, why = (
                     "no reference",
                     "nothing published or measured was given for it, and it does not lead the "
-                    "field, so there is nothing to claim.",
+                    "field, so there is nothing to claim." + also,
                 )
             elif not clear:
                 status, why = (
                     "not a candidate",
-                    "it leads, but by no more than the error ranges allow.",
+                    "it leads, but by no more than the error ranges allow." + also,
                 )
             elif not calibrated:
                 status, why = (
                     "not a candidate",
                     "it leads and the methods agree, but no variant of this run was held against "
-                    "a published or measured value, so the method was never shown to work here.",
+                    "a published or measured value, so the method was never shown to work here."
+                    + also,
                 )
             else:
                 status, why = (
                     "candidate",
                     "it leads by more than the error ranges, the two methods agree on it, nothing "
                     "published or measured was there to hold it against, and other variants of "
-                    "this same run did match their references. A candidate, to be measured.",
+                    "this same run did match their references. A candidate, to be measured."
+                    + also,
                 )
             verdicts.append({**row, "status": status, "why": why, "compared": rows})
 

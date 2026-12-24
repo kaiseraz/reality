@@ -58,6 +58,36 @@ SPECS: dict[str, dict] = {
         # Filled in below from the shipped table, so the form offers what the bench actually has.
         "suggest": [],
     },
+    "fcc_dft": {
+        "id": "fcc_dft",
+        "title": "First principles against the crystal",
+        "field": "condensed matter",
+        "solver": "gpaw",
+        "about": (
+            "The distance between neighbouring atoms, solved from quantum mechanics and then held "
+            "against the crystal. GPAW computes the energy of the metal at five volumes and fits "
+            "the equilibrium lattice constant, with no measured length anywhere in the "
+            "calculation; the bench holds that number against the lattice constant read by X-ray "
+            "diffraction and against the published metallic radius. Every metal is solved twice, "
+            "on a coarse grid and a finer one, and what the two differ by becomes the error range."
+        ),
+        "measures": "distance between neighbouring atoms",
+        "unit": "Å",
+        "best": "min",
+        "question": "Does quantum mechanics get the spacing of a metal right?",
+        "hypothesis": "The computed spacing lands on the measured one, inside the error ranges",
+        "variant_label": "metal",
+        "fields": [
+            {"key": "name", "label": "metal", "type": "text", "required": True},
+        ],
+        "note": (
+            "This one really solves the physics, so it takes about five minutes per metal and at "
+            "most four at a time. Only the metals below can be solved: the bench ships their "
+            "datasets and their measured values."
+        ),
+        "max_variants": 4,
+        "suggest": [],
+    },
     "table": {
         "id": "table",
         "title": "Numbers you already have, judged the same way",
@@ -142,6 +172,88 @@ def _fcc_spacing(payload: dict, bench: Bench, exp: Experiment) -> None:
     exp.references_from(radii, value="value", err="err")
 
 
+def _fcc_dft(payload: dict, bench: Bench, exp: Experiment) -> None:
+    """Values from the solver, held against the crystal. The solver runs before the bench does."""
+    xray = shipped("fcc_metals_xray.csv")
+    bulk = shipped("fcc_metals_bulk.csv")
+    radii = shipped("fcc_metals_radius.csv")
+    xray.note_on(bench, "xray")
+    bulk.note_on(bench, "bulk")
+    known_xray = {r["variant"].lower(): r for r in xray.rows}
+    known_bulk = {r["variant"].lower(): r for r in bulk.rows}
+    for row in payload["variants"]:
+        name = str(row.get("name", "")).strip()
+        if not name:
+            raise ValueError("Every variant needs a name.")
+        a_fine, a_coarse = _num(row, "a_fine"), _num(row, "a_coarse")
+        if a_fine is None or a_coarse is None:
+            raise ValueError(
+                f"{name} has no solved lattice constant. This recipe is answered by the solver "
+                "first and the bench second; it cannot be run on typed-in numbers."
+            )
+        seen = known_xray.get(name.lower())
+        if seen is None:
+            raise ValueError(
+                f"{name} has nothing measured to hold the computation against "
+                f"({', '.join(sorted(known_xray))})."
+            )
+        a_seen = _num(seen, "a_angstrom")
+        seen_err = _num(seen, "err_angstrom", 0.002) or 0.002
+        grid = abs(a_fine - a_coarse)
+        v = exp.variant(
+            name,
+            {
+                "a_computed_angstrom": a_fine,
+                "a_coarse_angstrom": a_coarse,
+                "a_xray_angstrom": a_seen,
+                "solver_seconds": _num(row, "seconds", 0.0),
+            },
+            note=str(row.get("settings_fine") or ""),
+        )
+        v.twice(
+            a_fine / FCC,
+            a_seen / FCC,
+            method_a="the energy of the crystal at five volumes, fitted for its minimum",
+            method_b="the lattice constant read by X-ray diffraction, divided by √2",
+            model_a=str(row.get("program") or "a density-functional solver"),
+            model_b="X-ray diffraction of the crystal (Kittel)",
+            err=math.sqrt(grid**2 + seen_err**2) / FCC,
+            rel=3e-3,
+        )
+        # The same number out of the coarse grid: a hold on the arithmetic, not on the world.
+        v.computed_elsewhere(
+            a_coarse / FCC,
+            err=grid / FCC,
+            source={
+                "cite": "the same solver on a coarser grid",
+                "kind": "computation",
+                "program": str(row.get("program") or "a density-functional solver"),
+                "version": str(row.get("version") or "unstated"),
+                "settings": str(row.get("settings_coarse") or "unstated"),
+            },
+        )
+        # What the metal weighs, from tables that were measured rather than computed.
+        have = known_bulk.get(name.lower())
+        if have:
+            rho, mass = _num(have, "density_kg_m3"), _num(have, "molar_mass_g_mol")
+            if rho and mass:
+                a_weighed = (4.0 * (mass * 1e-3) / (rho * N_A)) ** (1 / 3) * 1e10
+                v.literature(
+                    a_weighed / FCC,
+                    err=0.004,
+                    source=as_source(
+                        {
+                            "cite": "CRC Handbook of Chemistry and Physics, 97th ed., densities of "
+                            "the elements; IUPAC/CIAAW standard atomic weights",
+                            "year": 2016,
+                            "page": "properties of the elements",
+                            "url": "https://ciaaw.org/atomic-weights.htm",
+                        }
+                    ),
+                )
+    exp.references_from(radii, value="value", err="err")
+
+
 def _table(payload: dict, bench: Bench, exp: Experiment) -> None:
     for row in payload["variants"]:
         name = str(row.get("name", "")).strip()
@@ -172,15 +284,19 @@ def _table(payload: dict, bench: Bench, exp: Experiment) -> None:
 def _fill_suggestions() -> None:
     """What the form can offer: the metals the shipped table already holds."""
     try:
-        SPECS["fcc_spacing"]["suggest"] = sorted(r["variant"] for r in shipped("fcc_metals_bulk.csv").rows)
+        have = sorted(r["variant"] for r in shipped("fcc_metals_bulk.csv").rows)
+        SPECS["fcc_spacing"]["suggest"] = have
+        SPECS["fcc_dft"]["suggest"] = have
     except Exception:  # a bench without its tables still answers the other recipes
         SPECS["fcc_spacing"]["suggest"] = []
+        SPECS["fcc_dft"]["suggest"] = []
 
 
 _fill_suggestions()
 
 RECIPES: dict[str, Callable[[dict, Bench, Experiment], None]] = {
     "fcc_spacing": _fcc_spacing,
+    "fcc_dft": _fcc_dft,
     "table": _table,
 }
 
@@ -194,8 +310,9 @@ def run_recipe(payload: dict, out_dir: str) -> tuple[dict, dict]:
     if spec is None:
         raise ValueError(f"There is no recipe called \"{rid}\". There is: {', '.join(SPECS)}.")
     variants = payload.get("variants") or []
-    if not 1 <= len(variants) <= MAX_VARIANTS:
-        raise ValueError(f"An experiment runs between 1 and {MAX_VARIANTS} variants, not {len(variants)}.")
+    most = int(spec.get("max_variants") or MAX_VARIANTS)
+    if not 1 <= len(variants) <= most:
+        raise ValueError(f"An experiment runs between 1 and {most} variants, not {len(variants)}.")
     question = str(payload.get("question") or spec["question"]).strip()
     hypothesis = str(payload.get("hypothesis") or spec["hypothesis"]).strip()
     if not question or not hypothesis:

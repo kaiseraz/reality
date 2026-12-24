@@ -6,7 +6,15 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { registerLabExperimentRoutes } from '../src/lab/experiment.ts';
 import type { DockerRunner, RunRequest, RunResult } from '../src/sandbox/docker-runner.ts';
 
-const SPECS = { table: { id: 'table', title: 'Numbers you already have', fields: [] } };
+const SPECS = {
+  table: { id: 'table', title: 'Numbers you already have', fields: [] },
+  fcc_dft: {
+    id: 'fcc_dft',
+    title: 'First principles against the crystal',
+    solver: 'gpaw',
+    fields: [],
+  },
+};
 const SUMMARY = {
   title: 'Which alloy resists compression best?',
   question: 'Which alloy resists compression best?',
@@ -17,24 +25,34 @@ const SUMMARY = {
 };
 
 /** A bench that writes what a run leaves behind, and remembers what it was asked. */
-function fakeRunner(fail?: { stderr: string }): {
-  runner: Pick<DockerRunner, 'run'>;
+function fakeRunner(
+  fail?: { stderr: string },
+  opts: { solverImage?: boolean; solved?: unknown[] } = {},
+): {
+  runner: Pick<DockerRunner, 'run' | 'imageExists'>;
   calls: RunRequest[];
 } {
   const calls: RunRequest[] = [];
   const runner = {
+    imageExists: async (_name: string) => opts.solverImage !== false,
     async run(req: RunRequest): Promise<RunResult> {
       calls.push(req);
       const dir = await mkdtemp(join(tmpdir(), 'fake-exp-'));
       const asksForSpecs = req.code.includes('SPECS');
-      const names = fail || asksForSpecs ? [] : ['scene.json', 'checks.json', 'cell.cif'];
+      const isSolver = req.code.includes('EquationOfState');
+      const names =
+        fail || asksForSpecs || isSolver ? [] : ['scene.json', 'checks.json', 'cell.cif'];
       for (const name of names) await writeFile(join(dir, name), `{"${name}": true}`, 'utf8');
       return {
         runId: 'r1',
         image: req.image ?? 'none',
         exitCode: fail ? 4 : 0,
         status: fail ? 'failed' : 'succeeded',
-        stdout: fail ? '' : JSON.stringify(asksForSpecs ? SPECS : SUMMARY),
+        stdout: fail
+          ? ''
+          : JSON.stringify(
+              asksForSpecs ? SPECS : isSolver ? { solved: opts.solved ?? [] } : SUMMARY,
+            ),
         stderr: fail?.stderr ?? '',
         durationMs: 1,
         outputs: names.map((name) => ({ name, path: join(dir, name), sizeBytes: 12 })),
@@ -61,8 +79,11 @@ describe('an experiment started from the lab page', () => {
   let app: FastifyInstance;
   let dir: string;
 
-  const serve = async (fail?: { stderr: string }) => {
-    const fake = fakeRunner(fail);
+  const serve = async (
+    fail?: { stderr: string },
+    opts?: { solverImage?: boolean; solved?: unknown[] },
+  ) => {
+    const fake = fakeRunner(fail, opts);
     app = Fastify();
     registerLabExperimentRoutes(app, { runner: fake.runner, dir });
     await app.ready();
@@ -95,8 +116,9 @@ describe('an experiment started from the lab page', () => {
     expect(run.files).toContain('scene.json');
     expect(run.summary.leader).toBe('alloy B');
     // Values went to the bench, not code: the payload is a file it reads.
-    expect(fake.calls[0]?.inputs?.[0]?.name).toBe('run.json');
-    expect(fake.calls[0]?.code).not.toContain('alloy');
+    const ran = fake.calls.find((c) => c.inputs?.some((i) => i.name === 'run.json'));
+    expect(ran?.inputs?.[0]?.name).toBe('run.json');
+    expect(ran?.code).not.toContain('alloy');
 
     const list = await app.inject({ method: 'GET', url: '/api/lab/experiments' });
     expect((list.json() as { id: string }[]).map((r) => r.id)).toEqual([run.id]);
@@ -152,5 +174,76 @@ describe('an experiment started from the lab page', () => {
       const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload });
       expect(res.statusCode).toBe(400);
     }
+  });
+});
+
+describe('a recipe the bench cannot answer alone', () => {
+  let app: FastifyInstance;
+  let dir: string;
+
+  const DFT = {
+    recipe: 'fcc_dft',
+    question: 'Does quantum mechanics get the spacing right?',
+    hypothesis: 'It lands on the measured one',
+    variants: [{ name: 'copper' }],
+  };
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'reality-dft-'));
+  });
+
+  afterEach(async () => {
+    await app?.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const serve = async (opts: { solverImage?: boolean; solved?: unknown[] }) => {
+    const fake = fakeRunner(undefined, opts);
+    app = Fastify();
+    registerLabExperimentRoutes(app, { runner: fake.runner, dir });
+    await app.ready();
+    return fake;
+  };
+
+  it('solves the physics first and hands the numbers to the bench', async () => {
+    const fake = await serve({
+      solved: [
+        {
+          variant: 'copper',
+          symbol: 'Cu',
+          a_coarse: 3.6404,
+          a_fine: 3.6411,
+          program: 'GPAW',
+          version: 'GPAW 22.8.0',
+          settings_coarse: 'coarse',
+          settings_fine: 'fine',
+          seconds: 290,
+        },
+      ],
+    });
+    const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: DFT });
+    expect(res.statusCode).toBe(200);
+    const solver = fake.calls.find((c) => c.code.includes('EquationOfState'));
+    expect(solver?.image).toContain('gpaw');
+    const bench = fake.calls.at(-1);
+    expect(bench?.image).not.toContain('gpaw');
+  });
+
+  it('says so in plain words when the solver image is not there', async () => {
+    await serve({ solverImage: false });
+    const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: DFT });
+    expect(res.statusCode).toBe(422);
+    expect(res.json().message).toContain('not on this machine');
+  });
+
+  it('refuses a crystal the solver has no datasets for', async () => {
+    await serve({});
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/lab/experiments',
+      payload: { ...DFT, variants: [{ name: 'unobtainium' }] },
+    });
+    expect(res.statusCode).toBe(422);
+    expect(res.json().message).toContain('unobtainium');
   });
 });

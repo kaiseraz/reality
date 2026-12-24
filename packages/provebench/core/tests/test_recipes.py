@@ -120,3 +120,59 @@ def test_a_metal_the_bench_has_no_table_for_says_what_it_needs(tmp_path):
     row = next(v for v in result["variants"] if v["name"] == "unobtainium")
     assert row["status"] in ("no reference", "candidate", "not a candidate")
     assert row["refs"] == []
+
+
+def test_the_dft_recipe_needs_the_solver(tmp_path):
+    with pytest.raises(ValueError, match="answered by the solver"):
+        run_recipe(
+            {
+                "recipe": "fcc_dft",
+                "question": "Does it?",
+                "hypothesis": "It does",
+                "variants": [{"name": "copper"}],
+            },
+            str(tmp_path),
+        )
+
+
+def test_the_dft_recipe_holds_the_computation_against_the_crystal(tmp_path):
+    solved = {
+        "name": "copper",
+        "a_fine": 3.6411,
+        "a_coarse": 3.6404,
+        "seconds": 290,
+        "program": "GPAW, density-functional theory with PBE",
+        "version": "GPAW 22.8.0",
+        "settings_fine": "plane waves to 400 eV, 8^3 k-points",
+        "settings_coarse": "plane waves to 340 eV, 6^3 k-points",
+    }
+    scene, result = run_recipe(
+        {
+            "recipe": "fcc_dft",
+            "question": "Does quantum mechanics get the spacing right?",
+            "hypothesis": "It lands on the measured one",
+            "variants": [solved],
+        },
+        str(tmp_path),
+    )
+    row = result["variants"][0]
+    # The computed spacing of copper is known to come out high; the bench says so rather than
+    # rounding it away, and the two numbers rest on different things.
+    assert row["independent"] is True
+    assert row["status"] == "disagrees with what is known"
+    assert "GPAW" in row["models"][0]
+    assert any(c["kind"] == "computation" for c in row["compared"])
+    assert result["calibrated"] is True
+
+
+def test_the_dft_recipe_takes_four_metals_at_most(tmp_path):
+    with pytest.raises(ValueError, match="between 1 and 4"):
+        run_recipe(
+            {
+                "recipe": "fcc_dft",
+                "question": "Does it?",
+                "hypothesis": "It does",
+                "variants": [{"name": n} for n in ("copper", "nickel", "silver", "gold", "lead")],
+            },
+            str(tmp_path),
+        )

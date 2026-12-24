@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { mediaTypeOf } from '../artifacts/file-store.ts';
 import type { DockerRunner } from '../sandbox/docker-runner.ts';
 import { PROVEBENCH_IMAGE } from './provebench.ts';
+import { SolverRefused, solveFcc } from './solver.ts';
 
 /**
  * Experiments a person starts from the lab page: a question, a guess, and the variants to
@@ -77,8 +78,16 @@ export interface ExperimentRun {
 }
 
 interface Deps {
-  runner: Pick<DockerRunner, 'run'>;
+  runner: Pick<DockerRunner, 'run' | 'imageExists'>;
   dir: string;
+}
+
+/** Recipes the bench cannot answer alone: a solver runs first and its numbers go in. */
+type Solver = 'gpaw';
+
+function solverOf(recipes: unknown, id: string): Solver | undefined {
+  const spec = (recipes as Record<string, { solver?: string } | undefined>)?.[id];
+  return spec?.solver === 'gpaw' ? 'gpaw' : undefined;
 }
 
 const RUN_LIMITS = { timeoutMs: 240_000, memoryMb: 3072, cpus: 2 };
@@ -88,15 +97,18 @@ const busy = new Set<string>();
 export function registerLabExperimentRoutes(app: FastifyInstance, deps: Deps) {
   let recipes: Promise<unknown> | undefined;
 
+  /** The recipes, as the bench declares them; undefined if the bench could not be asked. */
+  const specs = async (): Promise<unknown> => {
+    try {
+      return await recipes;
+    } catch {
+      return undefined;
+    }
+  };
+
   /** What the bench can be asked, as the bench itself declares it: the form is drawn from this. */
   app.get('/api/lab/experiments/recipes', async (_req, reply) => {
-    recipes ??= deps.runner
-      .run({ code: RECIPES_CODE, image: PROVEBENCH_IMAGE, limits: { timeoutMs: 120_000 } })
-      .then(async (r) => {
-        await r.cleanup();
-        if (r.status !== 'succeeded') throw new Error(reason(r.stderr, r.status));
-        return JSON.parse(r.stdout.trim().split('\n').at(-1) ?? '{}') as unknown;
-      });
+    recipes ??= askRecipes(deps);
     try {
       return await recipes;
     } catch (e) {
@@ -122,7 +134,8 @@ export function registerLabExperimentRoutes(app: FastifyInstance, deps: Deps) {
     if (busy.has(me)) return reply.code(429).send({ error: 'already_running' });
     busy.add(me);
     try {
-      const run = await start(deps, me, body);
+      recipes ??= askRecipes(deps);
+      const run = await start(deps, me, body, solverOf(await specs(), body.recipe));
       return run.ok ? run.run : reply.code(422).send({ error: 'refused', message: run.error });
     } finally {
       busy.delete(me);
@@ -197,16 +210,53 @@ async function list(dir: string, by: string): Promise<ExperimentRun[]> {
   return runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+function askRecipes(deps: Deps): Promise<unknown> {
+  return deps.runner
+    .run({ code: RECIPES_CODE, image: PROVEBENCH_IMAGE, limits: { timeoutMs: 120_000 } })
+    .then(async (r) => {
+      await r.cleanup();
+      if (r.status !== 'succeeded') throw new Error(reason(r.stderr, r.status));
+      return JSON.parse(r.stdout.trim().split('\n').at(-1) ?? '{}') as unknown;
+    });
+}
+
 async function start(
   deps: Deps,
   by: string,
   body: z.infer<typeof BODY>,
+  solver?: Solver,
 ): Promise<{ ok: true; run: ExperimentRun } | { ok: false; error: string }> {
   const id = randomUUID();
   const dir = join(deps.dir, id);
   await mkdir(dir, { recursive: true });
+  let asked = body;
+  if (solver === 'gpaw') {
+    // The physics is solved first, in the solver's own image; the bench then judges the numbers.
+    try {
+      const solved = await solveFcc(
+        deps.runner,
+        body.variants.map((v) => String(v.name ?? '').trim()),
+        async (name, text) => {
+          const at = join(dir, name);
+          await writeFile(at, text, 'utf8');
+          return at;
+        },
+      );
+      asked = {
+        ...body,
+        variants: body.variants.map((v) => {
+          const got = solved.find((s) => s.variant === String(v.name ?? '').trim());
+          return got ? { ...v, ...got } : v;
+        }),
+      };
+    } catch (e) {
+      await rm(dir, { recursive: true, force: true });
+      if (e instanceof SolverRefused) return { ok: false, error: e.message };
+      throw e;
+    }
+  }
   const payload = join(dir, 'run.input.json');
-  await writeFile(payload, JSON.stringify(body), 'utf8');
+  await writeFile(payload, JSON.stringify(asked), 'utf8');
   const result = await deps.runner.run({
     code: RUN_CODE,
     inputs: [{ name: 'run.json', hostPath: payload }],
