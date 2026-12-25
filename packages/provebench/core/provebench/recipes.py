@@ -49,6 +49,21 @@ def bar_frequency(
     )
 
 
+def column_load(length: float, width: float, height: float, stiffness: float) -> float:
+    """The load in N that buckles a column clamped at its foot and free at its top, by Euler:
+    mm and MPa."""
+    thin, wide = min(width, height), max(width, height)
+    return math.pi**2 * stiffness * wide * thin**3 / 12 / (4 * length**2)
+
+
+def hole_stress(width: float, hole: float, pull: float) -> tuple[float, float]:
+    """The stress at the edge of a round hole in a pulled plate, in MPa: Roark's fit to Howland's
+    solution, and Heywood's formula. The pull is the one far from the hole."""
+    share = hole / width
+    fit = 3 - 3.14 * share + 3.667 * share**2 - 1.527 * share**3
+    return fit * pull / (1 - share), (2 + (1 - share) ** 3) * pull / (1 - share)
+
+
 def fin_excess(
     length: float, width: float, height: float, conductivity: float, film: float, excess: float
 ) -> float:
@@ -103,6 +118,32 @@ def _bar_proof(name: str, length, width, height, material) -> dict:
         },
         bar_frequency(length, width, height, stiffness, density),
         "Euler-Bernoulli beam theory, (1.8751²/2πL²)·√(EI/ρA)",
+    )
+
+
+def _column_proof(name: str, length, width, height, material) -> dict:
+    stiffness, poisson, _, _ = MATERIALS[material]
+    return _proof(
+        name,
+        {
+            "length_mm": length, "width_mm": width, "height_mm": height,
+            "E_MPa": stiffness, "nu": poisson,
+        },
+        column_load(length, width, height, stiffness),
+        "Euler's column, π²EI/4L²",
+    )
+
+
+def _plate_proof(name: str, length, width, thickness, hole, pull, material) -> dict:
+    stiffness, poisson, _, _ = MATERIALS[material]
+    return _proof(
+        name,
+        {
+            "length_mm": length, "width_mm": width, "thickness_mm": thickness, "hole_mm": hole,
+            "pull_MPa": pull, "E_MPa": stiffness, "nu": poisson,
+        },
+        hole_stress(width, hole, pull)[0],
+        "Howland's solution for a hole in a strip, as fitted in Roark's Formulas",
     )
 
 
@@ -360,6 +401,110 @@ SPECS: dict[str, dict] = {
             for m in ("copper", "aluminium", "stainless")
         ],
     },
+    "column_buckling": {
+        "id": "column_buckling",
+        "title": "When a column buckles",
+        "field": "stability",
+        "computes": {
+            "quantity": "critical_load_N",
+            "unit": "N",
+            "asks": "the lowest load, pressing lengthways and spread evenly over the free end "
+            "face, at which a bar clamped over its other end face buckles, solved as a linear "
+            "stability problem of a three-dimensional elastic solid",
+            "inputs": {
+                "length_mm": "length in mm, from the clamp to the free end",
+                "width_mm": "width of the section in mm",
+                "height_mm": "height of the section in mm",
+                "E_MPa": "Young's modulus in MPa",
+                "nu": "Poisson's ratio",
+            },
+            "proofs": [
+                _column_proof("a long steel column, 500×25×25 mm", 500, 25, 25, "steel"),
+                _column_proof("an aluminium strut, 300×18×12 mm", 300, 18, 12, "aluminium"),
+                _column_proof("a brass rod, 200×8×10 mm", 200, 8, 10, "brass"),
+            ],
+        },
+        "about": (
+            "How much a slender column carries before it suddenly bows out sideways. Programs "
+            "solve it as a three-dimensional solid on two meshes; the bench works the same load "
+            "out from Euler's formula. Both know a perfectly straight column of a material that "
+            "never yields, so a real one gives way earlier: this is an upper limit, not a "
+            "permission."
+        ),
+        "measures": "buckling load",
+        "unit": "N",
+        "best": "max",
+        "question": "Which column carries the most before it buckles?",
+        "hypothesis": "Half the length carries four times as much, as Euler says",
+        "variant_label": "column",
+        "fields": [
+            {"key": "name", "label": "column", "type": "text", "required": True},
+            {"key": "length_mm", "label": "length", "type": "number", "unit": "mm", "required": True},
+            {"key": "width_mm", "label": "width", "type": "number", "unit": "mm", "required": True},
+            {"key": "height_mm", "label": "height", "type": "number", "unit": "mm", "required": True},
+            {"key": "material", "label": "material (steel if empty)", "type": "text"},
+        ],
+        "note": f"Materials: {', '.join(MATERIALS)}. At least ten times as long as wide, at most three at a time.",
+        "max_variants": 3,
+        "suggest": [
+            {"name": "steel 400×20×20", "length_mm": 400, "width_mm": 20, "height_mm": 20, "material": "steel"},
+            {"name": "steel 200×20×20", "length_mm": 200, "width_mm": 20, "height_mm": 20, "material": "steel"},
+            {"name": "aluminium 200×20×20", "length_mm": 200, "width_mm": 20, "height_mm": 20, "material": "aluminium"},
+        ],
+    },
+    "holed_plate": {
+        "id": "holed_plate",
+        "title": "How much a hole weakens a plate",
+        "field": "strength of materials",
+        "computes": {
+            "quantity": "hole_edge_stress_MPa",
+            "unit": "MPa",
+            "asks": "the stress along the pull at the edge of a round hole in the middle of a flat "
+            "plate, at the point of the edge farthest to the side, as the mean over the thickness, "
+            "with the plate pulled evenly at both ends, linear-elastic, in three dimensions",
+            "inputs": {
+                "length_mm": "length of the plate along the pull in mm",
+                "width_mm": "width of the plate in mm",
+                "thickness_mm": "thickness of the plate in mm",
+                "hole_mm": "diameter of the hole in mm",
+                "pull_MPa": "stress in the plate far from the hole in MPa",
+                "E_MPa": "Young's modulus in MPa",
+                "nu": "Poisson's ratio",
+            },
+            "proofs": [
+                _plate_proof("a steel plate, 180×60×4 mm with a 9 mm hole", 180, 60, 4, 9, 80, "steel"),
+                _plate_proof("an aluminium strip, 150×40×3 mm with a 12 mm hole", 150, 40, 3, 12, 40, "aluminium"),
+                _plate_proof("a titanium strip, 120×30×2 mm with a 12 mm hole", 120, 30, 2, 12, 200, "titanium"),
+            ],
+        },
+        "about": (
+            "Why things crack at holes. Programs solve a pulled plate with a round hole in three "
+            "dimensions on two meshes; the bench works the stress at the edge of the hole out "
+            "from the published solution for a flat strip. Even a small hole triples the stress "
+            "beside it. Nothing was measured, so the run stops at being right about the model."
+        ),
+        "measures": "stress at the edge of the hole",
+        "unit": "MPa",
+        "best": "min",
+        "question": "How much does a hole weaken a plate?",
+        "hypothesis": "Even a small hole about triples the stress beside it",
+        "variant_label": "plate",
+        "fields": [
+            {"key": "name", "label": "plate", "type": "text", "required": True},
+            {"key": "length_mm", "label": "length", "type": "number", "unit": "mm", "required": True},
+            {"key": "width_mm", "label": "width", "type": "number", "unit": "mm", "required": True},
+            {"key": "thickness_mm", "label": "thickness", "type": "number", "unit": "mm", "required": True},
+            {"key": "hole_mm", "label": "hole across", "type": "number", "unit": "mm", "required": True},
+            {"key": "pull_MPa", "label": "pull in the plate", "type": "number", "unit": "MPa", "required": True},
+            {"key": "material", "label": "material (steel if empty)", "type": "text"},
+        ],
+        "note": f"Materials: {', '.join(MATERIALS)}. At most four plates at a time.",
+        "max_variants": 4,
+        "suggest": [
+            {"name": f"{d} mm hole", "length_mm": 200, "width_mm": 50, "thickness_mm": 5, "hole_mm": d, "pull_MPa": 100, "material": "steel"}
+            for d in (5, 10, 20)
+        ],
+    },
     "table": {
         "id": "table",
         "title": "Numbers you already have, judged the same way",
@@ -447,6 +592,31 @@ def _bar_item(row: dict) -> dict:
     size = _shape(row, 5)
     stiffness, poisson, density, _ = _material(row, "steel")
     return {**size, "E_MPa": stiffness, "nu": poisson, "density_kg_m3": density}
+
+
+def _column_item(row: dict) -> dict:
+    size = _shape(row, 10)
+    stiffness, poisson, _, _ = _material(row, "steel")
+    return {**size, "E_MPa": stiffness, "nu": poisson}
+
+
+def _plate_item(row: dict) -> dict:
+    name = str(row.get("name", "")).strip()
+    if not name:
+        raise ValueError("Every variant needs a name.")
+    keys = ("length_mm", "width_mm", "thickness_mm", "hole_mm", "pull_MPa")
+    size = {k: _positive(row, k, name) for k in keys}
+    if not 0.05 <= size["hole_mm"] / size["width_mm"] <= 0.5:
+        raise ValueError(f"{name}: the hole has to be between a twentieth and half of the width.")
+    if size["length_mm"] < 2 * size["width_mm"]:
+        raise ValueError(f"{name} has to be at least twice as long as wide, or its ends disturb the hole.")
+    if not 0.1 <= size["thickness_mm"] / size["hole_mm"] <= 1:
+        raise ValueError(
+            f"{name}: the thickness has to be between a tenth of the hole and the hole itself. "
+            "The published solution is one for thin plates."
+        )
+    stiffness, poisson, _, _ = _material(row, "steel")
+    return {**size, "E_MPa": stiffness, "nu": poisson}
 
 
 def _fin_item(row: dict) -> dict:
@@ -782,6 +952,58 @@ def _bar_vibration(payload: dict, bench: Bench, exp: Experiment) -> None:
         _others(v, row, 1.0, err)
 
 
+def _column_buckling(payload: dict, bench: Bench, exp: Experiment) -> None:
+    for row in payload["variants"]:
+        item = _column_item(row)
+        length, width, height = item["length_mm"], item["width_mm"], item["height_mm"]
+        theory = column_load(length, width, height, item["E_MPa"])
+        # Shear, which Euler leaves out, and the clamp, which holds the foot from spreading.
+        shear = item["E_MPa"] / (2 * (1 + item["nu"])) * width * height * 5 / 6
+        worth = theory / shear + item["nu"] ** 2 * max(width, height) / length
+        v, err = _against_theory(
+            exp, row, item, theory, worth, "Euler's theory of columns",
+            "Euler's formula, worked out from section, length and stiffness",
+        )
+        # The energy of a column bent into a parabola: 2.5·EI/L² where Euler has π²/4.
+        energy = theory * 2.5 / (math.pi**2 / 4)
+        v.from_theory(
+            energy,
+            err=energy * (0.0135 + worth),
+            source={
+                "cite": "Timoshenko's energy method with a parabola for the bent shape, 2.5·EI/L²",
+                "kind": "analytic",
+                "theory": "Timoshenko's energy method",
+                "assumptions": "the column bows out as a parabola, which is nearly but not quite "
+                "so and puts the load about 1.3 per cent high; perfectly straight, never yielding",
+            },
+        )
+        _others(v, row, 1.0, err)
+
+
+def _holed_plate(payload: dict, bench: Bench, exp: Experiment) -> None:
+    for row in payload["variants"]:
+        item = _plate_item(row)
+        howland, heywood = hole_stress(item["width_mm"], item["hole_mm"], item["pull_MPa"])
+        # A fit through a flat solution, good to a per cent; the thickness costs about another.
+        worth = 0.02
+        v, err = _against_theory(
+            exp, row, item, howland, worth, "Howland's solution for a strip with a hole",
+            "the published stress concentration, from the hole's share of the width",
+        )
+        v.from_theory(
+            heywood,
+            err=heywood * worth,
+            source={
+                "cite": "Heywood's formula, 2 + (1 − d/W)³ on the stress beside the hole",
+                "kind": "analytic",
+                "theory": "Heywood's formula",
+                "assumptions": "a thin plate much longer than wide, one round hole in its middle, "
+                "linear-elastic material",
+            },
+        )
+        _others(v, row, 1.0, err)
+
+
 def _cooling_fin(payload: dict, bench: Bench, exp: Experiment) -> None:
     for row in payload["variants"]:
         item = _fin_item(row)
@@ -857,6 +1079,8 @@ RECIPES: dict[str, Callable[[dict, Bench, Experiment], None]] = {
     "beam_fem": _beam_fem,
     "bar_vibration": _bar_vibration,
     "cooling_fin": _cooling_fin,
+    "column_buckling": _column_buckling,
+    "holed_plate": _holed_plate,
     "table": _table,
 }
 
@@ -866,6 +1090,8 @@ ITEMS: dict[str, Callable[[dict], dict]] = {
     "beam_fem": _beam_item,
     "bar_vibration": _bar_item,
     "cooling_fin": _fin_item,
+    "column_buckling": _column_item,
+    "holed_plate": _plate_item,
 }
 
 MAX_VARIANTS = 24

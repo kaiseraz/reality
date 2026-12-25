@@ -36,6 +36,31 @@ Mesh.ElementOrder = 2;
 Mesh.MshFileVersion = 2.2;
 """
 
+# A plate with a round hole, pulled lengthways. It is the same on both sides of three planes, so an
+# eighth of it is enough: faces 1, 3 and 4 are those planes, face 2 is where it is pulled.
+HOLED = """SetFactory("OpenCASCADE");
+L = {length}/2; W = {width}/2; T = {thickness}/2; R = {hole}/2; eps = {eps};
+Box(1) = {{0, 0, 0, L, W, T}};
+Cylinder(2) = {{0, 0, -T, 0, 0, 3*T, R}};
+BooleanDifference(3) = {{ Volume{{1}}; Delete; }}{{ Volume{{2}}; Delete; }};
+Physical Volume(1) = {{3}};
+a() = Surface In BoundingBox{{-eps, -eps, -eps, eps, W+eps, T+eps}};
+Physical Surface(1) = {{a()}};
+b() = Surface In BoundingBox{{L-eps, -eps, -eps, L+eps, W+eps, T+eps}};
+Physical Surface(2) = {{b()}};
+c() = Surface In BoundingBox{{-eps, -eps, -eps, L+eps, eps, T+eps}};
+Physical Surface(3) = {{c()}};
+d() = Surface In BoundingBox{{-eps, -eps, -eps, L+eps, W+eps, eps}};
+Physical Surface(4) = {{d()}};
+Field[1] = MathEval;
+Field[1].F = Sprintf("%g + 0.35*Fabs(Sqrt(x*x+y*y)-%g)", {mesh}, R);
+Background Field = 1;
+Mesh.CharacteristicLengthExtendFromBoundary = 0;
+Mesh.CharacteristicLengthMax = W/2;
+Mesh.ElementOrder = 2;
+Mesh.MshFileVersion = 2.2;
+"""
+
 
 def call(args, cwd):
     done = subprocess.run(args, capture_output=True, text=True, timeout=800, cwd=cwd)
@@ -45,29 +70,32 @@ def call(args, cwd):
 
 
 def block(item, at, mesh, unit=1.0):
-    """The block as a gmsh mesh of second-order tetrahedra; a folder each, so no old answer is found."""
+    """The shape as a gmsh mesh of second-order tetrahedra; a folder each, so no old answer is found."""
     os.makedirs(at)
-    size = {k: item[k + "_mm"] * unit for k in ("length", "width", "height")}
+    size = {k[:-3]: v * unit for k, v in item.items() if k.endswith("_mm")}
     with open(at + "/part.geo", "w") as fh:
-        fh.write(GEO.format(mesh=mesh * unit, eps=1e-3 * unit, **size))
+        fh.write((HOLED if "hole_mm" in item else GEO).format(mesh=mesh * unit, eps=1e-3 * unit, **size))
     call(["gmsh", "-3", "part.geo", "-o", "part.msh", "-format", "msh2"], at)
 
 
 def answer_all(solve, version):
     """Every item on two meshes: the finer one is the answer, the coarser one says how settled it is."""
     answers, skipped = [], []
+    # A load that buckles and a tone settle on far fewer elements than a displacement or a stress.
+    few, many = (1.6, 2.5) if INPUTS["quantity"] in ("critical_load_N", "first_frequency_Hz") else (2.5, 4.0)
     for n, item in enumerate(INPUTS["items"]):
-        thin = min(item["width_mm"], item["height_mm"])
+        # What the mesh has to resolve: the thin way through a bar, or the edge of a hole.
+        thin = item["hole_mm"] / 5 if "hole_mm" in item else min(item["width_mm"], item["height_mm"])
         try:
-            coarse = solve(item, "/tmp/part%da" % n, thin / 2.5)
-            fine = solve(item, "/tmp/part%db" % n, thin / 4.0)
+            coarse = solve(item, "/tmp/part%da" % n, thin / few)
+            fine = solve(item, "/tmp/part%db" % n, thin / many)
         except Exception as e:  # one failing must not take the others with it
             skipped.append({"variant": item["variant"], "why": str(e)[-300:]})
             continue
         how = "second-order tetrahedra, mesh %.2f mm"
         answers.append({
             "variant": item["variant"], "value": fine, "coarse": coarse, "version": version(),
-            "settings": how % (thin / 4.0), "settings_coarse": how % (thin / 2.5),
+            "settings": how % (thin / many), "settings_coarse": how % (thin / few),
         })
     summary({"answers": answers, "skipped": skipped})
 `;
@@ -88,7 +116,7 @@ def read(at):
     for l in lines[n0 + 2 : n0 + 2 + int(lines[n0 + 1])]:
         k, x, y, z = l.split()
         nodes[int(k)] = (float(x), float(y), float(z))
-    tets, tris = [], {1: [], 2: [], 3: []}
+    tets, tris = [], {1: [], 2: [], 3: [], 4: []}
     for l in lines[e0 + 2 : e0 + 2 + int(lines[e0 + 1])]:
         v = [int(x) for x in l.split()]
         body = v[3 + v[2] :]
@@ -108,6 +136,21 @@ def shares(nodes, tris):
         for k in t[3:]:
             out[k] = out.get(k, 0.0) + area / 3.0
     return out
+
+
+def stress_at_hole(nodes, item, at):
+    """The pull along the plate at the edge of the hole, meaned over the thickness."""
+    r = item["hole_mm"] / 2.0
+    edge = sorted((p[2], k) for k, p in nodes.items() if abs(p[0]) < 1e-4 and abs(p[1] - r) < 1e-4)
+    got, reading = {}, False
+    with open(at + "/part.frd") as fh:
+        for l in fh:
+            if l.startswith(" -4"):
+                reading = "STRESS" in l
+            elif reading and l.startswith(" -1"):
+                got[int(l[3:13])] = float(l[13:25])
+    z, s = [e[0] for e in edge], [got[e[1]] for e in edge]
+    return sum((z[i + 1] - z[i]) * (s[i] + s[i + 1]) / 2 for i in range(len(z) - 1)) / (z[-1] - z[0])
 
 
 def solve(item, at, mesh):
@@ -142,6 +185,15 @@ def solve(item, at, mesh):
         deck += ["*NODE PRINT, NSET=END", "NT", "*END STEP"]
     elif what == "first_frequency_Hz":
         deck += ["*STEP", "*FREQUENCY", "2", "*BOUNDARY", "HELD, 1, 3", "*END STEP"]
+    elif what == "critical_load_N":
+        deck += ["*STEP", "*BUCKLE", "1", "*BOUNDARY", "HELD, 1, 3", "*CLOAD"]
+        deck += ["%d, 1, %.9g" % (k, -a / total) for k, a in end.items()] + ["*END STEP"]
+    elif what == "hole_edge_stress_MPa":
+        deck += ["*STEP", "*STATIC", "*BOUNDARY"]
+        for face, axis in ((1, 1), (3, 2), (4, 3)):
+            deck += ["%d, %d, %d" % (k, axis, axis) for k in sorted({k for t in tris[face] for k in t})]
+        deck += ["*CLOAD"] + ["%d, 1, %.9g" % (k, item["pull_MPa"] * a) for k, a in end.items()]
+        deck += ["*EL FILE", "S", "*END STEP"]
     else:
         deck += ["*STEP", "*STATIC", "*BOUNDARY", "HELD, 1, 3", "*CLOAD"]
         deck += ["%d, 3, %.9g" % (k, -item["force_N"] * a / total) for k, a in end.items()]
@@ -149,12 +201,16 @@ def solve(item, at, mesh):
     with open(at + "/part.inp", "w") as fh:
         fh.write("\n".join(deck) + "\n")
     call(["ccx", "part"], at)
+    if what == "hole_edge_stress_MPa":
+        return stress_at_hole(nodes, item, at)
     with open(at + "/part.dat") as fh:
         said = fh.read()
     rows = [l.split() for l in said.split("\n")]
     if what == "first_frequency_Hz":
         first = next(r for r in rows if len(r) == 5 and r[0] == "1")
         return float(first[3])
+    if what == "critical_load_N":
+        return float(next(r for r in rows if len(r) == 2 and r[0] == "1")[1])
     if what == "fin_end_excess_K":
         got = {int(r[0]): float(r[1]) for r in rows if len(r) == 2 and r[0].isdigit()}
         return sum(got[k] * a for k, a in end.items()) / total
@@ -205,21 +261,38 @@ Solver 1
   Linear System Direct Method = Umfpack
   Steady State Convergence Tolerance = 1.0e-8
 {extra}End
-Boundary Condition 1
+"""
+HELD = """Boundary Condition 1
   Target Boundaries(1) = 1
   Displacement 1 = 0.0
   Displacement 2 = 0.0
   Displacement 3 = 0.0
 End
 """
+# The three planes the holed plate is mirrored in.
+MIRRORS = "".join(
+    "Boundary Condition %d\n  Target Boundaries(1) = %d\n  Displacement %d = 0.0\nEnd\n" % c
+    for c in ((1, 1, 1), (3, 3, 2), (4, 4, 3))
+)
 MODES = """  Eigen Analysis = True
   Eigen System Values = 2
   Eigen System Select = Smallest Magnitude
   Eigen System Convergence Tolerance = 1.0e-9
 """
+BUCKLES = "  Stability Analysis = True\n"
+STRESSES = "  Calculate Stresses = True\n"
+EDGE = """Solver 2
+  Equation = SaveLine
+  Procedure = "SaveData" "SaveLine"
+  Filename = "res.dat"
+  Polyline Coordinates(2,3) = 0.0 {r} 0.0 0.0 {r} {t}
+  Polyline Divisions(1) = 20
+  Variable 1 = Stress_xx
+End
+"""
 PUSH = """Boundary Condition 2
   Target Boundaries(1) = 2
-  Force 3 = {traction}
+  Force {axis} = {traction}
   Save Scalars = Logical True
 End
 """
@@ -265,31 +338,43 @@ SAID = [""]
 def solve(item, at, mesh):
     """In metres and pascals, on its own mesh."""
     block(item, at, mesh, 1e-3)
-    what = INPUTS["quantity"]
+    what, modes = INPUTS["quantity"], False
     if what == "fin_end_excess_K":
         case = HEAD % (2, "1 2") + HEAT.format(**item) + MEAN % "Temperature"
     else:
-        modes = what == "first_frequency_Hz"
+        modes = what in ("first_frequency_Hz", "critical_load_N")
         solid = SOLID.format(
             young=item["E_MPa"] * 1e6, nu=item["nu"], density=item.get("density_kg_m3", 7850.0),
-            extra=MODES if modes else "",
+            extra=(MODES if modes else "") + (BUCKLES if what == "critical_load_N" else "")
+            + (STRESSES if what == "hole_edge_stress_MPa" else ""),
         )
-        if modes:
-            case = HEAD % (1, "1") + solid
+        if what == "hole_edge_stress_MPa":
+            case = HEAD % (2, "1 2") + solid + MIRRORS + PUSH.format(axis=1, traction=item["pull_MPa"] * 1e6)
+            case += EDGE.format(r=item["hole_mm"] / 2e3, t=item["thickness_mm"] / 2e3)
         else:
             area = item["width_mm"] * item["height_mm"] * 1e-6
-            case = HEAD % (2, "1 2") + solid + PUSH.format(traction=-item["force_N"] / area)
-            case += MEAN % "Displacement 3"
+            case = HEAD % ((1, "1") if modes else (2, "1 2")) + solid + HELD
+            if what == "critical_load_N":
+                case += PUSH.format(axis=1, traction=-1.0 / area)
+            elif not modes:
+                case += PUSH.format(axis=3, traction=-item["force_N"] / area) + MEAN % "Displacement 3"
     with open(at + "/case.sif", "w") as fh:
         fh.write(case)
     call(["ElmerGrid", "14", "2", "part.msh", "-autoclean"], at)
     out = call(["ElmerSolver", "case.sif"], at)
     SAID[0] = out
-    if what == "first_frequency_Hz":
+    if modes:
         found = re.search(r"EigenSolve:\s+1:?\s+\(?\s*([0-9.E+-]+)", out)
         if not found:
             raise RuntimeError("no eigenvalue: " + "\n".join(l for l in out.split("\n") if "igen" in l)[-280:])
-        return math.sqrt(float(found.group(1))) / (2 * math.pi)
+        got = float(found.group(1))
+        return got if what == "critical_load_N" else math.sqrt(got) / (2 * math.pi)
+    if what == "hole_edge_stress_MPa":
+        with open(at + "/res.dat") as fh:
+            rows = sorted([float(x) for x in l.split()][-4:] for l in fh if l.strip())
+        rows.sort(key=lambda r: r[2])
+        way = sum((b[2] - a[2]) * (a[3] + b[3]) / 2 for a, b in zip(rows, rows[1:]))
+        return way / (rows[-1][2] - rows[0][2]) * 1e-6
     with open(at + "/res.dat") as fh:
         got = float(fh.read().split()[0])
     return got if what == "fin_end_excess_K" else -got * 1000.0
@@ -416,6 +501,8 @@ const FEM: readonly [quantity: string, basis: string][] = [
   ['tip_deflection_mm', 'linear elasticity'],
   ['first_frequency_Hz', 'linear elasticity, the lowest eigenvalue'],
   ['fin_end_excess_K', 'steady heat conduction'],
+  ['critical_load_N', 'linear elasticity, the load that makes the stiffness vanish'],
+  ['hole_edge_stress_MPa', 'linear elasticity'],
 ];
 
 export const SHELF: readonly ShelfItem[] = [

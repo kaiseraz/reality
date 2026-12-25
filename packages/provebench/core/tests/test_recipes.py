@@ -302,7 +302,9 @@ COMPUTED = {k: s["computes"] for k, s in SPECS.items() if s.get("computes")}
 
 
 def test_every_recipe_that_needs_programs_sets_their_exam_itself():
-    assert set(COMPUTED) == {"fcc_dft", "beam_fem", "bar_vibration", "cooling_fin"}
+    assert set(COMPUTED) == {
+        "fcc_dft", "beam_fem", "bar_vibration", "cooling_fin", "column_buckling", "holed_plate",
+    }
     for rid, need in COMPUTED.items():
         assert len(need["proofs"]) >= 3
         row = SPECS[rid]["suggest"][0]
@@ -343,10 +345,16 @@ REAL = [
          "h_W_m2K": 25, "excess_K": 60},
         12.0503, 12.0449,
     ),
+    ("column_buckling", {"length_mm": 400, "width_mm": 20, "height_mm": 20}, 43205.18, 43205.4),
+    (
+        "holed_plate",
+        {"length_mm": 200, "width_mm": 50, "thickness_mm": 5, "hole_mm": 10, "pull_MPa": 100},
+        316.41, 316.54,
+    ),
 ]
 
 
-def test_tone_and_heat_are_held_against_their_formulas(tmp_path):
+def test_every_solid_is_held_against_its_formulas(tmp_path):
     for rid, row, first, other in REAL:
         _hold(tmp_path / rid, rid, row, first, other)
 
@@ -367,6 +375,9 @@ def _hold(tmp_path, rid, row, first, other):
 
 
 REFUSED = [
+    ("column_buckling", {"name": "stump", "length_mm": 90, "width_mm": 20, "height_mm": 20}, "not a bar"),
+    ("holed_plate", {"name": "ring", "length_mm": 200, "width_mm": 50, "thickness_mm": 5, "hole_mm": 45, "pull_MPa": 9}, "half of the width"),
+    ("holed_plate", {"name": "brick", "length_mm": 200, "width_mm": 50, "thickness_mm": 30, "hole_mm": 10, "pull_MPa": 9}, "thin plates"),
     ("beam_fem", {"name": "a block", "length_mm": 40, "width_mm": 20, "height_mm": 40, "force_N": 5}, "not a bar"),
     ("beam_fem", {"name": "half", "length_mm": 400, "width_mm": 20}, "height"),
     ("beam_fem", {"name": "", "length_mm": 400}, "name"),
