@@ -9,12 +9,16 @@ import type { DockerRunner } from '../sandbox/docker-runner.ts';
 import { PROVEBENCH_IMAGE } from './provebench.ts';
 import type { Buyer } from './buyer.ts';
 import { Need, type Item } from './opinions.ts';
+import { itemsOf, type QuestionDesk } from './question.ts';
 
 /**
  * Experiments a person starts from the lab page: a question, a guess, and the variants to
  * compare. The form is drawn from the recipes the bench itself declares, and what comes back
  * here is values only — never code. The bench runs the recipe, judges it by its own rules, and
  * the bundle is kept on disk beside the other artifacts so the run opens again as it was.
+ *
+ * What the bench ships are examples. A question none of them fits gets an experiment of its own
+ * (question.ts), which is listed, filled in and run like the others.
  */
 
 const OLD_IMAGE =
@@ -125,7 +129,13 @@ interface Deps {
   dir: string;
   /** Finds the programs that compute what a run needs. Absent, only arithmetic can be run. */
   buyer?: Pick<Buyer, 'voices' | 'needs' | 'list' | 'buying'>;
+  /** Turns questions nobody foresaw into experiments. */
+  questions?: Pick<QuestionDesk, 'ask' | 'specs' | 'needs' | 'plan' | 'forget' | 'open'>;
 }
+
+/** Every quantity the shipped recipes set an exam for. */
+export const needsOf = (recipes: unknown): Need[] =>
+  Object.keys((recipes as object | undefined) ?? {}).flatMap((id) => needOf(recipes, id) ?? []);
 
 /** What the recipe needs computed before it can judge, with the exam it sets for whoever does it. */
 function needOf(recipes: unknown, id: string): Need | undefined {
@@ -161,10 +171,11 @@ export function registerLabExperimentRoutes(app: FastifyInstance, deps: Deps) {
   };
 
   /** What the bench can be asked, as the bench itself declares it: the form is drawn from this. */
-  app.get('/api/lab/experiments/recipes', async (_req, reply) => {
+  app.get('/api/lab/experiments/recipes', async (req, reply) => {
     recipes ??= askRecipes(deps);
     try {
-      return await recipes;
+      const asked = await deps.questions?.specs(ownerOf(who(req)));
+      return { ...asked, ...((await recipes) as object) };
     } catch (e) {
       recipes = undefined; // the image may come back; do not cache a failure
       return reply.code(503).send({ error: 'no_bench', message: String((e as Error).message) });
@@ -208,6 +219,41 @@ export function registerLabExperimentRoutes(app: FastifyInstance, deps: Deps) {
     needs: (await deps.buyer?.needs(ownerOf(who(req)))) ?? [],
     offers: (await deps.buyer?.list(ownerOf(who(req)))) ?? [],
   }));
+
+  /** A question in a person's own words, made into an experiment they can look over and run. */
+  app.post('/api/lab/questions', async (req, reply) => {
+    const asked = z.object({ question: z.string().trim().min(8).max(1000) }).safeParse(req.body);
+    if (!asked.success)
+      return reply.code(400).send({
+        error: 'bad_request',
+        message: 'Write the question out, in at most 1000 letters.',
+      });
+    if (!deps.questions)
+      return reply.code(503).send({ error: 'no_bench', message: 'There is no bench here to ask.' });
+    const me = who(req);
+    if (busy.has(me)) return reply.code(429).send({ error: 'already_running' });
+    busy.add(me);
+    try {
+      recipes ??= askRecipes(deps);
+      const known = [...needsOf(await specs()), ...(await deps.questions.needs(ownerOf(me)))];
+      const got = await deps.questions.ask(ownerOf(me), asked.data.question, known);
+      return got.ok ? got.spec : reply.code(422).send({ error: 'refused', message: got.reason });
+    } catch (e) {
+      return reply.code(502).send({
+        error: 'no_model',
+        message: `The model gave no plan: ${(e as Error).message.slice(0, 300)}`,
+      });
+    } finally {
+      busy.delete(me);
+    }
+  });
+
+  app.delete('/api/lab/questions/:id', async (req, reply) => {
+    const { id } = z.object({ id: z.string().max(60) }).parse(req.params);
+    return (await deps.questions?.forget(ownerOf(who(req)), id))
+      ? { deleted: id }
+      : reply.code(404).send({ error: 'not_found' });
+  });
 
   app.get('/api/lab/experiments', async (req) => list(deps.dir, who(req)));
 
@@ -380,6 +426,8 @@ async function start(
   const dir = join(deps.dir, id);
   await mkdir(dir, { recursive: true });
   let handed: unknown = body;
+  const plan = await deps.questions?.plan(ownerOf(by), body.recipe);
+  need = plan?.need ?? need;
   if (need) {
     // The physics is computed first, by whoever may; the bench then judges the numbers.
     const refuse = async (error: string) => {
@@ -390,7 +438,11 @@ async function start(
       if (!deps.buyer) return await refuse('There is no program here that could compute this.');
       // The recipe says what each variant is in numbers, and refuses one it could not judge,
       // before anybody spends minutes on it.
-      const asked = await askItems(deps, dir, body);
+      const own = plan ? itemsOf(plan, body.variants) : undefined;
+      if (own && 'error' in own) return await refuse(own.error);
+      const asked = own
+        ? { items: own.rows.map((r) => r.params) }
+        : await askItems(deps, dir, body);
       if ('error' in asked) return await refuse(asked.error);
       const { voices, gate, why } = await deps.buyer.voices(ownerOf(by), need, asked.items);
       // What happened at the gate travels with the run: a program that failed a known case is
@@ -399,7 +451,25 @@ async function start(
         await writeFile(join(dir, 'gate.json'), JSON.stringify(gate, null, 2), 'utf8');
       if (why) return await refuse(why);
       // The bench's own form takes no lists, so nobody can type an answer in.
-      handed = { ...body, variants: body.variants.map((v, n) => ({ ...v, voices: voices[n] })) };
+      handed =
+        plan && own
+          ? {
+              ...body,
+              recipe: 'asked',
+              asked: {
+                field: plan.field,
+                about: plan.about,
+                measures: plan.measures,
+                unit: plan.need.unit,
+                best: plan.best,
+                question: plan.question,
+                hypothesis: plan.hypothesis,
+                ...(plan.theory ? { theory: plan.theory } : {}),
+                exams: gate.filter((g) => g.ok).map(({ name, cases }) => ({ name, cases })),
+              },
+              variants: own.rows.map((r, n) => ({ ...r, voices: voices[n] })),
+            }
+          : { ...body, variants: body.variants.map((v, n) => ({ ...v, voices: voices[n] })) };
     } catch (e) {
       await rm(dir, { recursive: true, force: true });
       throw e;

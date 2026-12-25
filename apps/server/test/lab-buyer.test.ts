@@ -210,6 +210,21 @@ describe('the buyer', () => {
     ]);
   });
 
+  it('says the exam is probably wrong when strangers agree with each other and not with it', async () => {
+    const other = 'reality-instrument-other:dev';
+    const second = item({ id: 'other', name: 'Other', image: other });
+    const agree = buyerIn(world({ [IMG]: (x) => 3 * x, [other]: (x) => 3.001 * x }), [
+      item(),
+      second,
+    ]);
+    expect((await agree.buyer.voices(null, NEED, [{ x: 10 }])).why).toContain(
+      'exam itself is probably',
+    );
+    await pool.query('TRUNCATE instruments, instrument_needs, instrument_offers CASCADE');
+    const apart = buyerIn(world({ [IMG]: (x) => 3 * x, [other]: (x) => 5 * x }), [item(), second]);
+    expect((await apart.buyer.voices(null, NEED, [{ x: 10 }])).why).not.toContain('exam itself');
+  });
+
   it('lets whoever did best on the exam answer first, and the next when that one goes', async () => {
     const near = 'reality-instrument-near:dev';
     const w = world({ [IMG]: (x) => 2 * x * 1.004, [near]: (x) => 2 * x * 1.001 });
@@ -304,9 +319,9 @@ describe('buying, switched on', () => {
       },
     };
     const { buyer } = buyerIn(w, [], live);
-    // The run does not wait for the shop: it goes on, and the next one finds the program there.
-    expect((await buyer.voices(null, NEED, [{ x: 10 }])).voices).toEqual([[]]);
-    await buyer.settled();
+    // Nobody answers yet, so there is nothing to show meanwhile: the run waits for the search.
+    const first = await buyer.voices(null, NEED, [{ x: 10 }]);
+    expect(first.voices[0]?.map((v) => v.value)).toEqual([20, 20]);
     expect(heard.at(-1)?.map((h) => h.said)).toEqual([
       expect.stringContaining('Unable to locate package'),
       expect.stringContaining('missed twice 1'),

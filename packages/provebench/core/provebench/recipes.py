@@ -1073,6 +1073,76 @@ def _fill_proofs() -> None:
 _fill_suggestions()
 _fill_proofs()
 
+def _free(payload: dict, bench: Bench, exp: Experiment) -> None:
+    """
+    A question no recipe foresaw. The bench knows nothing about it, so it can only say what the
+    programs said, how they did on the cases where the answer is known, and whether they agree.
+
+    How far a program was off on those cases joins its error range: where nothing is known, that
+    is the only measure there is of what its word is worth.
+    """
+    asked = payload["asked"]
+    for n, exam in enumerate(asked.get("exams") or []):
+        for m, case in enumerate(exam.get("cases") or []):
+            if case.get("got") is None:
+                continue
+            bench.note_check(
+                f"known_{n}_{m}",
+                f"{exam['name']} on a known case: {case['name']}",
+                bool(case["ok"]),
+                "a case whose answer is known, computed before the question was asked",
+                f"{case['got']:.6g} against {case['expected']:.6g} {exp.unit}, "
+                f"{case['off_pct']:.2f}% off, {case['tolerance_pct']:g}% allowed · "
+                f"source: {case['source']}",
+            )
+    theory = asked.get("theory")
+    for row in payload["variants"]:
+        name = str(row["name"])
+        first, value, coarse, err = _answer(row, name)
+        err = math.hypot(err, abs(value) * _num(first, "exam_off_pct", 0.0) / 100)
+        v = exp.variant(name, dict(row["params"]), note=str(first.get("settings") or ""))
+        said = str(first.get("program") or "a program")
+        known = _num(row, "theory") if theory else None
+        # A program tuned on the answer is heard, and is never the second of two.
+        second = next(
+            (g for g in row["voices"][1:]
+             if _num(g, "value") is not None and not str(g.get("fitted_to") or "").strip()),
+            None,
+        )
+        if second is not None:
+            b = _num(second, "value")
+            theirs = abs(b) * _num(second, "exam_off_pct", 0.0) / 100
+            other = str(second.get("program") or "a second program")
+            v.twice(
+                value, b, method_a=f"computed by {said}", method_b=f"computed by {other}",
+                model_a=said, model_b=other, err=math.hypot(err, theirs), rel=5e-3,
+            )
+        elif known is not None:
+            v.twice(
+                value, known, method_a=f"computed by {said}",
+                method_b="worked out from the closed form", model_a=said,
+                model_b=str(theory["source"]),
+                err=math.hypot(err, abs(known) * float(theory["off_pct"]) / 100), rel=5e-3,
+            )
+        else:
+            # One program and nothing to hold it against: twice over, and one method all the same.
+            v.twice(
+                value, value if coarse is None else coarse, method_a=f"computed by {said}",
+                method_b="the same program on a coarser grid", model_a=said, model_b=said,
+                err=err, rel=5e-3,
+            )
+        if known is not None:
+            v.from_theory(
+                known,
+                err=abs(known) * float(theory["off_pct"]) / 100,
+                source={
+                    "cite": str(theory["source"]), "kind": "analytic",
+                    "theory": str(theory["source"]), "assumptions": str(theory["assumptions"]),
+                },
+            )
+        _others(v, row, 1.0, err)
+
+
 RECIPES: dict[str, Callable[[dict, Bench, Experiment], None]] = {
     "fcc_spacing": _fcc_spacing,
     "fcc_dft": _fcc_dft,
@@ -1081,6 +1151,7 @@ RECIPES: dict[str, Callable[[dict, Bench, Experiment], None]] = {
     "cooling_fin": _cooling_fin,
     "column_buckling": _column_buckling,
     "holed_plate": _holed_plate,
+    "asked": _free,
     "table": _table,
 }
 
@@ -1110,6 +1181,9 @@ def _asked(payload: dict) -> tuple[dict, list[dict]]:
     """The recipe a payload names and its variants, if it has a number of them the recipe takes."""
     rid = str(payload.get("recipe", "")).strip()
     spec = SPECS.get(rid)
+    if rid == "asked" and payload.get("asked"):
+        # Made for this question by the app, which checked it; nobody's form can send one.
+        spec = {"id": rid, **payload["asked"]}
     if spec is None:
         raise ValueError(f"There is no recipe called \"{rid}\". There is: {', '.join(SPECS)}.")
     variants = payload.get("variants") or []

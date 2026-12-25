@@ -19,10 +19,10 @@ import { SHELF, shelfSupplier, type ShelfItem } from './recorded.ts';
  *   need → look → room → build → drive → exam → run → keep, or let go
  *
  * No tool is wired to anything, the first program as little as the second. A run says what it
- * needs computed, and by two programs if it can be had; that is written down as a need. Whoever can propose a program is asked: the shelf (programs bought before, see
- * recorded.ts), a bot that brings one with offer_instrument, or, when a person switched buying
- * on, a model that searches Debian and writes the script that drives what it found. All three
- * walk the same way: the program goes into an image of its own, sits the exam the recipe sets,
+ * needs computed, and by two programs if it can be had; that is written down as a need. Whoever
+ * can propose a program is asked: the shelf (programs bought before, see recorded.ts), a bot that
+ * brings one with offer_instrument, or, when a person switched buying on, a model that searches
+ * Debian and writes the script that drives what it found. All three walk the same way: the program goes into an image of its own, sits the exam the recipe sets,
  * and only then is asked the run's own question. What it was fitted to is written beside its
  * name, and a need that only a fitted program answers stays open.
  */
@@ -117,6 +117,8 @@ export interface Voice {
   settings: string;
   cite: string;
   fitted_to?: string;
+  /** The most it was off on a known case: what its word is worth where nothing is known. */
+  exam_off_pct?: number;
 }
 
 interface OfferRow {
@@ -189,6 +191,9 @@ export class Buyer {
     // The shelf first: it costs nothing and needs no network.
     if ((await this.speaking(ownerId, need)).length < ENOUGH)
       await this.buy(ownerId, need, shelfSupplier(this.shelf));
+    // With nobody to answer there is nothing to show meanwhile, so the run waits for the search.
+    if (this.deps.live && (await this.speaking(ownerId, need)).length === 0)
+      await this.buyInBackground(ownerId, need, this.deps.live);
 
     const voices: Voice[][] = items.map(() => []);
     const gate: GateEntry[] = [];
@@ -228,6 +233,7 @@ export class Buyer {
           settings: a.settings || 'unstated',
           cite: a.cite || `${o.name}, ${o.basis}`,
           ...(fitted ? { fitted_to: fitted } : {}),
+          exam_off_pct: worst(o),
         });
       });
       await this.deps.instruments.touch(ownerId, o.id);
@@ -237,7 +243,7 @@ export class Buyer {
       );
     }
     const note = await this.settle(ownerId, need);
-    if (note && this.deps.live) this.buyInBackground(ownerId, need, this.deps.live);
+    if (note && this.deps.live) void this.buyInBackground(ownerId, need, this.deps.live);
     // A program that was fitted to the answer cannot be the one that gives it.
     const mute = voices.some((v) => !v[0] || v[0].fitted_to);
     return {
@@ -328,7 +334,8 @@ export class Buyer {
 
   // The steps.
 
-  private async want(ownerId: string | null, need: Need): Promise<void> {
+  /** Writes a need down before any run asks for it, so a bot can already bring a program. */
+  async want(ownerId: string | null, need: Need): Promise<void> {
     await this.deps.pool.query(
       `INSERT INTO instrument_needs (owner_key, quantity, need, asked) VALUES ($1, $2, $3, 1)
        ON CONFLICT (owner_key, quantity) DO UPDATE SET need = $3, asked = instrument_needs.asked + 1, updated_at = now()`,
@@ -486,9 +493,11 @@ export class Buyer {
     return got.ok ? '' : got.reason;
   }
 
-  private buyInBackground(ownerId: string | null, need: Need, live: Supplier): void {
+  /** One search per need at a time; whoever asks again waits for the one that runs. */
+  private buyInBackground(ownerId: string | null, need: Need, live: Supplier): Promise<void> {
     const key = `${ownerId ?? ''}/${need.quantity}`;
-    if (this.busy.has(key)) return;
+    const running = this.busy.get(key);
+    if (running) return running;
     const work = (async () => {
       await this.deps.pool.query(
         "UPDATE instrument_needs SET status = 'looking', note = 'A model is looking for one.' WHERE owner_key = $1 AND quantity = $2",
@@ -507,6 +516,7 @@ export class Buyer {
       .catch(() => undefined)
       .finally(() => this.busy.delete(key));
     this.busy.set(key, work);
+    return work;
   }
 
   /** Who counts on a need: passed, fitted to nothing, and here to be asked. */
@@ -550,6 +560,7 @@ export class Buyer {
     const met = here.length >= ENOUGH;
     const missing = [
       here.length ? `Only ${names} answers it.` : 'Nobody answers it.',
+      here.length ? '' : examDoubted(offers),
       ...others,
       failed,
     ]
@@ -562,6 +573,29 @@ export class Buyer {
     );
     return met ? '' : missing;
   }
+}
+
+/**
+ * Strangers that miss the exam and still agree with each other say something about the exam: the
+ * known answers are likely wrong. It is said, and never acted on; the bench does not move its
+ * own goalposts.
+ */
+function examDoubted(offers: readonly OfferRow[]): string {
+  const missed = offers.filter((o) => o.exam?.outcome === 'missed' && !o.fitted_to);
+  for (const [n, a] of missed.entries())
+    for (const b of missed.slice(n + 1)) {
+      const agree = a.exam?.cases.every((c, i) => {
+        const other = b.exam?.cases[i];
+        return (
+          c.got !== null &&
+          typeof other?.got === 'number' &&
+          Math.abs(c.got - other.got) <= (c.tolerance_pct / 100) * Math.abs(c.got)
+        );
+      });
+      if (agree)
+        return `${a.name} and ${b.name} agree with each other and not with the known answers, so the exam itself is probably wrong: look at its formula or source.`;
+    }
+  return '';
 }
 
 /** Passed, and fitted to nothing: the only kind of program a need is satisfied by. */

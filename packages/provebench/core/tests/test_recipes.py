@@ -392,3 +392,47 @@ def test_what_cannot_be_judged_is_refused_before_anybody_solves_it():
     for rid, row, why in REFUSED:
         with pytest.raises(ValueError, match=why):
             items_of({"recipe": rid, "variants": [row]})
+
+
+def _asked(theory=None, voices=None, exams=None):
+    spec = {
+        "field": "circuits", "about": "A filter.", "measures": "corner frequency", "unit": "Hz",
+        "best": "max", "question": "Which filter lets most through?", "hypothesis": "The small one",
+        "exams": exams or [],
+    }
+    if theory:
+        spec["theory"] = {"source": "a textbook", "assumptions": "ideal parts", "off_pct": 1}
+    row = {"name": "one", "params": {"R_ohm": 1000}, "voices": voices}
+    if theory:
+        row["theory"] = theory
+    return {"recipe": "asked", "asked": spec, "variants": [row]}
+
+
+def test_a_question_nobody_foresaw_is_judged_by_what_there_is(tmp_path):
+    one = {"value": 100.0, "coarse": 100.1, "program": "Spice", "version": "1", "exam_off_pct": 0.5}
+    two = {**one, "value": 100.2, "program": "Qucs"}
+    status = lambda p, at: run_recipe(p, str(tmp_path / at))[1]["variants"][0]
+    both = status(_asked(100.3, [one, two]), "a")
+    assert both["status"] == "right for the model" and both["independent"] is True
+    assert both["err"] >= 0.5  # what it was off on the known cases stays in the range
+    assert status(_asked(150.0, [one, two]), "b")["status"] == "misses the closed form"
+    # Two programs and no formula: they agree, and nobody calls that known.
+    alone = status(_asked(None, [one, two]), "c")
+    assert alone["independent"] is True and "Another program" in alone["why"]
+    # One program is one method, however often it is run, and a fitted one is no second.
+    assert status(_asked(None, [one]), "d")["independent"] is False
+    assert status(_asked(None, [one, {**two, "fitted_to": "the answer"}]), "e")["independent"] is False
+
+
+def test_the_exam_stands_on_the_bench_with_its_sources(tmp_path):
+    one = {"value": 100.0, "coarse": 100.1, "program": "Spice", "version": "1"}
+    case = {"name": "a plain RC", "source": "Horowitz", "expected": 159.0, "got": 159.2,
+            "off_pct": 0.13, "tolerance_pct": 2, "ok": True}
+    exams = [{"name": "Spice", "cases": [case]}]
+    scene, _ = run_recipe(_asked(None, [one], exams), str(tmp_path))
+    assert "Horowitz" in str(scene["checks"])
+
+
+def test_nobody_can_send_the_bench_a_plan_of_their_own(tmp_path):
+    with pytest.raises(ValueError, match="no recipe called"):
+        run_recipe({"recipe": "asked", "variants": [{"name": "x"}]}, str(tmp_path))

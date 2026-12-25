@@ -6,7 +6,10 @@ import { Icon } from '../ui/Icon.tsx';
 const num = (v: number | null) => (v === null ? '–' : Number(v.toPrecision(5)).toString());
 /** tip_deflection_mm reads as "tip deflection". */
 export const plain = (quantity: string) =>
-  quantity.replace(/_(mm|A|nm|eV|K|Hz|Pa|MPa|N)$/, '').replace(/_/g, ' ');
+  quantity
+    .replace(/__[0-9a-f]{6}$/, '')
+    .replace(/_(mm|A|nm|eV|K|Hz|Pa|MPa|N)$/, '')
+    .replace(/_/g, ' ');
 
 /** What a program's word is worth here, in a few words. */
 export function standing(o: LabPrograms['offers'][number]): string {

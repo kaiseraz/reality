@@ -376,15 +376,19 @@ class Experiment:
                 "analytic": "closed-form",
             }.get(
                 ref["kind"],
-                "the same solver's own"
+                "same solver's own"
                 if mine
                 else "a fitted program's" if fitted else "another program's",
             )
             self.bench.note_check(
                 f"{v.id}_vs_{ref['kind']}_{i}",
-                f"{self.measures} of {v.name} against the {word} value",
+                f"{self.measures} of {v.name} against "
+                + (word if word.startswith(("a ", "another ")) else f"the {word}")
+                + " value",
                 ok,
-                f"the bench's own number against a {word} one, inside both error ranges",
+                "the bench's own number against "
+                + (word if word.startswith(("a ", "another ")) else f"the {word}")
+                + " one, inside both error ranges",
                 f"bench {v.value:.6g} ± {v.err:.3g} {self.unit} · {word} {ref['value']:.6g} "
                 f"± {ref['err']:.3g} {self.unit} · apart by {off:.3g}, room {room:.3g} · "
                 f"source: {ref['source']}",

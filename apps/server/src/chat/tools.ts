@@ -6,7 +6,9 @@ import {
   InstrumentFetch,
   type Instruments,
 } from '../lab/instruments.ts';
-import { Proposal, type Buyer } from '../lab/buyer.ts';
+import { CONTRACT, Proposal, told, type Buyer } from '../lab/buyer.ts';
+import { FORMULA_WORDS } from '../lab/formula.ts';
+import { Draft, type QuestionDesk } from '../lab/question.ts';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -646,6 +648,17 @@ export const TOOLS: ToolSpec[] = [
     ),
   },
   {
+    name: 'plan_experiment',
+    description: `Makes an experiment for the lab bench of a question it ships none for: the one quantity that answers it, its inputs, the variants, and at least three known cases that every program has to get right first. Known answers come from a published closed form, which the bench works out itself (${FORMULA_WORDS}), or from a measurement quoted word for word from a public page, which the bench opens to check. Then bring programs with fetch_instrument and offer_instrument; the person runs it on the Lab page.`,
+    input_schema: obj(
+      {
+        question: { type: 'string', description: 'The question, in the person’s words.' },
+        draft: z.toJSONSchema(Draft) as Record<string, unknown>,
+      },
+      ['question', 'draft'],
+    ),
+  },
+  {
     name: 'offer_instrument',
     description:
       'Offers a fetched instrument to the bench as a second opinion on a quantity it is missing one for (list_instruments names them, with the inputs and what the script must do). The bench examines it at once on at least three known cases that you are not shown, and says which it hit and how far off the others were. Passed, it speaks in every later run on that quantity. A program fitted to that very quantity counts for nothing: say so in fitted_to.',
@@ -1051,6 +1064,8 @@ export interface ToolDeps extends AttachDeps {
   instruments?: Instruments;
   /** What the bench is missing a second program for, and the exam for one that is offered. */
   buyer?: Buyer;
+  /** Makes an experiment of a question the bench ships no recipe for. */
+  questions?: QuestionDesk;
   /** Tools a bot built and proved, for every bot of the same person. */
   sharedTools?: SharedTools;
 }
@@ -2165,6 +2180,20 @@ ${page.text.slice(0, 20_000)}${
         files,
       );
       return out.ok ? { text: out.printed } : { text: out.reason, isError: true };
+    }
+
+    case 'plan_experiment': {
+      if (!deps.questions || !deps.buyer)
+        return { text: 'The bench is not available here.', isError: true };
+      const question = str(input.question, 1000).trim();
+      if (question.length < 8) return { text: 'Write the question out.', isError: true };
+      const known = await deps.questions.needs(chat.ownerId);
+      const out = await deps.questions.keep(chat.ownerId, question, input.draft, known);
+      if (!out.ok) return { text: `Not an experiment yet:\n${out.reason}`, isError: true };
+      await deps.buyer.want(chat.ownerId, out.need);
+      return {
+        text: `"${out.spec.title}" is on the Lab page. It needs two programs of different authors for ${told(out.need)}\nFetch them, then offer_instrument with quantity ${out.need.quantity}. ${CONTRACT}`,
+      };
     }
 
     case 'offer_instrument': {

@@ -4,8 +4,8 @@ import { api } from '../api.ts';
 import { Icon } from '../ui/Icon.tsx';
 
 /**
- * Asking the bench something, from the app: pick what kind of question it is, write the question
- * and the guess, and fill in the variants. The form is drawn from what the bench declares it can
+ * Asking the bench something, from the app: write any question and have an experiment made of it,
+ * or take one of the examples, and fill in the variants. The form is drawn from what the bench declares it can
  * answer, so a recipe added to the bench shows up here with its own fields and nothing to change
  * in between. What is sent are values, never code.
  */
@@ -83,6 +83,8 @@ export function NewExperiment({
   const [best, setBest] = useState<'max' | 'min'>('max');
   const [rows, setRows] = useState<Row[]>([]);
   const [running, setRunning] = useState(false);
+  const [free, setFree] = useState('');
+  const [planning, setPlanning] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -122,6 +124,35 @@ export function NewExperiment({
         .filter(Boolean),
     [rows],
   );
+
+  /** Any question: the bench makes an experiment of it, and the person looks it over before it runs. */
+  async function plan() {
+    setPlanning(true);
+    setWhy(null);
+    try {
+      const made = await api.askBench(free.trim());
+      setRecipes((all) => ({ [made.id]: made, ...all }));
+      choose(made);
+      setRows((made.suggest ?? []).map(asSuggestion).map((g) => ({ ...g.values, name: g.name })));
+      setFree('');
+    } catch (e: unknown) {
+      setWhy(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPlanning(false);
+    }
+  }
+
+  async function forget(id: string) {
+    try {
+      await api.forgetQuestion(id);
+      const left = Object.fromEntries(Object.entries(recipes ?? {}).filter(([k]) => k !== id));
+      setRecipes(left);
+      const next = Object.values(left)[0];
+      if (next) choose(next);
+    } catch (e: unknown) {
+      setWhy(e instanceof Error ? e.message : String(e));
+    }
+  }
 
   async function run() {
     if (!spec) return;
@@ -177,22 +208,74 @@ export function NewExperiment({
           Close
         </button>
       </div>
-      <ul className="plain exp-recipes">
-        {Object.values(recipes ?? {}).map((s) => (
-          <li key={s.id}>
-            <button
-              className={`chip ${s.id === pick ? 'active' : ''}`}
-              aria-pressed={s.id === pick}
-              onClick={() => choose(s)}
-            >
-              {s.title}
-            </button>
-          </li>
+      <form
+        className="exp-line"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void plan();
+        }}
+      >
+        <label className="exp-field">
+          <span className="muted small">ask anything that a number can answer</span>
+          <input
+            value={free}
+            maxLength={1000}
+            disabled={planning}
+            placeholder="Which of these pipes is the loudest when the wind blows across it?"
+            onChange={(e) => setFree(e.target.value)}
+            aria-label="Your own question"
+          />
+        </label>
+        <button className="btn" disabled={planning || free.trim().length < 8}>
+          {planning ? 'Working it out…' : 'Make an experiment of it'}
+        </button>
+      </form>
+      {[
+        { of: 'Your questions', list: Object.values(recipes ?? {}).filter((s) => s.asked) },
+        { of: 'Examples', list: Object.values(recipes ?? {}).filter((s) => !s.asked) },
+      ]
+        .filter((g) => g.list.length > 0)
+        .map((g) => (
+          <section key={g.of} aria-label={g.of}>
+            <span className="muted small">{g.of}</span>
+            <ul className="plain exp-recipes">
+              {g.list.map((s) => (
+                <li key={s.id}>
+                  <button
+                    className={`chip ${s.id === pick ? 'active' : ''}`}
+                    aria-pressed={s.id === pick}
+                    onClick={() => choose(s)}
+                  >
+                    {s.title}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
         ))}
-      </ul>
       {spec && (
         <>
           <p className="muted small">{spec.about}</p>
+          {spec.asked && (
+            <div className="exp-line">
+              <details className="small grow">
+                <summary>
+                  {spec.exam?.length ?? 0} known cases every program has to get right first
+                </summary>
+                <ul>
+                  {(spec.exam ?? []).map((c) => (
+                    <li key={c.name}>
+                      {c.name}: {Number(c.expect.toPrecision(5))} {spec.unit}{' '}
+                      <span className="muted">({c.source})</span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+              <button className="btn-ghost" onClick={() => void forget(spec.id)}>
+                Forget this question
+              </button>
+            </div>
+          )}
           <label className="exp-field">
             <span className="muted small">the question</span>
             <input

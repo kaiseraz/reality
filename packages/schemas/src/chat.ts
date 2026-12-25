@@ -601,6 +601,10 @@ export interface RecipeSpec {
   from_table?: string;
   /** What programs have to compute before the bench can judge. That costs minutes. */
   computes?: { quantity: string; unit: string; asks: string };
+  /** Made for a question somebody asked, rather than shipped with the bench. */
+  asked?: boolean;
+  /** The known cases a program has to get right before it is heard, and where they come from. */
+  exam?: { name: string; expect: number; source: string }[];
   /** How many variants this recipe takes at once, when it is fewer than the bench's own limit. */
   max_variants?: number;
 }

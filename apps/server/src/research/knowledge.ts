@@ -166,6 +166,54 @@ const toSource = (r: SourceRow): KnowledgeSource => ({
   createdAt: r.created_at.toISOString(),
 });
 
+/** Fetches a public web page, refusing private addresses at every redirect hop. */
+export async function fetchPage(raw: string, allowPrivateUrls = false): Promise<string> {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new KnowledgeError('Not a valid address.');
+  }
+  for (let hop = 0; hop < 4; hop++) {
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      throw new KnowledgeError('Only http and https addresses can be added.');
+    }
+    if (!allowPrivateUrls) {
+      const host = url.hostname.replace(/^\[|\]$/g, '');
+      const addresses = isIP(host)
+        ? [host]
+        : (await lookup(host, { all: true }).catch(() => [])).map((a) => a.address);
+      if (addresses.length === 0) throw new KnowledgeError(`Cannot resolve ${host}.`);
+      if (addresses.some(isPrivateAddress)) {
+        throw new KnowledgeError('Addresses in private or local networks are not fetched.');
+      }
+    }
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        redirect: 'manual',
+        headers: { 'user-agent': 'Reality/1.0 (knowledge source)' },
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch (err) {
+      throw new KnowledgeError(`The page is not reachable: ${(err as Error).message}`);
+    }
+    const location = res.headers.get('location');
+    if (res.status >= 300 && res.status < 400 && location) {
+      url = new URL(location, url);
+      continue;
+    }
+    if (!res.ok) throw new KnowledgeError(`The page answered ${res.status}.`);
+    const type = res.headers.get('content-type') ?? '';
+    if (type && !/text|html|json|xml/i.test(type)) {
+      throw new KnowledgeError(`Only text pages can be added (got ${type}).`);
+    }
+    const body = await res.text();
+    return body.slice(0, MAX_BYTES);
+  }
+  throw new KnowledgeError('Too many redirects.');
+}
+
 export class KnowledgeStore {
   constructor(
     private readonly pool: pg.Pool,
@@ -210,56 +258,8 @@ export class KnowledgeStore {
   }
 
   async addUrl(ownerId: string | null, url: string, name?: string): Promise<KnowledgeSource> {
-    const text = htmlToText(await this.fetchPage(url));
+    const text = htmlToText(await fetchPage(url, this.opts.allowPrivateUrls));
     return this.store(ownerId, 'url', name?.trim() || url, url, text);
-  }
-
-  /** Fetches a public web page, refusing private addresses at every redirect hop. */
-  private async fetchPage(raw: string): Promise<string> {
-    let url: URL;
-    try {
-      url = new URL(raw);
-    } catch {
-      throw new KnowledgeError('Not a valid address.');
-    }
-    for (let hop = 0; hop < 4; hop++) {
-      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-        throw new KnowledgeError('Only http and https addresses can be added.');
-      }
-      if (!this.opts.allowPrivateUrls) {
-        const host = url.hostname.replace(/^\[|\]$/g, '');
-        const addresses = isIP(host)
-          ? [host]
-          : (await lookup(host, { all: true }).catch(() => [])).map((a) => a.address);
-        if (addresses.length === 0) throw new KnowledgeError(`Cannot resolve ${host}.`);
-        if (addresses.some(isPrivateAddress)) {
-          throw new KnowledgeError('Addresses in private or local networks are not fetched.');
-        }
-      }
-      let res: Response;
-      try {
-        res = await fetch(url, {
-          redirect: 'manual',
-          headers: { 'user-agent': 'Reality/1.0 (knowledge source)' },
-          signal: AbortSignal.timeout(20_000),
-        });
-      } catch (err) {
-        throw new KnowledgeError(`The page is not reachable: ${(err as Error).message}`);
-      }
-      const location = res.headers.get('location');
-      if (res.status >= 300 && res.status < 400 && location) {
-        url = new URL(location, url);
-        continue;
-      }
-      if (!res.ok) throw new KnowledgeError(`The page answered ${res.status}.`);
-      const type = res.headers.get('content-type') ?? '';
-      if (type && !/text|html|json|xml/i.test(type)) {
-        throw new KnowledgeError(`Only text pages can be added (got ${type}).`);
-      }
-      const body = await res.text();
-      return body.slice(0, MAX_BYTES);
-    }
-    throw new KnowledgeError('Too many redirects.');
   }
 
   private async store(

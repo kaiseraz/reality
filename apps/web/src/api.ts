@@ -562,6 +562,17 @@ export const api = {
   /** How the bench holds up, read out of the runs it has kept. */
   labValidation: () => fetch('/api/lab/validation').then((r) => json<LabValidation>(r)),
   labPrograms: () => fetch('/api/lab/programs').then((r) => json<LabPrograms>(r)),
+  /** A question in the person's own words, made into an experiment with a form of its own. */
+  askBench: (question: string) =>
+    fetch('/api/lab/questions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ question }),
+    }).then((r) => json<RecipeSpec>(r)),
+  forgetQuestion: (id: string) =>
+    fetch(`/api/lab/questions/${id}`, { method: 'DELETE' }).then((r) =>
+      json<{ deleted: string }>(r),
+    ),
   runExperiment: (body: unknown) =>
     fetch('/api/lab/experiments', {
       method: 'POST',

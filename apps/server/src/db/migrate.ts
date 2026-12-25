@@ -935,6 +935,19 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
       );
     `,
   },
+  {
+    // Questions the bench ships no recipe for: each kept with the experiment made of it.
+    id: '0042_bench_questions',
+    sql: `
+      CREATE TABLE bench_questions (
+        id         uuid PRIMARY KEY,
+        owner_key  text NOT NULL,
+        plan       jsonb NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX bench_questions_owner ON bench_questions (owner_key, created_at DESC);
+    `,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {

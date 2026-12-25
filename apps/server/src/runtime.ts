@@ -22,7 +22,7 @@ import {
 import { ProjectService } from './projects/project-service.ts';
 import { CriteriaStore } from './verification/criteria-routes.ts';
 import { BotService } from './bots/bots.ts';
-import { KnowledgeStore } from './research/knowledge.ts';
+import { fetchPage, htmlToText, KnowledgeStore } from './research/knowledge.ts';
 import { PageStore } from './pages/pages.ts';
 import { RoutineService } from './routines/routines.ts';
 import { ChatEngine } from './chat/engine.ts';
@@ -32,6 +32,8 @@ import { CheckLessons } from './lab/check-lessons.ts';
 import { ChipPacks } from './lab/chip-packs.ts';
 import { Buyer } from './lab/buyer.ts';
 import { ModelSupplier } from './lab/buyer-model.ts';
+import { QuestionDesk } from './lab/question.ts';
+import { QuestionModel } from './lab/question-model.ts';
 import { Instruments } from './lab/instruments.ts';
 import { LabAwarePlanner, LabPresets } from './lab/plan.ts';
 import { MissionService } from './missions/missions.ts';
@@ -102,6 +104,8 @@ export interface Runtime {
   instruments: Instruments;
   /** Finds second programs for the bench; null when there is no sandbox to run them in. */
   buyer: Buyer | null;
+  /** Questions the bench ships no recipe for, made into experiments. */
+  questions: QuestionDesk;
   folders: ProjectFolders | null;
   /** Research missions worked on by a team in a chat, judged by code. */
   missions: MissionService;
@@ -250,6 +254,11 @@ export async function createRuntime(
         runner,
         ...(buyingModel ? { live: new ModelSupplier(new StructuredModel(buyingModel)) } : {}),
       });
+  const questions = new QuestionDesk({
+    pool,
+    readPage: async (url) => htmlToText(await fetchPage(url)),
+    ...(buyingModel ? { planner: new QuestionModel(new StructuredModel(buyingModel)) } : {}),
+  });
   const capabilityStore = new CapabilityStore(pool);
   const parts: Parts = {
     pool,
@@ -548,6 +557,7 @@ export async function createRuntime(
     chipPacks: new ChipPacks(pool),
     instruments,
     ...(buyer ? { buyer } : {}),
+    questions,
     sharedTools,
     libraries: capabilityEngine,
     skills: new SkillService(pool, {
@@ -589,6 +599,7 @@ export async function createRuntime(
     chats: { store: chatStore, engine: chatEngine },
     instruments,
     buyer,
+    questions,
     folders,
     missions,
     sheet,
