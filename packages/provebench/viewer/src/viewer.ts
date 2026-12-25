@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { bendGeometry, foldState } from './flex.ts';
+import { Look, edgeLight, partPalette, smoothNormals, surface } from './look.ts';
 import { Tour } from './studio.ts';
 import { DrawingPanel } from './drawing.ts';
 import { addArtwork, copperKeys } from './pcb.ts';
@@ -65,7 +65,17 @@ interface LabelView {
   line: SVGLineElement;
   dot: SVGCircleElement;
   screen: { x: number; y: number; lx: number; ly: number; visible: boolean };
+  /** Where it points instead when its measured point is out of sight: a spot on the same part that is not. */
+  spot?: THREE.Vector3;
+  /** Spots tried since the camera last moved. */
+  tries: number;
+  /** Whether the model hid it when last looked. */
+  out: boolean;
 }
+
+/** Spots of a part to try, and how many of them a frame may look at. */
+const SPOTS = 36;
+const SPOT_RAYS = 6;
 
 const STATUS_COLOR: Record<LabelStatus, string> = {
   verified: '#5fd3a6',
@@ -138,10 +148,7 @@ export class ProvebenchViewer {
   private renderer: THREE.WebGLRenderer;
   readonly camera: THREE.PerspectiveCamera;
   readonly controls: OrbitControls;
-  private hemi: THREE.HemisphereLight;
-  private key: THREE.DirectionalLight;
-  private rim: THREE.DirectionalLight;
-  private ground?: THREE.Mesh;
+  private look: Look;
   private studioOn = false;
   private src = '';
   /** Focus: only the model and its callouts; checks and cards wait until asked for. */
@@ -165,11 +172,16 @@ export class ProvebenchViewer {
   private playing = 0;
   private tour?: Tour;
   private drawing?: DrawingPanel;
-  private colorBy: 'material' | 'group' = 'material';
+  /** 'auto': as made, and a colour per kind of part while it is pulled apart. */
+  private colorBy: 'auto' | 'material' | 'parts' | 'group' = 'auto';
+  private partColors = new Map<string, THREE.Color>();
   private showLabels = true;
   private hovered: string | null = null;
   private selected: string | null = null;
   private center = new THREE.Vector3();
+  private lastEye = new THREE.Vector3();
+  private lookedAt = 0;
+  private seeking = false;
   private radius = 50;
   private raycaster = new THREE.Raycaster();
   private anim?: { from: [THREE.Vector3, THREE.Vector3]; to: [THREE.Vector3, THREE.Vector3]; t0: number };
@@ -202,11 +214,9 @@ export class ProvebenchViewer {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.localClippingEnabled = true;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
     this.els.stage.prepend(this.renderer.domElement);
 
-    this.camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100000);
+    this.camera = new THREE.PerspectiveCamera(28, 1, 0.1, 100000);
     this.camera.up.set(0, 0, 1);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -214,18 +224,7 @@ export class ProvebenchViewer {
     this.controls.dampingFactor = 0.12;
     this.controls.autoRotateSpeed = 1.2;
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.world.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.hemi = new THREE.HemisphereLight(0xe2efff, 0x172634, 0.6);
-    this.world.add(this.hemi);
-    this.key = new THREE.DirectionalLight(0xffffff, 1.4);
-    this.key.position.set(1, -1.5, 2);
-    this.key.shadow.mapSize.set(2048, 2048);
-    this.key.shadow.bias = -0.0004;
-    this.world.add(this.key, this.key.target);
-    this.rim = new THREE.DirectionalLight(0x9fd0ff, 0.6);
-    this.rim.position.set(-2, 2, 1);
-    this.world.add(this.rim);
+    this.look = new Look(this.renderer, this.world);
     this.world.add(this.model);
 
     this.bindUi();
@@ -409,9 +408,9 @@ export class ProvebenchViewer {
       }
       p.mesh.geometry.dispose();
       p.material.dispose();
-      (p.cap.material as THREE.Material).dispose();
       p.edges.geometry.dispose();
       (p.edges.material as THREE.Material).dispose();
+      (p.cap.material as THREE.Material).dispose();
     }
     this.model.clear();
     this.parts.clear();
@@ -435,36 +434,27 @@ export class ProvebenchViewer {
       if (!src) continue;
       const geometry = src.geometry.clone();
       geometry.applyMatrix4(src.matrixWorld);
-      if (!geometry.getAttribute('normal')) geometry.computeVertexNormals();
-      const material = new THREE.MeshStandardMaterial({
-        color: this.partColor(part),
-        metalness: METALS.has(part.material) ? 0.75 : 0.0,
-        roughness: METALS.has(part.material) ? 0.32 : 0.55,
-        clippingPlanes: [this.clip],
-        clipShadows: true,
-        polygonOffset: true,
-        polygonOffsetFactor: 1,
-        polygonOffsetUnits: 1,
-      });
+      if (!geometry.getAttribute('normal')) smoothNormals(geometry);
+      const material = surface(part, new THREE.Color(part.color ?? '#b4bcc8'), geometry, this.clip, this.look.lite);
       const mesh = new THREE.Mesh(geometry, material);
       mesh.name = part.id;
       mesh.userData.part = part.id;
       mesh.matrixAutoUpdate = false;
+      mesh.castShadow = mesh.receiveShadow = true;
       const cap = new THREE.Mesh(
         geometry,
         new THREE.MeshBasicMaterial({ color: 0xe8b45a, side: THREE.BackSide, clippingPlanes: [this.clip] }),
       );
       cap.visible = false;
       cap.raycast = () => {};
-      const edges = new THREE.LineSegments(
-        new THREE.EdgesGeometry(geometry, 28),
-        new THREE.LineBasicMaterial({ color: 0x0b0d12, transparent: true, opacity: 0.55, clippingPlanes: [this.clip] }),
-      );
-      edges.raycast = () => {};
+      const edges = edgeLight(geometry, material.color, this.clip);
       mesh.add(cap, edges);
       this.model.add(mesh);
       this.parts.set(part.id, { json: part, mesh, cap, edges, material, offset: new THREE.Vector3(), visible: true, fold: new THREE.Matrix4() });
     }
+
+    this.partColors = partPalette(scene.parts.map((p) => p.id));
+    this.paint();
 
     const b = scene.bounds ?? { min: [-50, -50, -50] as Vec3, max: [50, 50, 50] as Vec3 };
     this.placeGrid(new THREE.Vector3(...b.min), new THREE.Vector3(...b.max));
@@ -486,6 +476,27 @@ export class ProvebenchViewer {
     (this.grid.material as THREE.Material).transparent = true;
     (this.grid.material as THREE.Material).opacity = 0.45;
     this.world.add(this.grid);
+  }
+
+  /**
+   * The colour each part shows now. Pulled apart, an assembly turns from its real surfaces to a
+   * flat colour per kind of part, so every piece is told from its neighbours; a board keeps its own.
+   */
+  private paint(): void {
+    const board = !!(this.scene?.pcb || this.scene?.flex);
+    const t = this.colorBy === 'parts' || this.colorBy === 'group' ? 1 : this.colorBy === 'auto' && !board && this.parts.size > 3 ? Math.min(1, this.explodeT * 1.6) : 0;
+    for (const p of this.parts.values()) {
+      const own = p.material.userData.finish as { metalness: number; roughness: number };
+      const to = this.colorBy === 'group' ? this.partColor(p.json) : (this.partColors.get(p.json.id) ?? this.partColor(p.json));
+      p.material.color.set(p.json.color ?? '#b4bcc8').lerp(to, t);
+      p.material.metalness = own.metalness * (1 - t);
+      p.material.roughness = own.roughness + (0.5 - own.roughness) * t;
+      const grain = p.material.userData.grain as { value: number } | undefined;
+      if (grain) grain.value = 1 - t;
+      // Cut open, each part shows its own colour, so neighbours can be told apart.
+      (p.cap.material as THREE.MeshBasicMaterial).color.copy(this.partColors.get(p.json.id) ?? to).lerp(new THREE.Color(0xffffff), 0.12);
+    }
+    if (this.colorBy !== 'group') this.tintBends();
   }
 
   private partColor(p: PartJson): THREE.Color {
@@ -551,8 +562,8 @@ export class ProvebenchViewer {
         p.material.opacity = Math.min(1, Math.max(0, k / 0.35));
         if (k >= 1) {
           p.arrive = undefined;
-          p.material.opacity = 1;
-          p.material.transparent = false;
+          p.material.opacity = (p.material.userData.finish as { opacity: number }).opacity;
+          p.material.transparent = p.material.opacity < 1;
         }
         moving = true;
       }
@@ -591,7 +602,8 @@ export class ProvebenchViewer {
       p.offset.set(...e.dir).multiplyScalar(e.distance * eased);
     }
     this.applyTransforms();
-    if (this.studioOn) this.updateStudioLight();
+    this.paint();
+    this.placeLights();
   }
 
   /** 1 = folded as designed and checked, 0 = flat pattern. Only for scenes with a flex circuit. */
@@ -622,7 +634,7 @@ export class ProvebenchViewer {
         const m = p.material.clone();
         m.side = THREE.DoubleSide;
         p.foldMesh = new THREE.Mesh(geometry, m);
-        p.foldMesh.castShadow = this.studioOn;
+        p.foldMesh.castShadow = p.foldMesh.receiveShadow = true;
         p.foldMesh.matrixAutoUpdate = false;
         p.foldMesh.userData.part = p.json.id;
         this.model.add(p.foldMesh);
@@ -630,7 +642,7 @@ export class ProvebenchViewer {
     }
     this.applyTransforms();
     this.tintBends();
-    if (this.studioOn) this.updateStudioLight();
+    this.placeLights();
   }
 
   get fold(): number {
@@ -669,7 +681,7 @@ export class ProvebenchViewer {
       if (o) p.offset.copy(o);
     }
     this.applyTransforms();
-    if (this.studioOn) this.updateStudioLight();
+    this.placeLights();
   }
 
   setPartVisible(id: string, on: boolean): void {
@@ -695,7 +707,7 @@ export class ProvebenchViewer {
     const target = this.controls.target.clone();
     this.setStudio(true);
     this.fit('iso', false);
-    this.renderer.render(this.world, this.camera);
+    this.look.finish(this.camera, 32);
     const url = this.renderer.domElement.toDataURL('image/png');
     this.setStudio(was);
     this.setCamera(pos, target);
@@ -767,44 +779,15 @@ export class ProvebenchViewer {
     return this.theme === 'light';
   }
 
-  /** The studio look: white, soft shadows, no edges. */
+  /** The white studio, or the dark one. */
   setStudio(on: boolean): void {
     this.studioOn = on;
     this.root.classList.toggle('pb-studio', on);
-    this.renderer.shadowMap.enabled = on;
-    this.renderer.shadowMap.type = THREE.VSMShadowMap;
-    this.key.shadow.radius = 14;
-    this.key.shadow.blurSamples = 24;
-    this.world.environmentIntensity = on ? 0.55 : 1;
-    this.key.castShadow = on;
-    this.hemi.color.set(on ? 0xffffff : 0xe2efff);
-    this.hemi.groundColor.set(on ? 0xcfd0da : 0x172634);
-    this.hemi.intensity = on ? 0.55 : 0.6;
-    this.key.intensity = on ? 1.5 : 1.4;
-    this.rim.intensity = on ? 0.3 : 0.6;
-    this.renderer.toneMappingExposure = on ? 0.92 : 1.05;
-    this.renderer.toneMapping = on ? THREE.NeutralToneMapping : THREE.ACESFilmicToneMapping;
-    if (this.grid) this.grid.visible = !on;
-    if (on && !this.ground) {
-      this.ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ opacity: 0.07 }));
-      this.ground.receiveShadow = true;
-      this.ground.raycast = () => {};
-      this.world.add(this.ground);
-    }
-    if (this.ground) this.ground.visible = on;
-    for (const p of this.parts.values()) {
-      p.edges.visible = !on;
-      p.mesh.castShadow = on;
-      if (p.json.material === 'polyimide') p.material.roughness = on ? 0.36 : 0.55;
-      p.material.needsUpdate = true;
-      if (p.foldMesh) {
-        p.foldMesh.castShadow = on;
-        (p.foldMesh.material as THREE.Material).needsUpdate = true;
-      }
-    }
-    if (!on) this.key.position.set(1, -1.5, 2), this.key.target.position.set(0, 0, 0);
+    this.look.setMode(on);
+    // The grid is for what has no body to stand on the floor.
+    if (this.grid) this.grid.visible = !on && !this.parts.size;
     this.tintBends();
-    if (on) this.updateStudioLight();
+    this.placeLights();
   }
 
   /** In the studio a bend looks like the rest of the flex when folded and shows its zone as it opens. */
@@ -822,24 +805,11 @@ export class ProvebenchViewer {
     }
   }
 
-  /** Key light and shadow catcher follow the model, so the shadow stays soft and close. */
-  private updateStudioLight(): void {
+  /** The lights and the floor follow the model as it is now. */
+  private placeLights(): void {
     const box = this.boxNow();
-    if (box.isEmpty()) return;
-    const c = box.getCenter(new THREE.Vector3());
-    const r = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1);
-    this.key.target.position.copy(c);
-    this.key.position.copy(c).add(new THREE.Vector3(0.12, -0.18, 1).normalize().multiplyScalar(r * 3));
-    const cam = this.key.shadow.camera;
-    cam.left = cam.bottom = -r * 1.3;
-    cam.right = cam.top = r * 1.3;
-    cam.near = r * 0.5;
-    cam.far = r * 6;
-    cam.updateProjectionMatrix();
-    if (this.ground) {
-      this.ground.position.set(c.x, c.y, box.min.z - r * 0.015);
-      this.ground.scale.setScalar(r * 8);
-    }
+    if (box.isEmpty()) box.set(this.center.clone().subScalar(this.radius), this.center.clone().addScalar(this.radius));
+    this.look.place(box, this.parts.size > 0);
   }
 
   /** Unfold to the flat pattern, hold, and fold again. */
@@ -949,9 +919,16 @@ export class ProvebenchViewer {
       view === 'current'
         ? this.camera.position.clone().sub(this.controls.target).normalize()
         : new THREE.Vector3(...VIEW_DIR[view]).normalize();
-    // Leave room for the label columns at the sides (and for a kind's panel).
+    const box = this.boxNow();
+    const size = box.getSize(new THREE.Vector3());
+    // Something tall is looked at from its own height, not from above.
+    if (view === 'iso' && size.z > 2.2 * Math.max(size.x, size.y)) dir.setZ(0.36).normalize();
     const half = Math.min(THREE.MathUtils.degToRad(this.camera.fov / 2), Math.atan(Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * this.viewAspect));
-    const dist = (radius / Math.sin(half)) * (this.root.classList.contains('pb-touring') ? (this.studioOn ? 0.92 : 1.1) : this.labels.length && this.showLabels ? 1.3 : 1.12);
+    const dist = this.root.classList.contains('pb-touring')
+      ? (radius / Math.sin(half)) * (this.studioOn ? 0.92 : 1.1)
+      : box.isEmpty()
+        ? (radius / Math.sin(half)) * 1.12
+        : this.distanceFor(box, center, dir);
     const pos = center.clone().add(dir.multiplyScalar(dist));
     this.camera.near = Math.max(dist / 1000, 0.01);
     this.camera.far = dist * 100;
@@ -967,6 +944,25 @@ export class ProvebenchViewer {
       to: [pos, center],
       t0: this.now(),
     };
+  }
+
+  /** How far off the whole box just fits, with room for the title, the toolbar and the labels at the sides. */
+  private distanceFor(box: THREE.Box3, center: THREE.Vector3, dir: THREE.Vector3): number {
+    const up = Math.abs(dir.z) > 0.999 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
+    const right = up.clone().cross(dir).normalize();
+    const top = dir.clone().cross(right);
+    const h = Math.max(this.els.stage.clientHeight, 1);
+    const w = this.viewW || this.els.stage.clientWidth;
+    const tan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const freeY = Math.max(0.55, 1 - 170 / h);
+    const freeX = Math.max(0.5, 1 - (this.labels.length && this.showLabels ? 420 : 120) / Math.max(w, 1));
+    let dist = 0;
+    for (let i = 0; i < 8; i++) {
+      const c = new THREE.Vector3(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).sub(center);
+      const near = c.dot(dir);
+      dist = Math.max(dist, near + Math.abs(c.dot(top)) / (tan * freeY), near + Math.abs(c.dot(right)) / (tan * this.viewAspect * freeX));
+    }
+    return dist;
   }
 
   private flyTo(partId: string): void {
@@ -1084,7 +1080,7 @@ export class ProvebenchViewer {
     line.setAttribute('class', `pb-${a.status}`);
     dot.setAttribute('class', `pb-${a.status}`);
     this.els.leaders.append(line, dot);
-    return { json: a, el, line, dot, screen: { x: 0, y: 0, lx: 0, ly: 0, visible: false } };
+    return { json: a, el, line, dot, screen: { x: 0, y: 0, lx: 0, ly: 0, visible: false }, tries: 0, out: false };
   }
 
   /** Where the visible model sits on screen, exploded as it is now. */
@@ -1124,6 +1120,26 @@ export class ProvebenchViewer {
     const box = this.screenBox(w, h);
     const mid = Number.isFinite(box.x0) ? (box.x0 + box.x1) / 2 : w / 2;
     const columns: Record<'left' | 'right', LabelView[]> = { left: [], right: [] };
+    const eye = this.camera.position;
+    const resting = eye.distanceTo(this.lastEye) < this.radius * 1e-4;
+    this.lastEye.copy(eye);
+    let rays = SPOT_RAYS;
+    // What hides what is looked up a few times a second, not every frame: it costs more than the drawing.
+    const at = performance.now();
+    const look = this.manualClock !== null || this.seeking || at - this.lookedAt > 160;
+    if (look) {
+      this.lookedAt = at;
+      this.seeking = false;
+    }
+    const hidden = (at: THREE.Vector3, own?: string) => {
+      const to = at.clone().sub(eye);
+      const dist = to.length();
+      this.raycaster.set(eye, to.normalize());
+      this.raycaster.far = dist - this.radius * 0.01;
+      const front = this.raycaster.intersectObjects(meshes, false)[0];
+      // Measured on an axis, a point lies inside its own part: seeing the part is enough.
+      return !!front && (own === undefined || front.object.userData.part !== own);
+    };
     for (const l of this.labels) {
       const p = this.parts.get(l.json.anchor.part);
       // A bend's label belongs to its checked, folded shape: hide it while the bend is redrawn.
@@ -1131,25 +1147,44 @@ export class ProvebenchViewer {
         l.screen.visible = false;
         continue;
       }
-      const world = new THREE.Vector3(...l.json.anchor.point);
+      if (!resting) l.tries = 0;
+      const world = l.spot?.clone() ?? new THREE.Vector3(...l.json.anchor.point);
       if (p) world.applyMatrix4(p.mesh.matrix);
       const ndc = world.clone().project(this.camera);
       const x = (ndc.x * 0.5 + 0.5) * w;
       const y = (-ndc.y * 0.5 + 0.5) * h;
-      // Hidden behind the model: dim it.
-      const toAnchor = world.clone().sub(this.camera.position);
-      const dist = toAnchor.length();
-      this.raycaster.set(this.camera.position, toAnchor.normalize());
-      this.raycaster.far = dist - this.radius * 0.01;
-      l.el.classList.toggle('pb-occluded', this.raycaster.intersectObjects(meshes, false).length > 0);
-      l.screen = { x, y, lx: 0, ly: y, visible: ndc.z <= 1 };
+      // Out of sight: once the camera rests, look for a spot of the part that is in sight.
+      const out = look ? hidden(world, l.spot ? undefined : l.json.anchor.part) : l.out;
+      l.out = out;
+      if (!look) {
+        /* as it was */
+      } else if (out && l.spot) l.spot = undefined;
+      else if (out && resting && p) {
+        const pos = p.mesh.geometry.getAttribute('position');
+        for (; rays > 0 && l.tries < SPOTS; rays--) {
+          const k = Math.floor((((0.5 + ++l.tries * 0.618034) % 1) * pos.count));
+          const spot = new THREE.Vector3().fromBufferAttribute(pos as THREE.BufferAttribute, k);
+          if (hidden(spot.clone().applyMatrix4(p.mesh.matrix))) continue;
+          l.spot = spot;
+          break;
+        }
+        if (!l.spot && l.tries < SPOTS) this.seeking = true;
+      }
+      l.el.classList.toggle('pb-occluded', out);
+      // What the section took away has nothing left to point at.
+      const cut = !!this.section && this.clip.distanceToPoint(world) < 0;
+      l.screen = { x, y, lx: 0, ly: y, visible: ndc.z <= 1 && !cut };
       if (l.screen.visible) columns[x < mid ? 'left' : 'right'].push(l);
     }
-    // Balance the columns: move the anchors nearest the middle to the shorter side.
+    // Balance the columns: move the anchors nearest the middle to the shorter side. One further out
+    // stays, or its line would run across the model, unless its side has no room left.
+    const room = Math.max(1, Math.floor((h - 150) / 46));
+    const near = Number.isFinite(box.x0) ? (box.x1 - box.x0) * 0.25 : w * 0.1;
     while (Math.abs(columns.left.length - columns.right.length) > 1) {
       const [from, to] =
         columns.left.length > columns.right.length ? [columns.left, columns.right] : [columns.right, columns.left];
       from.sort((a, b) => Math.abs(b.screen.x - mid) - Math.abs(a.screen.x - mid));
+      if (from.length <= room && Math.abs(from[from.length - 1].screen.x - mid) > near) break;
       to.push(from.pop()!);
     }
     const gap = 46;
@@ -1188,7 +1223,7 @@ export class ProvebenchViewer {
       l.line.setAttribute('y2', String(s.ly));
       l.dot.setAttribute('cx', String(s.x));
       l.dot.setAttribute('cy', String(s.y));
-      const dim = l.el.classList.contains('pb-occluded') ? '0.35' : '0.9';
+      const dim = !l.el.classList.contains('pb-occluded') ? '0.9' : this.focusOn ? '0' : '0.35';
       l.line.setAttribute('stroke-opacity', dim);
       l.dot.setAttribute('fill-opacity', dim);
     }
@@ -1237,9 +1272,10 @@ export class ProvebenchViewer {
       q('rotate').classList.toggle('pb-on', this.controls.autoRotate);
     });
     q('colorBtn').addEventListener('click', () => {
-      this.colorBy = this.colorBy === 'material' ? 'group' : 'material';
-      q('colorBtn').textContent = this.colorBy === 'material' ? 'Material' : 'Groups';
-      for (const p of this.parts.values()) p.material.color.copy(this.partColor(p.json));
+      const next = { auto: 'parts', parts: 'group', group: 'material', material: 'auto' } as const;
+      this.colorBy = next[this.colorBy];
+      q('colorBtn').textContent = { auto: 'Colours', parts: 'Parts', group: 'Groups', material: 'Material' }[this.colorBy];
+      this.paint();
     });
     for (const t of this.root.querySelectorAll<HTMLButtonElement>('[data-tab]'))
       t.addEventListener('click', () => this.tab(t.dataset.tab!));
@@ -1516,6 +1552,7 @@ export class ProvebenchViewer {
     const w = Math.max(this.els.stage.clientWidth, 1);
     const h = Math.max(this.els.stage.clientHeight, 1);
     this.renderer.setSize(w, h, false);
+    this.look.resize();
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.els.leaders.setAttribute('viewBox', `0 0 ${w} ${h}`);
@@ -1603,7 +1640,10 @@ export class ProvebenchViewer {
     }
     this.animateChanges();
     this.controls.update();
-    this.renderer.render(this.world, this.camera);
+    // A part that is faded out takes the light along its edges with it.
+    for (const p of this.parts.values()) p.edges.visible = p.material.opacity > 0.3;
+    if (this.manualClock !== null && this.parts.size) this.look.finish(this.camera, 24);
+    else this.look.render(this.camera, !this.parts.size);
     this.layoutLabels();
     for (const fn of this.frameHooks) fn();
   };
@@ -1614,6 +1654,7 @@ export class ProvebenchViewer {
     this.resize.disconnect();
     this.clear();
     this.controls.dispose();
+    this.look.dispose();
     this.renderer.dispose();
     this.root.remove();
   }
@@ -1649,8 +1690,6 @@ function readTheme(): 'light' | 'dark' {
     return 'light';
   }
 }
-
-const METALS = new Set(['steel', 'stainless', 'aluminium', 'brass', 'copper', 'titanium']);
 
 const TEMPLATE = `
 <div class="pb-stage" data-el="stage">
@@ -1689,7 +1728,7 @@ const TEMPLATE = `
     <div class="pb-grp">
       <button class="pb-btn" data-el="focusBtn" title="Focus: only the model and its labels (F)">Focus</button>
       <button class="pb-btn pb-on" data-el="labelsBtn">Labels</button>
-      <button class="pb-btn" data-el="colorBtn" title="Colour by material or by group">Material</button>
+      <button class="pb-btn" data-el="colorBtn" title="Colours: as made (and by part when pulled apart), by part, by group, or always as made">Colours</button>
       <button class="pb-btn" data-el="rotate" title="Turntable">⟳</button>
       <button class="pb-btn" data-el="drawingBtn" title="The technical drawing, built up step by step" style="display:none">▦ Drawing</button>
       <button class="pb-btn" data-el="studioBtn" title="Switch between the light and the dark look">Dark</button>

@@ -1,7 +1,7 @@
 .pb-root {
   /* Dark theme: the navy look. */
   --pb-bg: #07121c;
-  --pb-stage-bg: radial-gradient(115% 90% at 45% 36%, #2b4256 0%, #16293a 45%, #08131d 100%);
+  --pb-stage-bg: radial-gradient(62% 72% at 50% 46%, #3d6480 0%, #1c374c 42%, #0a1a29 78%, #06111b 100%);
   --pb-panel: #0c1925;
   --pb-panel-bg: linear-gradient(180deg, rgba(12, 27, 40, 0.94) 0%, rgba(7, 18, 28, 0.96) 100%);
   --pb-surface: #0e1d2b;
@@ -44,7 +44,7 @@
    grey secondary lines, hairlines instead of boxes, colour only where it means something. */
 .pb-root.pb-light {
   --pb-bg: #ffffff;
-  --pb-stage-bg: radial-gradient(120% 95% at 50% 45%, #ffffff 0%, #fbfbfc 55%, #f1f2f5 100%);
+  --pb-stage-bg: radial-gradient(110% 95% at 50% 42%, #f8f8f9 0%, #f4f4f6 55%, #e9eaee 100%);
   --pb-panel: #ffffff;
   --pb-panel-bg: #ffffff;
   --pb-surface: #ffffff;
@@ -2305,6 +2305,15 @@
   color: var(--pb-text);
 }
 /* The toolbar rests out of sight and comes back when the mouse moves. */
+/* A finished bench: the model alone. Who built it and how is a click away, out of focus. */
+.pb-focus .pb-live:has(.pb-live-done) {
+  display: none;
+}
+/* What a label points at is behind the model: it comes back when the model is turned or opened. */
+.pb-focus .pb-label.pb-occluded {
+  opacity: 0;
+  pointer-events: none;
+}
 .pb-focus .pb-toolbar {
   opacity: 0;
   transform: translate(-50%, 10px);

@@ -186,6 +186,8 @@ export async function addArtwork(host: ArtHost, pcb: PcbJson, seen?: Set<string>
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
         side: THREE.DoubleSide,
+        // Flat artwork needs no back-then-front pass, which would set the material up anew every frame.
+        forceSinglePass: true,
       });
       const top = new THREE.Mesh(geo, mat);
       top.position.z = layer.top + 0.004;

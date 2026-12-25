@@ -69,10 +69,11 @@ export const assemblyKind: Kind = {
     const sym = new THREE.Sprite(new THREE.SpriteMaterial({ map: cgTexture(), depthTest: false, transparent: true }));
     sym.scale.setScalar(size * 0.04);
     sym.renderOrder = 999;
-    const lab = textSprite(`CG  z = ${num(it.cg[2], 4)} mm`, { size: size * 0.032, color: C().b });
+    const lab = textSprite(`CG  z = ${num(it.cg[2], 4)} mm`, { size: size * 0.02, color: C().ink });
     (lab.material as THREE.SpriteMaterial).depthTest = false;
     lab.renderOrder = 999;
-    lab.position.set(size * 0.11, 0, 0);
+    // Beside the mark on the screen, whichever way the model is turned.
+    (lab as THREE.Sprite).center.set(-0.18, 0.5);
     marker.add(sym, lab);
     marker.position.set(it.cg[0], it.cg[1], it.cg[2]);
     host.addObject(marker);
