@@ -5,6 +5,7 @@ import { FEM_ENGINE } from './fem.ts';
 import { INSTRUMENT_ENGINE } from './instruments.ts';
 import { PHYSICS_ENGINES } from './physics.ts';
 import { PCB_ENGINE, PCB_RECHECK_ENGINE } from './pcb.ts';
+import { BOARD_FILE_ENGINE } from './pcb-file.ts';
 import { PCB_KICAD_ENGINE } from './pcb-kicad.ts';
 import { PROVEBENCH_ENGINE } from './provebench.ts';
 import { ROCKET_ENGINES } from './rocket.ts';
@@ -619,6 +620,7 @@ const CAD_LIMITS = {
   PCB_KICAD_ENGINE,
   PCB_ENGINE,
   PCB_RECHECK_ENGINE,
+  BOARD_FILE_ENGINE,
   ...PHYSICS_ENGINES,
   FEM_ENGINE,
   INSTRUMENT_ENGINE,

@@ -9,6 +9,7 @@ import {
 import { CONTRACT, Proposal, told, type Buyer } from '../lab/buyer.ts';
 import { reported, whyNot, type BenchRuns } from '../lab/bench-runs.ts';
 import type { Bench } from '../lab/experiment.ts';
+import { choiceProblem, HOW_TO_PROVE, ToolNeeds, VIA, type JobTools } from '../lab/job-tools.ts';
 import { FORMULA_WORDS } from '../lab/formula.ts';
 import { Draft, type QuestionDesk } from '../lab/question.ts';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -203,9 +204,56 @@ export const TOOLS: ToolSpec[] = [
     ),
   },
   {
+    name: 'choose_tools',
+    description:
+      'Chooses the programs for this job, before the work starts. Split the job into what it needs done (its flight, its shell in 3D, its circuit, its drawings), and for each need compare two to six programs: what fits this very job, what is weak for it. Lab engines are candidates like any other, never the default; at least one candidate comes from outside Reality, and there is no list you must pick from: take what a master of that field would take for exactly this. The choice shows as a card. A chosen program is proven before its work counts. Choose again for the same need when one turns out wrong.',
+    input_schema: obj(
+      {
+        needs: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 10,
+          items: obj(
+            {
+              need: { type: 'string', description: 'What has to be done, for this job.' },
+              candidates: {
+                type: 'array',
+                minItems: 2,
+                maxItems: 6,
+                items: obj(
+                  {
+                    id: {
+                      type: 'string',
+                      description:
+                        'lab: the engine name. instrument: the id you fetch it under. computer: the package name for equip. library: the id get_library gives.',
+                    },
+                    name: { type: 'string', description: 'What people call it.' },
+                    via: { type: 'string', enum: [...VIA] },
+                    fits: { type: 'string', description: 'What speaks for it in this job.' },
+                    weak: { type: 'string', description: 'What it cannot do or does badly here.' },
+                  },
+                  ['id', 'name', 'via', 'fits', 'weak'],
+                ),
+              },
+              chosen: { type: 'string', description: 'The id of the one you take.' },
+              why: { type: 'string', description: 'Why this one for this job, in a sentence.' },
+            },
+            ['need', 'candidates', 'chosen', 'why'],
+          ),
+        },
+        drop: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Needs you chose for earlier that this job does not have, word for word.',
+        },
+      },
+      ['needs'],
+    ),
+  },
+  {
     name: 'run_simulation',
     description:
-      'Runs a lab simulation as a verified Reality task: photonics (thin_film, ring_resonator, stack_tolerance), quantum (quantum_circuit), chemistry (molecule, needs RDKit which Reality acquires automatically), materials (fcc_crystal), CAD (turbofan; cad_model for CAD code; design_assembly to design any mechanical assembly from a spec of assemblies, parts, features, patterns, constraints and requirements, which is built part by part and checked for clashes, mass and fit) electronics (pcb_design: parts, footprints and nets in; a two-layer board out, built in KiCad 9 with library footprints, routed by Freerouting, pours filled, Gerbers, STEP and photo-real renders, judged again independently by the rule check of KiCad itself; pcb_classic: the ready motor controller preset) and aerospace: rocket_engine (equilibrium chemistry, Isp, sizing, nozzle contour; needs Cantera), launch_vehicle (staging), ascent_trajectory (flies it to orbit), rocket_tanks (tank structure) and rocket_cad (the whole vehicle as CAD). After a pcb_design or any CAD/rocket_cad result, ALSO copy the generated files to your own computer ~/workspace and open them live on your desktop with kicad / freecad (DISPLAY=:99 ...) so the user sees the design like in the Astra demo. Chain them: the engine gives Isp and thrust for staging, staging gives masses for the ascent and tanks, all of it sizes the CAD. The plan runs automatically; an independent check recomputes the claims; the result appears in this chat. Call list_engines with the engine name for its full parameter schema.',
+      'Runs a lab engine you chose with choose_tools, as a verified Reality task (the bench, engine provebench, measures what any program made and needs no choosing). There are engines for photonics (thin_film, ring_resonator, stack_tolerance), quantum (quantum_circuit), chemistry (molecule, needs RDKit which Reality acquires automatically), materials (fcc_crystal), CAD (turbofan; cad_model for CAD code; design_assembly to design any mechanical assembly from a spec of assemblies, parts, features, patterns, constraints and requirements, which is built part by part and checked for clashes, mass and fit) electronics (pcb_design: parts, footprints and nets in; a two-layer board out, built in KiCad 9 with library footprints, routed by Freerouting, pours filled, Gerbers, STEP and photo-real renders, judged again independently by the rule check of KiCad itself; pcb_classic: the ready motor controller preset) and aerospace: rocket_engine (equilibrium chemistry, Isp, sizing, nozzle contour; needs Cantera), launch_vehicle (staging), ascent_trajectory (flies it to orbit), rocket_tanks (tank structure) and rocket_cad (the whole vehicle as CAD). They can be chained: the engine gives Isp and thrust for staging, staging gives masses for the ascent and tanks, all of it sizes the CAD. The plan runs automatically; an independent check recomputes the claims; the result appears in this chat. Call list_engines with the engine name for its full parameter schema.',
     input_schema: obj(
       {
         engine: { type: 'string', enum: LAB_ENGINES.map((e) => e.name) },
@@ -232,11 +280,11 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'search_literature',
     description:
-      'Searches scholarly literature (OpenAlex, 250M+ works). Returns works with refs S1, S2 â€¦, year, citations and abstract. Cite works by their ref.',
+      'Searches scholarly literature (OpenAlex, 250M+ works). Returns works with refs S1, S2 …, year, citations and abstract. Cite works by their ref.',
     input_schema: obj(
       {
         query: { type: 'string', description: 'Topic words, not a full sentence' },
-        limit: { type: 'integer', description: '1â€“10, default 5' },
+        limit: { type: 'integer', description: '1–10, default 5' },
       },
       ['query'],
     ),
@@ -384,7 +432,7 @@ export const TOOLS: ToolSpec[] = [
       {
         purpose: { type: 'string', description: 'One line: what this command does' },
         command: { type: 'string' },
-        timeout: { type: 'integer', description: 'Seconds, 1â€“600, default 120' },
+        timeout: { type: 'integer', description: 'Seconds, 1–600, default 120' },
       },
       ['purpose', 'command'],
     ),
@@ -544,8 +592,30 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'recheck_board',
     description:
-      'Checks a board again after it was changed by hand in KiCad on your desktop (by you or the user who took over): reads the saved file and runs the independent check on it, including whether any pad moved to another net compared with the design. Save first in KiCad (ctrl+s). Give the task id of the pcb_design result and, if the file is somewhere else, its path. The checked result appears in the chat. A hand-changed board counts only after this.',
-    input_schema: obj({ task_id: { type: 'string' }, path: { type: 'string' } }, ['task_id']),
+      'Checks a KiCad board file on your computer, whatever made it. A board you made in a program you chose yourself: give its path and nets, the circuit it is meant to be, pin by pin, from your schematic and never read back from the board file; KiCad judges it with its zones filled and every pin is compared. A board from pcb_design that was changed by hand (by you or the user who took over): give the task id; that reads the saved file and runs the independent check on it, including whether any pad moved to another net compared with the design. Save first in KiCad (ctrl+s). Give the task id of the pcb_design result and, if the file is somewhere else, its path. The checked result appears in the chat. A hand-changed board counts only after this.',
+    input_schema: obj(
+      {
+        task_id: { type: 'string', description: 'Only for a changed board from pcb_design.' },
+        path: { type: 'string', description: 'The .kicad_pcb file on your computer.' },
+        nets: {
+          type: 'array',
+          description: 'For a board of your own: the whole circuit.',
+          items: obj(
+            {
+              name: { type: 'string' },
+              pins: { type: 'array', items: { type: 'string' }, description: 'e.g. "U1.8"' },
+            },
+            ['name', 'pins'],
+          ),
+        },
+        rules: {
+          type: 'object',
+          description:
+            'What the board house can make: clearance_mm, track_mm, via_dia_mm, via_drill_mm, edge_clearance_mm.',
+        },
+      },
+      [],
+    ),
   },
   {
     name: 'ask_access',
@@ -913,6 +983,7 @@ export interface ToolOutcome {
 }
 
 export const TOOL_PRESENCE: Record<string, ['working' | 'searching' | 'reading', string]> = {
+  choose_tools: ['working', 'chooses the tools for this job'],
   run_simulation: ['working', 'sets up a simulation'],
   plan_experiment: ['working', 'plans an experiment'],
   run_experiment: ['working', 'runs an experiment on the bench'],
@@ -1107,6 +1178,8 @@ export interface ToolDeps extends AttachDeps {
   bench?: Bench;
   /** Which experiments were run from which chat, and whether they count. */
   benchRuns?: BenchRuns;
+  /** Which programs were chosen for each part of a chat's job, and whether they are proven. */
+  jobTools?: JobTools;
   /** Tools a bot built and proved, for every bot of the same person. */
   sharedTools?: SharedTools;
 }
@@ -1211,11 +1284,60 @@ export async function runTool(
       };
     }
 
+    case 'choose_tools': {
+      if (!deps.jobTools) return { text: 'Tools cannot be chosen here.', isError: true };
+      const parsed = ToolNeeds.safeParse(input);
+      if (!parsed.success)
+        return {
+          text: `Not a choice yet: ${parsed.error.issues
+            .slice(0, 6)
+            .map((i) => `${i.path.join('.') || 'input'}: ${i.message}`)
+            .join('; ')}`,
+          isError: true,
+        };
+      const engines = new Set(LAB_ENGINES.map((e) => e.name));
+      const wrong = parsed.data.needs
+        .map((n) => ({ n, why: choiceProblem(n, engines) }))
+        .filter((x) => x.why);
+      if (wrong.length)
+        return {
+          text: `Not a choice yet:\n${wrong.map((x) => `- ${x.n.need}: ${x.why}`).join('\n')}`,
+          isError: true,
+        };
+      if (parsed.data.drop.length) await deps.jobTools.drop(chat.id, bot.id, parsed.data.drop);
+      const choices = [];
+      for (const n of parsed.data.needs)
+        choices.push(await deps.jobTools.choose(chat.id, bot.id, n));
+      await card({ kind: 'tools', choices });
+      const now = await deps.jobTools.list(chat.ownerId, chat.id, bot.id);
+      return {
+        text: `Chosen for this job:\n${now
+          .map(
+            (c) =>
+              `- ${c.need}: ${c.name} (${c.via} ${c.id})${c.via === 'lab' ? `; ${HOW_TO_PROVE.lab}` : c.proven ? '; proven' : `; prove it first: ${HOW_TO_PROVE[c.via]}`}`,
+          )
+          .join(
+            '\n',
+          )}\nWhat a program outside the lab makes is measured on the bench before it counts: parts and assemblies with run_simulation engine provebench (files: [...]), a KiCad board file with recheck_board, numbers with run_experiment.`,
+      };
+    }
+
     case 'run_simulation': {
       const engine = getLabEngine(str(input.engine, 60));
       if (!engine)
         return {
           text: `Unknown engine "${str(input.engine, 60)}". Use list_engines.`,
+          isError: true,
+        };
+      // An engine that ships is not taken because it is there. The bench and an instrument are
+      // no engines of that kind: they measure and run what was chosen.
+      if (
+        deps.jobTools &&
+        !['provebench', 'instrument', 'board_file', 'pcb_recheck'].includes(engine.name) &&
+        !(await deps.jobTools.chose(chat.id, engine.name))
+      )
+        return {
+          text: `${engine.name} was not chosen for this job. First choose_tools: say what the job needs, compare ${engine.name} with at least one program from outside Reality that a professional would use for exactly this, and take what fits best. If it is ${engine.name}, run it again.`,
           isError: true,
         };
       let raw: unknown = input.params ?? {};
@@ -1390,7 +1512,46 @@ export async function runTool(
         return { text: 'Your computer is not available here.', isError: true };
       }
       const taskId = str(input.task_id, 80).trim();
-      if (!taskId) return { text: 'Give the task id of the pcb_design result.', isError: true };
+      if (!taskId) {
+        const path = str(input.path, 500).trim().replace(/^~\//, '/home/gem/');
+        if (!path || !Array.isArray(input.nets))
+          return {
+            text: 'For a board of your own give path and nets (the circuit, pin by pin); for a changed board from pcb_design give its task id.',
+            isError: true,
+          };
+        const engine = getLabEngine('board_file');
+        if (!engine) return { text: 'The board check is not available.', isError: true };
+        try {
+          const parsed = engine.params.safeParse({
+            board_kicad: await deps.computers.readFile(bot.id, path),
+            name: (path.split('/').pop() ?? '').slice(0, 120),
+            nets: input.nets,
+            ...(input.rules ? { rules: input.rules } : {}),
+          });
+          if (!parsed.success)
+            return {
+              text: `The board cannot be checked like this: ${parsed.error.issues
+                .slice(0, 6)
+                .map((i) => `${i.path.join('.') || 'input'}: ${i.message}`)
+                .join('; ')}`,
+              isError: true,
+            };
+          const task = await deps.tasks.create(`Check the board ${path.split('/').pop() ?? ''}`, {
+            start: false,
+            ownerId: chat.ownerId,
+            botId: bot.id,
+          });
+          await deps.presets.set(task.id, engine.name, parsed.data);
+          await deps.store.addRun(chat.id, task.id, bot.id);
+          await deps.tasks.start(task.id);
+          return {
+            text: `Started check ${task.id} of ${path}. The checked result will appear in this chat. Do not state results before it does.`,
+          };
+        } catch (err) {
+          if (err instanceof ComputerError) return { text: err.message, isError: true };
+          throw err;
+        }
+      }
       const files = await deps.files.forStep(taskId, 'simulate');
       const design = files.find((f) => f.name === 'board.kicad_pcb');
       if (!design) return { text: 'That task has no board file.', isError: true };

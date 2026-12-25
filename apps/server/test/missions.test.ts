@@ -11,6 +11,7 @@ import { loadConfig } from '../src/config.ts';
 import type { MissionView } from '../src/missions/missions.ts';
 import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
 import { createRuntime, type Runtime } from '../src/runtime.ts';
+import { choose } from './choose.ts';
 import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
 
 /** A bot that runs the copper simulation, then claims success with a made-up number. */
@@ -30,6 +31,7 @@ class OverclaimingModel implements AgentModel {
     let content: Block[];
     if (!seen.includes('Started lab task') && !seen.includes('Lab simulation fcc_crystal')) {
       content = [
+        choose('fcc_crystal'),
         {
           type: 'tool_use',
           id: 'sim',

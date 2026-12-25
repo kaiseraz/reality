@@ -103,6 +103,7 @@ function KicadBoardView({ card }: { card: LabCard }) {
     | undefined;
   const unrouted = (s.unrouted as string[] | undefined) ?? [];
   const failed = electrical?.failed ?? [];
+  const wrongPins = (s.circuit_mismatches as string[] | undefined) ?? [];
   return (
     <>
       {shown && (
@@ -155,6 +156,13 @@ function KicadBoardView({ card }: { card: LabCard }) {
         ))}
       </dl>
       {unrouted.length > 0 && <p className="bad small">Not connected: {unrouted.join(', ')}.</p>}
+      {wrongPins.length > 0 && (
+        <ul className="bad small lab-notes">
+          {wrongPins.slice(0, 6).map((w) => (
+            <li key={w}>{w}</li>
+          ))}
+        </ul>
+      )}
       {failed.length > 0 && (
         <ul className="bad small lab-notes">
           {failed.slice(0, 6).map((f) => (

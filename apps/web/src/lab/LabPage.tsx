@@ -89,6 +89,7 @@ const exampleSrc = (e: LabExample) => `/api/lab/examples/${e.id}/`;
 
 function ofBench(b: LabBench): LabItem {
   const { card } = b;
+  const generic = card !== undefined && card.engine !== 'board_file';
   const state = card && card.verified === null ? 'unchecked' : benchState(b);
   return {
     key: b.taskId,
@@ -101,8 +102,8 @@ function ofBench(b: LabBench): LabItem {
           ? 'Rockets and engines'
           : 'Parts and assemblies',
     // A result's own title is generic (Printed circuit board): its chat says which.
-    title: card ? b.chatTitle : b.title,
-    detail: [card ? b.title : b.chatTitle, b.botName ?? 'Bot', relativeTime(b.createdAt)].join(
+    title: generic ? b.chatTitle : b.title,
+    detail: [generic ? b.title : b.chatTitle, b.botName ?? 'Bot', relativeTime(b.createdAt)].join(
       ' · ',
     ),
     state,

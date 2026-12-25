@@ -13,6 +13,7 @@ import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
 import { validatePlan } from '../src/planner/semantics.ts';
 import { createRuntime, type Runtime } from '../src/runtime.ts';
 import { checkPrelude, getCheck } from '../src/verification/checks.ts';
+import { choose } from './choose.ts';
 import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
 
 describe('lab planning (pure)', () => {
@@ -93,6 +94,7 @@ class LabBotModel implements AgentModel {
     const content: Block[] =
       this.step === 1
         ? [
+            choose('fcc_crystal'),
             {
               type: 'tool_use',
               id: 't1',

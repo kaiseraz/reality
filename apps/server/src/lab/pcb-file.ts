@@ -1,0 +1,190 @@
+import { z } from 'zod';
+import type { Check } from '../verification/checks.ts';
+import type { LabEngine } from './engines.ts';
+
+/**
+ * A finished board, whatever made it: another layout program, a script, a person. The file comes
+ * in with the circuit it is meant to be (the nets, pin by pin), because a board without its
+ * circuit can only be tidy, never right: one with nothing connected breaks no rule.
+ *
+ * KiCad judges the file with its zones filled, by rules handed in from outside; the file's own
+ * looser ones do not count. The computer image is used, since it is there wherever bots have
+ * computers and carries KiCad.
+ */
+export const BOARD_FILE_IMAGE =
+  process.env.BOARD_FILE_IMAGE ?? process.env.COMPUTER_IMAGE ?? 'reality-computer:dev';
+
+const JUDGE = String.raw`
+import json, os, re, shutil, subprocess
+import pcbnew
+_cfg = os.path.expanduser("~/.config/kicad/9.0")
+os.makedirs(_cfg, exist_ok=True)
+for _t in ("fp-lib-table", "sym-lib-table"):
+    if os.path.exists("/usr/share/kicad/template/" + _t): shutil.copy("/usr/share/kicad/template/" + _t, os.path.join(_cfg, _t))
+R = P["rules"]
+def mm(v): return pcbnew.FromMM(float(v))
+def judge(source, folder):
+    os.makedirs(folder, exist_ok=True)
+    path = folder + "/board.kicad_pcb"
+    shutil.copy(source, path)
+    try: b = pcbnew.LoadBoard(path)
+    except Exception as e: raise SystemExit("KiCad cannot open this board file: %s" % e)
+    if b is None: raise SystemExit("KiCad cannot open this board file.")
+    ds = b.GetDesignSettings()
+    ds.m_CopperEdgeClearance = mm(R["edge_clearance_mm"]); ds.m_MinClearance = mm(R["clearance_mm"])
+    ds.m_TrackMinWidth = mm(R["track_mm"]); ds.m_ViasMinSize = mm(R["via_dia_mm"]); ds.m_MinThroughDrill = mm(R["via_drill_mm"])
+    nc = ds.m_NetSettings.GetDefaultNetclass(); nc.SetClearance(mm(R["clearance_mm"]))
+    b.BuildConnectivity(); pcbnew.ZONE_FILLER(b).Fill(b.Zones()); pcbnew.SaveBoard(path, b)
+    out = folder + "/drc.json"
+    r = subprocess.run(["kicad-cli", "pcb", "drc", "--format", "json", "--severity-all", "--units", "mm", "-o", out, path], capture_output=True, text=True, timeout=300)
+    if not os.path.exists(out): raise SystemExit("KiCad's rule check did not run: %s" % (r.stderr or r.stdout)[-300:])
+    d = json.load(open(out))
+    errors = [v for v in d.get("violations", []) if v.get("severity") == "error"]
+    return pcbnew.LoadBoard(path), path, d, errors, d.get("unconnected_items", [])
+def against_circuit(b):
+    # Every pin on its net, and nothing on the board joined that the circuit does not join.
+    want = {pin: n["name"] for n in P["nets"] for pin in n["pins"]}
+    have = {}
+    for f in b.GetFootprints():
+        for pd in f.Pads():
+            if pd.GetNumber(): have.setdefault("%s.%s" % (f.GetReference(), pd.GetNumber()), set()).add(pd.GetNetname().lstrip("/"))
+    wrong = []
+    for pin, net in sorted(want.items()):
+        if pin not in have: wrong.append("%s is not on the board" % pin)
+        elif have[pin] != {net.lstrip("/")}: wrong.append("%s is on %s, the circuit says %s" % (pin, "/".join(sorted(have[pin])) or "no net", net))
+    joined = {}
+    for pin, nets in have.items():
+        for net in nets:
+            if net: joined.setdefault(net, []).append(pin)
+    for net, pins in sorted(joined.items()):
+        for pin in sorted(pins):
+            if len(pins) > 1 and pin not in want: wrong.append("%s is joined to %s, the circuit does not say so" % (pin, net))
+    return want, wrong
+def size_of(b):
+    # The outline by its centre line, as boards are ordered, not with the width it is drawn with.
+    shape = pcbnew.SHAPE_POLY_SET()
+    if not b.GetBoardPolygonOutlines(shape) or shape.OutlineCount() == 0: raise SystemExit("The board has no closed outline on Edge.Cuts.")
+    box = shape.BBox()
+    return round(pcbnew.ToMM(box.GetWidth()), 2), round(pcbnew.ToMM(box.GetHeight()), 2)
+def nets_in(items):
+    return sorted({m for it in items for i in it.get("items", []) for m in re.findall(r"\[([^\]]+)\]", i.get("description", ""))})
+`;
+
+const BODY =
+  JUDGE +
+  String.raw`
+os.makedirs("/tmp/in", exist_ok=True)
+open("/tmp/in/board.kicad_pcb", "w").write(P["board_kicad"])
+b, path, report, errors, unconnected = judge("/tmp/in/board.kicad_pcb", "/tmp/board")
+want, wrong = against_circuit(b)
+W, H = size_of(b)
+unrouted = [n for n in nets_in(unconnected)]
+tracks = [t for t in b.GetTracks() if t.GetClass() != "PCB_VIA"]; vias = [t for t in b.GetTracks() if t.GetClass() == "PCB_VIA"]
+shutil.copy("/tmp/in/board.kicad_pcb", "/output/board.kicad_pcb")
+json.dump(report, open("/output/kicad_drc.json", "w"))
+jobs = [(n, subprocess.Popen(["kicad-cli", "pcb", "render", "--side", side, "--quality", "basic", "--width", "1600", "--height", "1200", "--background", "transparent", "--output", "/output/" + n, path],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)) for n, side in (("render_top.png", "top"), ("render_bottom.png", "bottom"))]
+for n, job in jobs:
+    try: job.wait(timeout=180)
+    except subprocess.TimeoutExpired: job.kill()
+write_csv("result.csv", ["kind", "ref", "library", "value", "x_mm", "y_mm", "rot"],
+          [["part", f.GetReference(), f.GetFPIDAsString(), f.GetValue(), round(pcbnew.ToMM(f.GetPosition().x), 3), round(pcbnew.ToMM(f.GetPosition().y), 3), f.GetOrientationDegrees()] for f in b.GetFootprints()])
+ok = not errors and not unconnected and not wrong
+summary({
+    "model": "The board file as it came, zones filled again, judged by KiCad %s against the given rules and compared pin by pin with the given circuit" % pcbnew.Version(),
+    "engine": "kicad9", "board_width_mm": W, "board_height_mm": H, "parts": len(b.GetFootprints()), "nets": len(P["nets"]),
+    "nets_routed": len(P["nets"]) - len(set(unrouted) & {n["name"] for n in P["nets"]}), "unrouted": unrouted, "unconnected_items": len(unconnected),
+    "tracks": len(tracks), "vias": len(vias), "track_length_mm": round(sum(pcbnew.ToMM(t.GetLength()) for t in tracks), 2),
+    "drc_violations": len(errors), "drc_kinds": sorted({e.get("type", "") for e in errors}), "circuit_mismatches": wrong[:20],
+    "pins_compared": len(want), "copper_layers": b.GetCopperLayerCount(), "electrical": {"covered": False}, "design_ok": ok,
+})
+print("Board file: %d design-rule errors, %d open connections, %d of %d pins differ from the circuit, %.1f x %.1f mm: %s." % (len(errors), len(unconnected), len(wrong), len(want), W, H, "OK" if ok else "needs rework"))
+`;
+
+const CHECK_BODY =
+  JUDGE +
+  String.raw`
+b, path, report, errors, unconnected = judge("/input/board.kicad_pcb", "/tmp/check")
+want, wrong = against_circuit(b)
+W, H = size_of(b)
+claim = CLAIM or {}
+problems = []
+for field, found in (("drc_violations", len(errors)), ("unconnected_items", len(unconnected)), ("pins_compared", len(want)), ("board_width_mm", W), ("board_height_mm", H)):
+    if abs(float(claim.get(field, -1)) - found) > 0.05: problems.append("reported %s %s, found %s" % (field, claim.get(field), found))
+if errors: problems.append("%d design-rule errors (%s)" % (len(errors), ", ".join(sorted({e.get("type", "") for e in errors}))))
+if unconnected: problems.append("%d connections open (%s)" % (len(unconnected), ", ".join(nets_in(unconnected)[:5])))
+if wrong: problems.append("%d pins differ from the circuit (%s)" % (len(wrong), "; ".join(wrong[:3])))
+note = "KiCad %s judged the file again from the start: %d design-rule errors, %d open connections, %d pins compared with the circuit, %.1f x %.1f mm. Not judged: whether the circuit itself works." % (pcbnew.Version(), len(errors), len(unconnected), len(want), W, H)
+verdict(not problems, len(want), 0.0, wrong, ("Problems: " + "; ".join(problems) + ". " if problems else "") + note)
+`;
+
+const net = z
+  .object({
+    name: z.string().min(1).max(80),
+    pins: z
+      .array(
+        z
+          .string()
+          .max(40)
+          .regex(/^[^.\s]+\.\S+$/, 'a pin is "U1.8": the part, a dot, the pad'),
+      )
+      .min(2)
+      .max(400),
+  })
+  .strict();
+
+const LIMITS = { cpus: 2, pids: 512, timeoutMs: 600_000, memoryMb: 3072, tmpMb: 1024 };
+
+export const BOARD_FILE_ENGINE: LabEngine = {
+  name: 'board_file',
+  domain: 'electronics',
+  title: 'Board file checked',
+  description:
+    'Judges a finished KiCad board file, whatever program made it: zones filled again, KiCad\x27s own design-rule check with the rules given, every pin compared with the circuit it is meant to be. The tool recheck_board fills this in from the bot computer; use that tool. Not covered: whether the circuit works.',
+  params: z
+    .object({
+      board_kicad: z.string().min(10).max(8_000_000),
+      name: z.string().max(120).default('board.kicad_pcb'),
+      nets: z.array(net).min(1).max(600),
+      rules: z
+        .object({
+          clearance_mm: z.number().min(0.09).max(5).default(0.15),
+          track_mm: z.number().min(0.09).max(5).default(0.15),
+          via_dia_mm: z.number().min(0.25).max(3).default(0.45),
+          via_drill_mm: z.number().min(0.15).max(2).default(0.2),
+          edge_clearance_mm: z.number().min(0.1).max(5).default(0.3),
+        })
+        .strict()
+        .prefault({}),
+    })
+    .strict()
+    .superRefine((p, ctx) => {
+      const seen = new Set<string>();
+      for (const pin of p.nets.flatMap((n) => n.pins)) {
+        if (seen.has(pin)) ctx.addIssue({ code: 'custom', message: `${pin} stands in two nets` });
+        seen.add(pin);
+      }
+    }),
+  requires: [],
+  check: 'board_file_checked',
+  checkDescription:
+    'A fresh KiCad opens the file, fills its zones and runs its design-rule check with the given rules again; every pin is compared with the given circuit, and what was reported must match',
+  body: BODY,
+  image: BOARD_FILE_IMAGE,
+  limits: { ...LIMITS, maxOutputBytes: 40 * 1024 * 1024, maxOutputFiles: 10 },
+};
+
+export const BOARD_FILE_CHECK_DEF: Check = {
+  name: 'board_file_checked',
+  description:
+    "Opens a board file in a fresh KiCad, fills its zones, runs the design-rule check with the given rules, compares every pin with the given circuit and holds the engine's report to what it finds.",
+  params: z.object({ step: z.string() }).passthrough() as unknown as z.ZodType<
+    Record<string, unknown>
+  >,
+  needsResult: true,
+  needsData: false,
+  needsFiles: true,
+  body: CHECK_BODY,
+  image: BOARD_FILE_IMAGE,
+  limits: LIMITS,
+};

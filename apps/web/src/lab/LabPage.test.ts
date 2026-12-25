@@ -60,6 +60,20 @@ describe('the lab list', () => {
     expect(groups[0]?.own.map((i) => i.title)).toEqual(['Board new', 'Board old']);
     expect(groups[0]?.examples.map((i) => i.title)).toEqual(['Module']);
   });
+  it('calls a board from another program by its own name, not by its chat', () => {
+    const b = board('x', '2026-12-25T00:00:00Z', true);
+    const own = labGroups(
+      [
+        {
+          ...b,
+          title: 'Board light.kicad_pcb',
+          card: { ...b.card, engine: 'board_file' } as LabCard,
+        },
+      ],
+      [],
+    )[0]?.own;
+    expect(own?.map((i) => i.title)).toEqual(['Board light.kicad_pcb']);
+  });
   it('says what a check said, not that the work stopped', () => {
     const own = labGroups(
       [

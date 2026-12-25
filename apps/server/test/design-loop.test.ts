@@ -10,6 +10,7 @@ import { loadConfig } from '../src/config.ts';
 import type { MissionView } from '../src/missions/missions.ts';
 import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
 import { createRuntime, type Runtime } from '../src/runtime.ts';
+import { choose } from './choose.ts';
 import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
 
 /**
@@ -54,11 +55,14 @@ class DesignerModel implements AgentModel {
       content = call('l1', 'list_engines', { engine: 'pcb_classic' });
     } else if (this.started === 0) {
       this.started = 1;
-      content = call('r1', 'run_simulation', {
-        engine: 'pcb_classic',
-        params: board(true),
-        question: 'Board with two resistors and one net',
-      });
+      content = [
+        choose('pcb_classic'),
+        ...call('r1', 'run_simulation', {
+          engine: 'pcb_classic',
+          params: board(true),
+          question: 'Board with two resistors and one net',
+        }),
+      ];
     } else if (seen.includes('design_ok=true')) {
       content = seen.includes('closed the mission')
         ? [{ type: 'text', text: 'Board done and checked.' }]

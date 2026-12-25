@@ -117,6 +117,8 @@ function describe(engine: string, p: Record<string, unknown>): string {
     case 'pcb_design':
     case 'pcb_classic':
       return `${Array.isArray(p.parts) ? p.parts.length : 0} parts, ${Array.isArray(p.nets) ? p.nets.length : 0} nets`;
+    case 'board_file':
+      return `${String(p.name ?? 'a board')}, made in another program`;
     case 'pcb_recheck':
       return 'the board as saved after a hand edit';
     case 'design_assembly':

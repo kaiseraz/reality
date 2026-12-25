@@ -967,6 +967,25 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
       CREATE INDEX bench_runs_bot ON bench_runs (bot_id, created_at);
     `,
   },
+  {
+    // Which program a bot chose for each part of a job, and what it compared it with.
+    id: '0044_job_tools',
+    sql: `
+      CREATE TABLE job_tools (
+        id         bigserial PRIMARY KEY,
+        chat_id    text NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+        bot_id     text REFERENCES bots (id) ON DELETE CASCADE,
+        need       text NOT NULL,
+        via        text NOT NULL CHECK (via IN ('lab', 'instrument', 'computer', 'library')),
+        ref        text NOT NULL,
+        name       text NOT NULL,
+        why        text NOT NULL,
+        others     jsonb NOT NULL DEFAULT '[]',
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        UNIQUE (chat_id, bot_id, need)
+      );
+    `,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {

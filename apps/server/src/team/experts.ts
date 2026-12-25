@@ -43,7 +43,7 @@ export const EXPERTS: ExpertTemplate[] = [
         'Every power path has its current stated and copper sized for it (currents in the board spec)',
         'Every part connected; nets come from the circuit, never from an example',
         'Losses and junction temperatures computed with the datasheet values named',
-        'The board passed the lab check (routed, no design-rule violations, electrical rules met)',
+        'The board passed an independent board check, whatever program made it (routed, no design-rule violations, electrical rules met)',
       ],
       pitfalls: [
         'Power on 0.25–0.5 mm signal tracks',
@@ -57,8 +57,7 @@ export const EXPERTS: ExpertTemplate[] = [
         'MOSFET conduction loss at 30 A and 2 mΩ is 1.8 W, not milliwatts',
       ],
       tools: [
-        'Reality lab pcb_design (KiCad 9: library footprints, Freerouting, filled pours, KiCad rule check, renders)',
-        'KiCad 8 (pcbnew, DRC, 3D viewer)',
+        'For the layout: KiCad with Freerouting, atopile or tscircuit (circuit as code), the lab engine pcb_design; compare them for the board at hand',
         'ngspice for the power stage',
         'Datasheets from the manufacturers',
       ],

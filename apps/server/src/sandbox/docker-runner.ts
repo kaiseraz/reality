@@ -595,6 +595,9 @@ export class DockerRunner {
       'MPLCONFIGDIR=/tmp',
       ...Object.entries(req.env ?? {}).flatMap(([k, v]) => ['--env', `${k}=${v}`]),
       ...(req.passEnv ?? []).flatMap((k) => ['--env', k]),
+      // The command given is what runs, not what an image starts by itself (a bot computer's desktop).
+      '--entrypoint',
+      '',
       req.image ?? this.image,
     ];
     return { runId, workDir, inputDir, outputDir, name, args };

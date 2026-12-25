@@ -41,6 +41,10 @@ MATERIALS: dict[str, Material] = {
         Material("graphite", "Graphite", 1.80, "#3a3b3f", False),
         Material("ptfe", "PTFE", 2.20, "#f2f2ee", False),
         Material("nylon_fabric", "Nylon fabric, packed", 0.55, "#e2733b", False),
+        Material("plywood", "Birch plywood", 0.68, "#d8b98a", False),
+        Material("kraft", "Kraft paper tube, spiral wound", 0.95, "#b98d5e", False),
+        Material("propellant", "Composite propellant (AP/HTPB)", 1.70, "#6b5b4b", False),
+        Material("lipo", "Lithium-polymer cell", 2.00, "#2f6db3", False),
         Material("generic", "Unspecified", 0.0, "#b4bcc8", False),
     ]
 }

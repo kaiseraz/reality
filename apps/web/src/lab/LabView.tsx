@@ -484,6 +484,7 @@ export function LabView({ card: given, large = false }: { card: LabCard; large?:
       case 'pcb_design':
       case 'pcb_classic':
       case 'pcb_recheck':
+      case 'board_file':
         view = <PcbView card={card} rows={result} />;
         break;
       case 'design_assembly': {

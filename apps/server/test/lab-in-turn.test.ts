@@ -10,6 +10,7 @@ import { loadConfig } from '../src/config.ts';
 import type { MissionView } from '../src/missions/missions.ts';
 import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
 import { createRuntime, type Runtime } from '../src/runtime.ts';
+import { choose } from './choose.ts';
 import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
 
 /** Starts a lab run, then keeps busy in the same turn until it is told the result is in. */
@@ -32,6 +33,7 @@ class BusyModel implements AgentModel {
       ];
     } else if (!seen.includes('Started lab task')) {
       content = [
+        choose('fcc_crystal'),
         {
           type: 'tool_use',
           id: 'sim',

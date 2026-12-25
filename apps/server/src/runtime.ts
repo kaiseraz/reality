@@ -33,6 +33,7 @@ import { ChipPacks } from './lab/chip-packs.ts';
 import { BenchRuns } from './lab/bench-runs.ts';
 import { Buyer } from './lab/buyer.ts';
 import { ModelSupplier } from './lab/buyer-model.ts';
+import { JobTools } from './lab/job-tools.ts';
 import { Bench } from './lab/experiment.ts';
 import { QuestionDesk } from './lab/question.ts';
 import { QuestionModel } from './lab/question-model.ts';
@@ -110,6 +111,8 @@ export interface Runtime {
   questions: QuestionDesk;
   /** The bench itself, one for the lab page and the bots. */
   bench: Bench;
+  /** The programs chosen for each part of a chat's job. */
+  jobTools: JobTools;
   folders: ProjectFolders | null;
   /** Research missions worked on by a team in a chat, judged by code. */
   missions: MissionService;
@@ -535,6 +538,10 @@ export async function createRuntime(
     evidence: async (chatId) => (await missions.evidence(chatId)).evidence,
   });
   const forgeModel = overrides.chatModel === null ? undefined : metered(modelConfig(config));
+  const jobTools = new JobTools({
+    pool,
+    hasLibrary: async (id) => (await capabilityEngine.mountsFor([id])).ok,
+  });
   const chatEngine = new ChatEngine({
     ...(forgeModel ? { forge: new ModelForge(new StructuredModel(forgeModel)) } : {}),
     reviewRounds: config.REVIEW_ROUNDS,
@@ -568,6 +575,7 @@ export async function createRuntime(
     instruments,
     ...(buyer ? { buyer, bench } : {}),
     benchRuns: new BenchRuns(pool),
+    jobTools,
     questions,
     sharedTools,
     libraries: capabilityEngine,
@@ -612,6 +620,7 @@ export async function createRuntime(
     buyer,
     questions,
     bench,
+    jobTools,
     folders,
     missions,
     sheet,

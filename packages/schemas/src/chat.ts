@@ -156,6 +156,15 @@ export const TeamMember = z.object({
 });
 export type TeamMember = z.infer<typeof TeamMember>;
 
+/** One program chosen for one part of a job. */
+export interface ToolChoice {
+  need: string;
+  chosen: string;
+  via: 'lab' | 'instrument' | 'computer' | 'library';
+  why: string;
+  others: { name: string; weak: string }[];
+}
+
 export type ChatCard =
   | {
       kind: 'plan';
@@ -363,6 +372,8 @@ export type ChatCard =
       artifacts: { id: string; name: string }[];
       verified: boolean | null;
     }
+  /** The programs a bot chose for this job, each against what it compared it with. */
+  | { kind: 'tools'; choices: ToolChoice[] }
   /** An experiment a bot ran on the bench: what was compared, who computed it, what counts. */
   | {
       kind: 'experiment';

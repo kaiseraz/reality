@@ -9,7 +9,8 @@ import { ContractView, EquipmentRequest, TeamProposal } from './TeamCards.tsx';
 /**
  * Cards that wait for the person (approve a plan or install, hire a team, answer a
  * question, allow web access, accept reviewed work) stay in the chat, and so does what the
- * person asked for: files, documents and the answer of an experiment. Everything
+ * person asked for: files, documents and the answer of an experiment
+ * and the programs chosen for the job. Everything
  * else — results, lab views, sources, finished contracts — is a record, and records
  * live in the workbench notebook, not between the chat bubbles.
  */
@@ -19,6 +20,7 @@ export function isActionableCard(card: ChatCard): boolean {
     case 'visual':
     case 'page':
     case 'experiment':
+    case 'tools':
       return true;
     case 'plan':
     case 'install':
@@ -293,6 +295,9 @@ export function Card({
 
     case 'experiment':
       return <ExperimentCard card={card} />;
+
+    case 'tools':
+      return <ToolsCard card={card} />;
 
     case 'mission': {
       const tone = card.verdict === 'verified' ? 'ok' : card.verdict === 'refuted' ? 'bad' : '';
@@ -647,6 +652,46 @@ const short = (v: number) =>
   Math.abs(v) >= 1e6 || (v !== 0 && Math.abs(v) < 1e-3)
     ? v.toExponential(3)
     : String(Number(v.toPrecision(5)));
+
+const VIA = {
+  lab: 'from the Lab',
+  instrument: 'fetched for this job',
+  computer: "on the bot's computer",
+  library: 'a library, installed',
+} as const;
+
+/** The programs a bot chose for this very job, each with what it was compared with. */
+export function ToolsCard({ card }: { card: Extract<ChatCard, { kind: 'tools' }> }) {
+  return (
+    <div className="chat-card tools-card">
+      <div className="chat-card-head">
+        <Icon name="command" size={15} />
+        <strong className="grow">Programs chosen for this job</strong>
+      </div>
+      <ul>
+        {card.choices.map((c) => (
+          <li key={c.need}>
+            <span className="muted small">{c.need}</span>
+            <span>
+              <strong>{c.chosen}</strong> <span className="muted small">{VIA[c.via]}</span>
+            </span>
+            <span className="small">{c.why}</span>
+            <details>
+              <summary className="muted small">
+                Compared with {c.others.map((o) => o.name).join(', ')}
+              </summary>
+              {c.others.map((o) => (
+                <p key={o.name} className="muted small">
+                  {o.name}: {o.weak}
+                </p>
+              ))}
+            </details>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 /** What an experiment on the bench came to: the values side by side, and who computed them. */
 export function ExperimentCard({ card }: { card: Extract<ChatCard, { kind: 'experiment' }> }) {

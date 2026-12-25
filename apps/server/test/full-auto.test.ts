@@ -13,6 +13,7 @@ import { helperCommand, KeepAwake } from '../src/keep-awake.ts';
 import type { MissionView } from '../src/missions/missions.ts';
 import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
 import { createRuntime, type Runtime } from '../src/runtime.ts';
+import { choose } from './choose.ts';
 import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
 
 /**
@@ -209,6 +210,7 @@ describe('a mission that runs without the person (database)', () => {
   it('lets the lead decide who works by default, and keeps the lead of a team mission off the work', async () => {
     model.step = 99;
     model.next = [
+      choose('ring_resonator'),
       {
         type: 'tool_use',
         id: 'sim1',

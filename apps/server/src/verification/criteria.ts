@@ -308,6 +308,13 @@ export const RESULT_FIELDS: Record<
     { field: 'track_length_mm', label: 'Track length (mm)', kind: 'number' },
     { field: 'vias', label: 'Vias', kind: 'number' },
   ],
+  board_file: [
+    { field: 'drc_violations', label: 'Design-rule violations', kind: 'number' },
+    { field: 'unconnected_items', label: 'Open connections', kind: 'number' },
+    { field: 'design_ok', label: 'Rules met and circuit matched (true/false)', kind: 'text' },
+    { field: 'board_width_mm', label: 'Board width (mm)', kind: 'number' },
+    { field: 'board_height_mm', label: 'Board height (mm)', kind: 'number' },
+  ],
   pcb_recheck: [
     { field: 'nets_routed', label: 'Nets routed', kind: 'number' },
     { field: 'drc_violations', label: 'Design-rule violations', kind: 'number' },

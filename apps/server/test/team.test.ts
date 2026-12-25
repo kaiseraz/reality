@@ -8,6 +8,7 @@ import { loadConfig } from '../src/config.ts';
 import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
 import { createRuntime, type Runtime } from '../src/runtime.ts';
 import { fileCheckCommand } from '../src/team/team.ts';
+import { choose } from './choose.ts';
 import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
 
 describe('file check', () => {
@@ -45,6 +46,7 @@ class TeamModel implements AgentModel {
   readonly systems: Record<string, string> = {};
   kimStep = 0;
   adaStep = 0;
+  adaSaw = '';
   reviews = 0;
   async turn(req: { system: string; messages: AgentMessage[] }): Promise<TurnResult> {
     const seen = JSON.stringify(req.messages);
@@ -111,7 +113,10 @@ class TeamModel implements AgentModel {
       const steps: Block[][] = [
         call('note', { kind: 'plan', text: '1. Model the engine (check: STEP file opens).' }),
         call('submit_work', { summary: 'Ada is done.' }),
+        [choose('cad_model')],
+        call('submit_work', { summary: 'Ada is done.' }),
       ];
+      this.adaSaw += seen;
       content = steps[this.adaStep++] ?? [{ type: 'text', text: '[PASS]' }];
     } else if (req.system.includes("review a colleague's work")) {
       // The independent senior: a fault the first time it looks.
@@ -276,8 +281,10 @@ describe('the lead hires a team under contracts judged by code (database)', () =
       /# Personality\s+Dry, exact, and allergic to numbers without a source\./,
     );
     expect(kimSystem).toContain('Every reference engine is named with its source');
-    expect(kimSystem).not.toContain('PCB: use run_simulation');
-    expect(model.systems['Ada'] ?? '').toContain('PCB: use run_simulation');
+    // An engineer hands nothing in before it chose its programs for the job.
+    expect(model.adaSaw).toContain('Choose your tools first');
+    expect(kimSystem).not.toContain('Choose before you build');
+    expect(model.systems['Ada'] ?? '').toContain('Choose before you build');
     // The brief the person confirmed by hiring is what every specialist works towards.
     expect(kimSystem).toContain('# Project brief (agreed with the person)');
     expect(kimSystem).toContain('thrust_kN ≥ 1 (it pushes)');
