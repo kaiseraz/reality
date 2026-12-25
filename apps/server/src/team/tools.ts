@@ -318,6 +318,8 @@ export interface TeamToolDeps {
   lessons?: (ownerId: string | null) => Promise<string[]>;
   /** The room's checked lab results, against which the brief is judged. */
   evidence?: (chatId: string) => Promise<Evidence[]>;
+  /** The room's sketch, if it has one: nobody builds to one the person has not approved. */
+  sketch?: (chatId: string) => Promise<{ version: number; status: string } | null>;
 }
 
 /** Whether a mission or deliverable names work, not a placeholder ("none", "not needed", "-"). */
@@ -394,6 +396,13 @@ export async function teamTool(
           .safeParse(withExperts(input));
         if (!parsed.success) {
           return { text: `Invalid team: ${parsed.error.message}`, isError: true };
+        }
+        const sketch = await deps.sketch?.(chat.id);
+        if (sketch && sketch.status !== 'approved') {
+          return {
+            text: `Nobody builds before the sketch is approved, and version ${sketch.version} is not: ${sketch.status === 'waiting' ? 'the person has it before them, wait for their answer.' : 'finish it and propose_sketch.'}`,
+            isError: true,
+          };
         }
         // The person is here: nobody builds before the brief says what it is for and when it is
         // done. In a mission the person is away and its criteria are the brief.

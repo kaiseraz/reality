@@ -64,6 +64,28 @@
     ]
   },
   {
+    "id": "rocket-sketch",
+    "kind": "Sketches",
+    "title": "Liquid rocket, sketch",
+    "description": "3.4 m tall, 160 mm across, 1.5 kN: every slot with its space, its mass and what joins it to its neighbours.",
+    "note": "Shows what the lab can draw and check. It is not a design to build or fly.",
+    "checks": 156,
+    "files": [
+      {
+        "name": "scene.json",
+        "sizeBytes": 582570
+      },
+      {
+        "name": "model.glb",
+        "sizeBytes": 2826000
+      },
+      {
+        "name": "checks.json",
+        "sizeBytes": 41824
+      }
+    ]
+  },
+  {
     "id": "compute-module",
     "kind": "Circuits and boards",
     "title": "Compute module",

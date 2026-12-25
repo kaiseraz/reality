@@ -5,6 +5,7 @@ import { Markdown } from '../pages/markdown.tsx';
 import { LabView } from '../lab/LabView.tsx';
 import { citations } from '../workspace/Research.tsx';
 import { ContractView, EquipmentRequest, TeamProposal } from './TeamCards.tsx';
+import { SketchCard } from './SketchCard.tsx';
 
 /**
  * Cards that wait for the person (approve a plan or install, hire a team, answer a
@@ -30,6 +31,7 @@ export function isActionableCard(card: ChatCard): boolean {
     case 'access':
     case 'skill':
     case 'question':
+    case 'sketch':
       return card.status === 'open';
     case 'contract':
       return card.status === 'review';
@@ -298,6 +300,9 @@ export function Card({
 
     case 'tools':
       return <ToolsCard card={card} />;
+
+    case 'sketch':
+      return <SketchCard card={card} busy={busy} onAnswer={onAnswer} />;
 
     case 'mission': {
       const tone = card.verdict === 'verified' ? 'ok' : card.verdict === 'refuted' ? 'bad' : '';

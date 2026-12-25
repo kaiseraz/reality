@@ -2430,3 +2430,170 @@
   font-weight: 600;
   color: #3a3f4d;
 }
+
+/* A sketch: the profile of the slot picked, on the model's left. */
+.pb-sketch .pb-desc {
+  max-width: 420px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pb-root.pb-sketch:not(.pb-light) {
+  background: #2b2c30;
+}
+.pb-sketch:not(.pb-light) .pb-slot {
+  background: #35373c;
+  border-color: #4a4d54;
+}
+.pb-slot {
+  position: absolute;
+  left: 24px;
+  top: 138px;
+  width: 268px;
+  max-height: calc(100% - 260px);
+  overflow: auto;
+  z-index: 3;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--pb-card);
+  border: 1px solid var(--pb-line);
+  box-shadow: var(--pb-shadow);
+  color: var(--pb-text);
+  font-size: 13px;
+}
+.pb-slot-sum b {
+  font-variant-numeric: tabular-nums;
+}
+.pb-slot-key {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.pb-slot-key em {
+  margin-right: 10px;
+  color: var(--pb-muted);
+  font-style: normal;
+}
+.pb-slot-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pb-slot-head strong {
+  flex: 1;
+  font-size: 15px;
+}
+.pb-slot-head button {
+  border: 0;
+  background: none;
+  color: var(--pb-muted);
+  cursor: pointer;
+}
+.pb-slot-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--pb-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pb-slot-state i {
+  width: 11px;
+  height: 11px;
+  border: 1px solid #767c86;
+  border-radius: 3px;
+  background: #f1f2f4;
+}
+.pb-slot-working i {
+  border-color: #ba7517;
+  background: #fbe9cd;
+}
+.pb-slot-real i {
+  border-color: #555b66;
+  background: #8d949f;
+}
+.pb-slot p {
+  margin: 8px 0 0;
+  color: var(--pb-muted);
+}
+.pb-slot dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  margin: 10px 0;
+}
+.pb-slot dt {
+  color: var(--pb-muted);
+}
+.pb-slot dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.pb-slot h5 {
+  margin: 12px 0 4px;
+  color: var(--pb-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.pb-slot ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pb-slot li {
+  display: flex;
+  align-items: center;
+}
+.pb-slot li > i {
+  color: var(--pb-bad);
+  font-style: normal;
+}
+.pb-slot li button {
+  justify-content: start;
+  align-items: start;
+  gap: 0;
+  height: auto;
+  line-height: 1.4;
+  white-space: normal;
+  flex: 1;
+  display: grid;
+  padding: 5px 8px;
+  margin: 0 -8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.pb-slot li button:hover {
+  background: var(--pb-hover);
+}
+.pb-slot li span {
+  color: var(--pb-muted);
+  font-size: 12px;
+}
+/* In a small window the profile lies along the bottom, out of the model's way. */
+.pb-sketch .pb-stage {
+  container: pb-stage / size;
+}
+@container pb-stage (max-width: 760px) {
+  .pb-sketch .pb-desc {
+    max-width: max(120px, calc(100cqw - 290px));
+  }
+  .pb-slot {
+    left: 12px;
+    top: auto;
+    bottom: 12px;
+    width: auto;
+    max-width: calc(100cqw - 24px);
+    max-height: 46cqh;
+    padding: 12px 14px;
+  }
+  .pb-slot-key {
+    margin-top: 4px;
+  }
+}

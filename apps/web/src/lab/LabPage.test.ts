@@ -89,6 +89,32 @@ describe('the lab list', () => {
       'not checked',
     ]);
   });
+  it('leads with a sketch that waits for the person', () => {
+    const groups = labGroups([board('old', '2026-11-01T00:00:00Z', true)], examples, [], '', [
+      {
+        chatId: 'c1',
+        chatTitle: 'Rocket',
+        version: 3,
+        status: 'waiting',
+        title: 'Liquid rocket',
+        slots: 46,
+        interfaces: 57,
+        massG: 35090,
+        sizeMm: [410, 410, 3380],
+        passed: 156,
+        failed: 0,
+        why: '',
+        updatedAt: '2026-12-25T00:00:00Z',
+      },
+    ]);
+    expect(groups[0]?.name).toBe('Sketches');
+    expect(groups[0]?.own[0]).toMatchObject({
+      title: 'Liquid rocket',
+      stateLabel: 'version 3 · waits for your yes',
+      src: '/api/chats/c1/sketch/3/',
+    });
+    expect(groups[0]?.own[0]?.detail).toContain('46 slots · 57 interfaces · at most 35.1 kg');
+  });
   it('puts an experiment with the experiments: a bench whose title is a question', () => {
     const bench = (title: string): LabBench => ({
       taskId: title,

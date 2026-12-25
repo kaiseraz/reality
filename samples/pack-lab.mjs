@@ -15,6 +15,7 @@ const DEMO = 'Shows what the lab can draw and check. It is not a design to build
 const EXAMPLES = [
   ['lr1', 'lr-1-rocket', 'Rockets and engines', DEMO, ['model.step']],
   ['rocket-history', 'two-stage-rocket', 'Rockets and engines', DEMO, []],
+  ['rocket-sketch', 'rocket-sketch', 'Sketches', DEMO, ['model.step']],
   ['compute_module', 'compute-module', 'Circuits and boards', '', []],
   ['flex_circuit', 'flex-circuit', 'Circuits and boards', '', []],
   ['circuits', 'circuits', 'Circuits and boards', '', []],

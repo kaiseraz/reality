@@ -977,6 +977,108 @@
           }
         }
       }
+    },
+    "sketch": {
+      "type": "object",
+      "description": "What is going to be built, as slots and the interfaces that join them, before any part is real.",
+      "required": [
+        "slots",
+        "interfaces",
+        "mass_g",
+        "size",
+        "meshes",
+        "place",
+        "shells"
+      ],
+      "properties": {
+        "slots": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "state"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "sketch",
+                  "working",
+                  "real"
+                ]
+              }
+            }
+          }
+        },
+        "interfaces": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "kind",
+              "between",
+              "points",
+              "text",
+              "ok"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "between": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "text": {
+                "type": "string"
+              },
+              "ok": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "mass_g": {
+          "type": "number"
+        },
+        "size": {
+          "$ref": "#/$defs/vec3"
+        },
+        "meshes": {
+          "type": [
+            "array",
+            "object"
+          ],
+          "description": "The drawn triangles, shared by copies: p points, t triangles"
+        },
+        "place": {
+          "type": "object",
+          "description": "part id to [mesh, 16 numbers of its matrix, column by column]"
+        },
+        "shells": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Slots that hold others and are shown cut open"
+        }
+      }
     }
   },
   "$defs": {

@@ -6182,6 +6182,17 @@ body.bench-max .app {
   border-bottom: 1px solid var(--border);
   font-size: 13px;
 }
+.sketch-ask {
+  flex-wrap: wrap;
+  background: var(--surface-2);
+}
+.sketch-ask .row {
+  margin: 0;
+}
+.sketch-change input {
+  flex: 1;
+  min-width: 220px;
+}
 .lab-state {
   font-size: 11.5px;
   color: var(--ok);

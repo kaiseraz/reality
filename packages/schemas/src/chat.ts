@@ -372,6 +372,19 @@ export type ChatCard =
       artifacts: { id: string; name: string }[];
       verified: boolean | null;
     }
+  /** The sketch of what the team will build, waiting for the person or decided by them. */
+  | {
+      kind: 'sketch';
+      version: number;
+      title: string;
+      note: string;
+      slots: number;
+      interfaces: number;
+      massG: number;
+      sizeMm: number[];
+      checks: number;
+      status: 'open' | 'approved' | 'changes' | 'replaced';
+    }
   /** The programs a bot chose for this job, each against what it compared it with. */
   | { kind: 'tools'; choices: ToolChoice[] }
   /** An experiment a bot ran on the bench: what was compared, who computed it, what counts. */
@@ -483,6 +496,28 @@ export interface LabBench extends ChatBench {
    * shows, drawn the same way here. Without it the bench is a provebench bundle.
    */
   card?: LabCard;
+}
+
+export type SketchStatus = 'draft' | 'waiting' | 'approved' | 'changes';
+
+/** The newest version of a room's sketch: what it comes to and whether it may be built. */
+export interface SketchState {
+  version: number;
+  status: SketchStatus;
+  title: string;
+  slots: number;
+  interfaces: number;
+  massG: number;
+  sizeMm: number[];
+  passed: number;
+  failed: number;
+  why: string;
+  updatedAt: string;
+}
+
+export interface LabSketch extends SketchState {
+  chatId: string;
+  chatTitle: string;
 }
 
 /** A finished bundle that ships with the app, to look at before a bot has built anything. */

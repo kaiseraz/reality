@@ -13,6 +13,8 @@ import type {
   LabExample,
   LabExperiment,
   LabPrograms,
+  LabSketch,
+  SketchState,
   LabValidation,
   RecipeSpec,
   CreateBotRequest,
@@ -554,6 +556,12 @@ export const api = {
     fetch(`/api/chats/${chatId}/mission`).then((r) => (r.status === 404 ? null : json<Mission>(r))),
   chats: () => fetch('/api/chats').then((r) => json<ChatSummary[]>(r)),
   lab: () => fetch('/api/lab').then((r) => json<LabBench[]>(r)),
+  /** The newest sketch of every chat: what a team is going to build. */
+  labSketches: () => fetch('/api/lab/sketches').then((r) => json<LabSketch[]>(r)),
+  decideSketch: (chatId: string, version: number, ok: boolean, note = '') =>
+    post(`/api/chats/${chatId}/sketch/decide`, { version, ok, note }).then((r) =>
+      json<SketchState>(r),
+    ),
   labExamples: () => fetch('/api/lab/examples').then((r) => json<LabExample[]>(r)),
   /** The questions the bench can be asked from here, as the bench itself declares them. */
   labRecipes: () =>

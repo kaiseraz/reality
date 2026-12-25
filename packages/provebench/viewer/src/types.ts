@@ -126,7 +126,39 @@ export interface DrawingJson {
   dimensions: { n: number; label: string; annotation: string; check: string; text: string; view: string; kind: string; claim: number | null; step: number }[];
 }
 
+/** A slot of a sketch: the profile of a part nobody has built yet. */
+export interface SketchSlotJson {
+  id: string;
+  name: string;
+  in: string | null;
+  job: string;
+  material: string;
+  builder: string;
+  state: 'sketch' | 'working' | 'real';
+  /** Other slots are inside it: only they are built. */
+  divided: boolean;
+  parts: string[];
+  count?: number;
+  size?: number[];
+  volume_cm3?: number;
+  max_mass_g?: number;
+}
+
+export interface SketchJson {
+  slots: SketchSlotJson[];
+  interfaces: { id: string; name: string; kind: string; text: string; between: [string, string]; carries: string; note: string; ok: boolean; points: Vec3[] }[];
+  mass_g: number;
+  size: Vec3;
+  /** What each slot is drawn with: points and triangles about its own axis. */
+  meshes: Record<string, { p: number[]; t: number[] }>;
+  /** Which mesh a part is, and its 4×4 matrix, column by column. */
+  place: Record<string, [string, number[]]>;
+  /** Parts that lie round others: opened up so that what is inside shows. */
+  shells: string[];
+}
+
 export interface SceneJson {
+  sketch?: SketchJson;
   drawing?: DrawingJson;
   flex?: FlexJson;
   pcb?: PcbJson;

@@ -41,6 +41,7 @@ import { Instruments } from './lab/instruments.ts';
 import { LabAwarePlanner, LabPresets } from './lab/plan.ts';
 import { MissionService } from './missions/missions.ts';
 import { TeamSheet } from './team/sheet.ts';
+import { SketchBoard } from './team/sketch.ts';
 import { ModelSynthesizer, type Synthesizer } from './research/research-step.ts';
 import { findSample, readSample } from './samples.ts';
 import { BotComputers } from './computer/computers.ts';
@@ -118,6 +119,7 @@ export interface Runtime {
   missions: MissionService;
   /** The numbers each team room's parts hang on. */
   sheet: TeamSheet;
+  sketches: SketchBoard;
   /** Projects and their scheduler (call projects.start() to run it in the background). */
   projects: ProjectService;
   /** What each bot fetched for its work and the tools it built. */
@@ -537,6 +539,11 @@ export async function createRuntime(
     pool,
     evidence: async (chatId) => (await missions.evidence(chatId)).evidence,
   });
+  const sketches = new SketchBoard({
+    pool,
+    runner: sandboxProblem ? null : runner,
+    dir: join(config.ARTIFACT_DIR, 'sketches'),
+  });
   const forgeModel = overrides.chatModel === null ? undefined : metered(modelConfig(config));
   const jobTools = new JobTools({
     pool,
@@ -561,6 +568,7 @@ export async function createRuntime(
     folders,
     missions,
     sheet,
+    sketches,
     store: chatStore,
     files,
     tasks,
@@ -624,6 +632,7 @@ export async function createRuntime(
     folders,
     missions,
     sheet,
+    sketches,
     projects,
     pages,
     routines,

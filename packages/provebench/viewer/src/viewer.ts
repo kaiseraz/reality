@@ -5,6 +5,7 @@ import { bendGeometry, foldState } from './flex.ts';
 import { Look, edgeLight, partPalette, smoothNormals, surface } from './look.ts';
 import { CROWD, Crowd, HANDFUL, coarse, shadowOnly, triangles } from './crowd.ts';
 import { PartsTree } from './parts.ts';
+import { PICKED, disposeMarks, jointMarks, typicalEdge, sketchColors, sketchGeometry, sketchLines, slotCard } from './sketch.ts';
 import { Tour } from './studio.ts';
 import { DrawingPanel } from './drawing.ts';
 import { addArtwork, copperKeys } from './pcb.ts';
@@ -12,7 +13,7 @@ import { KINDS } from './kinds/index.ts';
 import type { KindView } from './kinds/kit.ts';
 import { esc as escK } from './kinds/kit.ts';
 import { shown, theme as kindTheme } from './kinds/theme.ts';
-import type { AnnotationJson, CheckItem, LabelStatus, PartJson, SceneJson, Vec3 } from './types.ts';
+import type { AnnotationJson, CheckItem, LabelStatus, PartJson, SceneJson, SketchSlotJson, Vec3 } from './types.ts';
 
 /**
  * The provebench viewer: a scene bundle in 3D. Orbit, explode in stages, cut it open, hide
@@ -64,6 +65,10 @@ interface PartView {
   arrive?: { t0: number; from: THREE.Vector3 };
   /** Live: new or changed, it glows for a moment. */
   glow?: number;
+  /** Not built yet: the slot it is drawn for, white with its triangles on it. */
+  slot?: SketchSlotJson;
+  /** How long the lines on it are, typically (mm), and how strong they are drawn from near. */
+  grid?: { edge: number; strength: number };
 }
 
 const ARRIVE_MS = 1100;
@@ -184,6 +189,11 @@ export class ProvebenchViewer {
   private labels: LabelView[] = [];
   private highlights: THREE.Object3D[] = [];
   private clip = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+  /** A sketch opens the shells that lie round other slots, and leaves what is inside whole. */
+  private shellClip = new THREE.Plane(new THREE.Vector3(0, 0, -1), 1e9);
+  private opened = false;
+  private shells = new Set<string>();
+  private marks?: THREE.Group;
   private section: { axis: 'x' | 'y' | 'z'; at: number; flip: boolean } | null = null;
   private explodeT = 0;
   private foldK = 1;
@@ -274,7 +284,9 @@ export class ProvebenchViewer {
         throw new Error(res.ok ? 'scene.json is not JSON' : `${res.status} ${res.statusText}`);
       }
       if (scene.format !== 'provebench.scene/1') throw new Error(`Unknown format "${scene.format}"`);
-      const gltf = scene.files.glb ? (await new GLTFLoader().loadAsync(this.base + scene.files.glb)).scene : new THREE.Group();
+      // A sketch brings what it is drawn with; only a real part needs the model file.
+      const real = scene.sketch?.slots.some((x) => x.state === 'real') ?? true;
+      const gltf = scene.files.glb && real ? (await new GLTFLoader().loadAsync(this.base + scene.files.glb)).scene : new THREE.Group();
       const keep = keepView && this.scene ? { pos: this.camera.position.clone(), target: this.controls.target.clone() } : null;
       const before = keepView && this.scene
         ? { vol: new Map(this.scene.parts.map((p) => [p.id, p.volume_mm3])), preview: !!this.scene.checks.summary.preview }
@@ -440,6 +452,10 @@ export class ProvebenchViewer {
     this.els.labels.innerHTML = '';
     this.els.leaders.innerHTML = '';
     if (this.grid) this.world.remove(this.grid);
+    if (this.marks) disposeMarks(this.marks);
+    this.marks = undefined;
+    this.selected = null;
+    this.opened = false;
   }
 
   private build(scene: SceneJson, gltfRoot: THREE.Object3D): void {
@@ -460,13 +476,22 @@ export class ProvebenchViewer {
       const g = byName.get(part.id)?.geometry;
       if (g) uses.set(g, (uses.get(g) ?? 0) + 1);
     }
-    const alone = !!(scene.pcb || scene.flex);
+    const alone = !!(scene.pcb || scene.flex || scene.sketch);
+    const slots = new Map<string, SketchSlotJson>();
+    for (const x of scene.sketch?.slots ?? []) for (const id of x.parts) if (x.state !== 'real') slots.set(id, x);
+    this.shells = new Set(scene.sketch?.shells ?? []);
+    this.root.classList.toggle('pb-sketch', !!scene.sketch);
     let load = 0;
     for (const [g, n] of uses) load += triangles(g) * n;
     const shade = (g: THREE.BufferGeometry) => (!alone && load > HEAVY && triangles(g) > 6000 ? coarse(g, 48) : undefined);
     const crowds = new Map<string, PartView[]>();
     const whole = scene.bounds ? new THREE.Vector3(...scene.bounds.min).distanceTo(new THREE.Vector3(...scene.bounds.max)) : 0;
     for (const part of scene.parts) {
+      const slot = slots.get(part.id);
+      if (slot) {
+        this.addSlot(scene, part, slot);
+        continue;
+      }
       const src = byName.get(part.id);
       if (!src) continue;
       const together = !alone && uses.get(src.geometry)! >= CROWD;
@@ -534,8 +559,100 @@ export class ProvebenchViewer {
     this.placeGrid(new THREE.Vector3(...b.min), new THREE.Vector3(...b.max));
 
     for (const a of scene.annotations) if (a.on_model !== false) this.labels.push(this.makeLabel(a));
+    this.opened = !!scene.sketch && this.shells.size > 0;
     this.applyExplode();
     this.applySection();
+  }
+
+  /** A slot of a sketch: a plain white body, its triangles drawn on it. */
+  private addSlot(scene: SceneJson, part: PartJson, slot: SketchSlotJson): void {
+    const g = sketchGeometry(scene.sketch!, part.id);
+    if (!g) return;
+    const clips = this.shells.has(part.id) ? [this.clip, this.shellClip] : [this.clip];
+    const material = new THREE.MeshStandardMaterial({
+      roughness: 0.82,
+      metalness: 0,
+      clippingPlanes: clips,
+      clipShadows: true,
+      polygonOffset: true,
+      polygonOffsetFactor: 1.5,
+      polygonOffsetUnits: 2,
+    });
+    material.userData.finish = { metalness: 0, roughness: 0.82, opacity: 1 };
+    const mesh = new THREE.Mesh(g.body, material);
+    mesh.name = part.id;
+    mesh.userData.part = part.id;
+    mesh.matrixAutoUpdate = false;
+    mesh.castShadow = mesh.receiveShadow = true;
+    const cap = new THREE.Mesh(g.body, new THREE.MeshBasicMaterial({ side: THREE.BackSide, clippingPlanes: clips }));
+    cap.visible = false;
+    cap.raycast = () => {};
+    const edges = sketchLines(g.lines, clips);
+    mesh.add(cap, edges);
+    this.model.add(mesh);
+    part.faces ??= [];
+    this.parts.set(part.id, {
+      json: part,
+      mesh,
+      material,
+      cap,
+      edges,
+      capColor: new THREE.Color(),
+      base: new THREE.Matrix4(),
+      move: new THREE.Matrix4(),
+      size: new THREE.Vector3(...part.bounds.min).distanceTo(new THREE.Vector3(...part.bounds.max)),
+      offset: new THREE.Vector3(),
+      visible: true,
+      fold: new THREE.Matrix4(),
+      slot,
+      grid: { edge: typicalEdge(g.lines), strength: 1 },
+    });
+  }
+
+  /** From afar the lines of a slot would run together into grey: they fade as they come close to each other. */
+  private fadeLines(): void {
+    const perPx = (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))) / Math.max(this.els.stage.clientHeight, 1);
+    const at = new THREE.Vector3();
+    for (const p of this.parts.values()) {
+      if (!p.slot) continue;
+      const { min, max } = p.json.bounds;
+      at.set(min[0] + max[0], min[1] + max[1], min[2] + max[2]).multiplyScalar(0.5).add(p.offset);
+      const px = p.grid!.edge / (perPx * Math.max(this.camera.position.distanceTo(at), 1e-6));
+      (p.edges!.material as THREE.LineBasicMaterial).opacity = p.grid!.strength * THREE.MathUtils.clamp((px - 1) / 13, 0.3, 1);
+    }
+  }
+
+  /** White on white, white on grey in the dark; orange lines where somebody is at work. */
+  private paintSlot(p: PartView, picked: number): void {
+    const c = sketchColors(this.theme === 'light');
+    const accent = new THREE.Color(PICKED);
+    p.material.color.set(c.body).lerp(accent, picked * 0.45);
+    p.material.emissive.set(0x000000);
+    const m = p.edges!.material as THREE.LineBasicMaterial;
+    m.color.set(p.slot!.state === 'working' ? c.working : c.line).lerp(accent, picked);
+    p.grid!.strength = Math.max(p.slot!.state === 'working' ? 0.95 : c.opacity, picked * 0.95);
+    p.capColor.set(c.cut).lerp(accent, picked * 0.45);
+    (p.cap!.material as THREE.MeshBasicMaterial).color.copy(p.capColor);
+  }
+
+  /** The profile of the slot picked, or what the sketch comes to, and where it meets its neighbours. */
+  private showSlot(): void {
+    const sk = this.scene?.sketch;
+    if (this.marks) disposeMarks(this.marks);
+    this.marks = undefined;
+    this.els.slot.style.display = sk ? '' : 'none';
+    if (!sk) return;
+    const slot = sk.slots.find((x) => this.selected !== null && x.parts.includes(this.selected));
+    this.els.slot.innerHTML = slotCard(sk, slot);
+    if (!slot) return;
+    this.marks = jointMarks(sk, slot.id);
+    this.marks.visible = this.explodeT < 0.01;
+    this.model.add(this.marks);
+  }
+
+  /** Every copy of the slot that this part is one of. */
+  private slotParts(id: string | null): string[] {
+    return id === null ? [] : (this.parts.get(id)?.slot?.parts ?? [id]);
   }
 
   private placeGrid(min: THREE.Vector3, max: THREE.Vector3): void {
@@ -557,9 +674,14 @@ export class ProvebenchViewer {
    * flat colour per kind of part, so every piece is told from its neighbours; a board keeps its own.
    */
   private paint(): void {
-    const board = !!(this.scene?.pcb || this.scene?.flex);
+    const board = !!(this.scene?.pcb || this.scene?.flex || this.scene?.sketch);
     const t = this.colorBy === 'parts' || this.colorBy === 'group' ? 1 : this.colorBy === 'auto' && !board && this.parts.size > 3 ? Math.min(1, this.explodeT * 1.6) : 0;
+    const picked = new Set(this.slotParts(this.selected));
     for (const p of this.parts.values()) {
+      if (p.slot) {
+        this.paintSlot(p, picked.has(p.json.id) ? 1 : 0);
+        continue;
+      }
       const own = p.material.userData.finish as { metalness: number; roughness: number };
       const to = this.colorBy === 'group' ? this.partColor(p.json) : (this.partColors.get(p.json.id) ?? this.partColor(p.json));
       p.material.color.set(p.json.color ?? '#b4bcc8').lerp(to, t);
@@ -678,6 +800,7 @@ export class ProvebenchViewer {
     }
     this.applyTransforms();
     this.paint();
+    if (this.marks) this.marks.visible = this.explodeT < 0.01;
     this.placeLights();
   }
 
@@ -858,9 +981,10 @@ export class ProvebenchViewer {
   setStudio(on: boolean): void {
     this.studioOn = on;
     this.root.classList.toggle('pb-studio', on);
-    this.look.setMode(on);
+    this.look.setMode(on, !!this.scene?.sketch);
     // The grid is for what has no body to stand on the floor.
     if (this.grid) this.grid.visible = !on && !this.parts.size;
+    if (this.scene?.sketch) this.paint();
     this.tintBends();
     this.placeLights();
   }
@@ -950,15 +1074,31 @@ export class ProvebenchViewer {
   /** Cut the model open along an axis; `at` runs from 0 to 1 across the model. */
   setSection(axis: 'x' | 'y' | 'z' | null, at = 0.5, flip = false): void {
     this.section = axis ? { axis, at, flip } : null;
+    this.opened = false;
     (this.els.sectionAxis as HTMLSelectElement).value = axis ?? '';
     (this.els.sectionAt as HTMLInputElement).value = String(at);
     this.els.sectionAt.toggleAttribute('disabled', !axis);
     this.applySection();
   }
 
+  /** Open the shells of a sketch: the half towards the camera's side goes, what is inside stays whole. */
+  setOpened(on: boolean): void {
+    this.setSection(null);
+    this.opened = on;
+    this.applySection();
+  }
+
   private applySection(): void {
     const s = this.section;
     const b = this.scene?.bounds;
+    if (this.opened && b) {
+      this.shellClip.set(new THREE.Vector3(0, 1, 0), -(b.min[1] + b.max[1]) / 2);
+      this.clip.set(new THREE.Vector3(0, 0, -1), 1e9);
+      (this.els.sectionAxis as HTMLSelectElement).value = 'open';
+      for (const [id, p] of this.parts) if (p.cap) p.cap.visible = p.visible && this.shells.has(id);
+      return;
+    }
+    this.shellClip.set(new THREE.Vector3(0, 0, -1), 1e9);
     if (!s || !b) {
       this.clip.set(new THREE.Vector3(0, 0, -1), 1e9);
       for (const p of this.parts.values()) if (p.cap) p.cap.visible = false;
@@ -1105,6 +1245,11 @@ export class ProvebenchViewer {
   }
 
   private tintPart(p: PartView, color: string): void {
+    if (p.slot) {
+      this.paintSlot(p, 0.6);
+      this.highlights.push(p.mesh);
+      return;
+    }
     p.material.emissive.set(color);
     p.material.emissiveIntensity = 0.35;
     this.highlights.push(p.mesh);
@@ -1114,7 +1259,8 @@ export class ProvebenchViewer {
     for (const h of this.highlights) {
       if (h.userData.part) {
         const p = this.parts.get(h.userData.part as string);
-        if (p) p.material.emissive.set(0x000000);
+        if (p?.slot) this.paintSlot(p, this.slotParts(this.selected).includes(p.json.id) ? 1 : 0);
+        else if (p) p.material.emissive.set(0x000000);
       } else {
         (h as THREE.Mesh).geometry.dispose();
         h.removeFromParent();
@@ -1123,7 +1269,7 @@ export class ProvebenchViewer {
     this.highlights = [];
     if (this.selected) {
       const p = this.parts.get(this.selected);
-      if (p) {
+      if (p && !p.slot) {
         p.material.emissive.set('#72bfff');
         p.material.emissiveIntensity = 0.18;
       }
@@ -1135,7 +1281,7 @@ export class ProvebenchViewer {
       const p = this.parts.get(id);
       if (!p) continue;
       p.visible = visible;
-      if (p.cap) p.cap.visible = visible && !!this.section;
+      if (p.cap) p.cap.visible = visible && (!!this.section || (this.opened && this.shells.has(id)));
     }
     this.applyTransforms();
   }
@@ -1339,7 +1485,8 @@ export class ProvebenchViewer {
     });
     q('tourBtn').addEventListener('click', () => (this.tour ? this.tour.stop() : (this.tour = new Tour(this, () => (this.tour = undefined)))));
     q('sectionAxis').addEventListener('change', (e) => {
-      const v = (e.target as HTMLSelectElement).value as 'x' | 'y' | 'z' | '';
+      const v = (e.target as HTMLSelectElement).value as 'x' | 'y' | 'z' | 'open' | '';
+      if (v === 'open') return this.setOpened(true);
       this.setSection(v || null, Number((q('sectionAt') as HTMLInputElement).value));
     });
     q('sectionAt').addEventListener('input', (e) => {
@@ -1347,6 +1494,12 @@ export class ProvebenchViewer {
     });
     q('flip').addEventListener('click', () => {
       if (this.section) this.setSection(this.section.axis, this.section.at, !this.section.flip);
+    });
+    q('slot').addEventListener('click', (e) => {
+      const t = (e.target as HTMLElement).closest<HTMLElement>('[data-slot], [data-slot-close]');
+      if (!t) return;
+      const to = this.scene?.sketch?.slots.find((x) => x.id === t.dataset.slot)?.parts[0];
+      this.select(to ?? null);
     });
     q('labelsBtn').addEventListener('click', () => {
       this.showLabels = !this.showLabels;
@@ -1394,7 +1547,8 @@ export class ProvebenchViewer {
       const tip = q('tip');
       if (id) {
         const p = this.parts.get(id)!.json;
-        tip.textContent = `${p.name} · ${p.material}`;
+        const slot = this.parts.get(id)!.slot;
+        tip.textContent = slot ? p.name : `${p.name} · ${p.material}`;
         tip.style.display = '';
       } else tip.style.display = 'none';
       canvas.style.cursor = id ? 'pointer' : '';
@@ -1424,6 +1578,7 @@ export class ProvebenchViewer {
     this.raycaster.setFromCamera(ndc, this.camera);
     for (const hit of this.raycaster.intersectObjects(this.pickables(), false)) {
       if (this.section && this.clip.distanceToPoint(hit.point) < 0) continue;
+      if (this.opened && this.shells.has(hit.object.userData.part as string) && this.shellClip.distanceToPoint(hit.point) < 0) continue;
       return (hit.object.userData.part as string) ?? null;
     }
     return null;
@@ -1433,6 +1588,10 @@ export class ProvebenchViewer {
     this.selected = id;
     this.clearHighlight();
     for (const p of this.parts.values()) if (p.json.id !== id) p.material.emissive.set(0x000000);
+    if (this.scene?.sketch) {
+      this.paint();
+      this.showSlot();
+    }
     this.tree?.select(id);
     this.renderInfo();
     if (id) this.tab('parts');
@@ -1561,6 +1720,9 @@ export class ProvebenchViewer {
       },
     });
     this.renderInfo();
+    this.showSlot();
+    (this.els.sectionAxis as HTMLSelectElement).querySelector<HTMLOptionElement>('[value=open]')!.hidden = !s.sketch;
+    this.els.colorBtn.style.display = s.sketch ? 'none' : '';
     this.tab('checks');
     const hasExplode = s.parts.length > 1;
     this.els.explodeWrap.style.display = hasExplode ? '' : 'none';
@@ -1575,6 +1737,10 @@ export class ProvebenchViewer {
   private renderInfo(): void {
     const p = this.selected ? this.parts.get(this.selected)?.json : undefined;
     const info = this.els.info;
+    if (this.scene?.sketch) {
+      info.innerHTML = '<div class="pb-muted">Click a slot to see its profile. Double-click to fly to it.</div>';
+      return;
+    }
     if (!p) {
       info.innerHTML = `<div class="pb-muted">Click a part to see it here. Double-click to fly to it.</div>`;
       return;
@@ -1694,7 +1860,8 @@ export class ProvebenchViewer {
     this.controls.update();
     // A part that is faded out takes the light along its edges with it. Drawn without a graphics
     // card, the edges of inner parts would show through thin walls as specks: none there.
-    for (const p of this.parts.values()) if (p.edges) p.edges.visible = !this.look.lite && p.material.opacity > 0.3;
+    for (const p of this.parts.values()) if (p.edges) p.edges.visible = (!!p.slot || !this.look.lite) && p.material.opacity > 0.3;
+    if (this.scene?.sketch) this.fadeLines();
     for (const c of this.crowds) c.sync(!!this.section, !this.look.lite, this.camera, this.els.stage.clientHeight);
     if (this.manualClock !== null && this.parts.size) this.look.finish(this.camera, 24);
     else this.look.render(this.camera, !this.parts.size);
@@ -1752,6 +1919,7 @@ const TEMPLATE = `
   <div class="pb-show" data-el="show"></div>
   <svg class="pb-leaders" data-el="leaders"></svg>
   <div class="pb-labels" data-el="labels"></div>
+  <div class="pb-slot" data-el="slot" style="display:none"></div>
   <div class="pb-tip" data-el="tip" style="display:none"></div>
   <div class="pb-status" data-el="status" style="display:none"></div>
   <header class="pb-head">
@@ -1775,7 +1943,7 @@ const TEMPLATE = `
     </label>
     <div class="pb-grp" title="Cut the model open">
       <span>Section</span>
-      <select data-el="sectionAxis"><option value="">off</option><option value="x">X</option><option value="y">Y</option><option value="z">Z</option></select>
+      <select data-el="sectionAxis"><option value="">off</option><option value="open" hidden>shells</option><option value="x">X</option><option value="y">Y</option><option value="z">Z</option></select>
       <input type="range" min="0" max="1" step="0.001" value="0.5" data-el="sectionAt" disabled>
       <button class="pb-btn" data-el="flip" title="Keep the other side">⇄</button>
     </div>

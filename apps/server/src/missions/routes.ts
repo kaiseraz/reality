@@ -5,6 +5,8 @@ import type { ChatEngine } from '../chat/engine.ts';
 import type { ChatStore } from '../chat/store.ts';
 import { RESULT_FIELDS } from '../verification/criteria.ts';
 import type { TeamSheet } from '../team/sheet.ts';
+import type { SketchBoard } from '../team/sketch.ts';
+import { mediaTypeOf } from '../artifacts/file-store.ts';
 import { CreateMissionRequest, type MissionService } from './missions.ts';
 
 /** Missions belong to their owner; their team must be bots the owner can use. */
@@ -16,6 +18,7 @@ export function registerMissionRoutes(
     store: ChatStore;
     bots: BotService;
     sheet?: TeamSheet;
+    sketches?: SketchBoard;
   },
 ) {
   const owner = (req: { user?: { id: string } | null }) => req.user?.id ?? null;
@@ -74,5 +77,49 @@ export function registerMissionRoutes(
     for (const botId of new Set(entries.map((e) => e.botId)))
       names.set(botId, (await deps.bots.get(botId))?.name ?? 'someone');
     return entries.map((e) => ({ ...e, by: names.get(e.botId) ?? 'someone' }));
+  });
+
+  /** The newest sketch of every chat of this person, for the lab page. */
+  app.get('/api/lab/sketches', async (req) => deps.sketches?.list(owner(req)) ?? []);
+
+  app.get('/api/chats/:id/sketch', async (req, reply) => {
+    const { id } = Id.parse(req.params);
+    const chat = await deps.store.get(id, owner(req));
+    const sketch = chat ? await deps.sketches?.state(chat.id) : null;
+    return sketch ?? reply.code(404).send({ error: 'not_found' });
+  });
+
+  /** The person's word on the version that waits for it: yes, or what to change. */
+  app.post('/api/chats/:id/sketch/decide', async (req, reply) => {
+    const { id } = Id.parse(req.params);
+    const body = z
+      .object({
+        version: z.number().int().min(1),
+        ok: z.boolean(),
+        note: z.string().trim().max(2000).default(''),
+      })
+      .parse(req.body);
+    const chat = await deps.store.get(id, owner(req));
+    if (!chat || !deps.sketches) return reply.code(404).send({ error: 'not_found' });
+    if (!(await deps.engine.decideSketch(chat, body.version, body.ok, body.note)))
+      return reply
+        .code(409)
+        .send({ error: 'conflict', message: 'This version of the sketch is not open any more.' });
+    return deps.sketches.state(chat.id);
+  });
+
+  /** What the bench drew of a version, file by file, for the 3D view. */
+  app.get('/api/chats/:id/sketch/:version/:name', async (req, reply) => {
+    const { id, version, name } = z
+      .object({ id: z.uuid(), version: z.coerce.number().int().min(1), name: z.string().max(80) })
+      .parse(req.params);
+    const chat = await deps.store.get(id, owner(req));
+    const file = chat ? await deps.sketches?.file(chat.id, version, name) : null;
+    if (!file) return reply.code(404).send({ error: 'not_found' });
+    return reply
+      .header('content-type', mediaTypeOf(name))
+      .header('x-content-type-options', 'nosniff')
+      .header('cache-control', 'private, max-age=3600')
+      .send(file);
   });
 }

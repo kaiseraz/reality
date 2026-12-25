@@ -108,6 +108,10 @@ class _Mesh:
 def _closed(m: trimesh.Trimesh) -> trimesh.Trimesh:
     c = trimesh.Trimesh(vertices=m.vertices.copy(), faces=m.faces.copy(), process=False)
     c.merge_vertices(digits_vertex=6)
+    # Where a round face runs to a point the kernel puts a triangle of no size, two of its corners
+    # the tip itself. Joined, it is a line; left in, the tip would read as a hole.
+    f = c.faces
+    c.update_faces((f[:, 0] != f[:, 1]) & (f[:, 1] != f[:, 2]) & (f[:, 2] != f[:, 0]))
     return c
 
 

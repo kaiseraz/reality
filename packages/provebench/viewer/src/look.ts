@@ -378,16 +378,16 @@ export class Look {
     this.sheet.frustumCulled = false;
   }
 
-  /** The white studio, or the dark one. */
-  setMode(light: boolean): void {
-    const mode = light ? 'light' : 'dark';
+  /** The white studio, or the dark one; `plain` turns the lights down without the dark one's blue. */
+  setMode(light: boolean, plain = false): void {
+    const mode = light || plain ? 'light' : 'dark';
     if (!this.env[mode]) {
       const pmrem = new THREE.PMREMGenerator(this.renderer);
-      this.env[mode] = pmrem.fromScene(studioRoom(light), 0.015).texture;
+      this.env[mode] = pmrem.fromScene(studioRoom(mode === 'light'), 0.015).texture;
       pmrem.dispose();
     }
     this.world.environment = this.env[mode]!;
-    this.world.environmentIntensity = light ? 0.82 : 1.25;
+    this.world.environmentIntensity = light ? 0.82 : plain ? 0.62 : 1.25;
     this.key.color.set(light ? 0xfffaf2 : 0xf3f8ff);
     this.key.intensity = light ? 1.9 : 2.3;
     this.sky.color.set(light ? 0xf3f7ff : 0x9cc6ec);
@@ -396,6 +396,11 @@ export class Look {
     this.fill.color.set(light ? 0xffffff : 0x6d9cc4);
     this.fill.intensity = light ? 0.28 : 0.3;
     this.ground.material.opacity = light ? 0.46 : 0.62;
+    if (plain && !light) {
+      for (const l of [this.key, this.sky]) l.color.set(0xffffff);
+      this.fill.color.set(0xffffff);
+      this.fill.groundColor.set(0x55585e);
+    }
     this.renderer.toneMappingExposure = light ? 0.92 : 1;
     this.refresh();
   }

@@ -5,10 +5,12 @@ import type {
   LabExample,
   LabExperiment,
   LabFile,
+  LabSketch,
   LabValidation,
 } from '@reality/schemas';
 import { api } from '../api.ts';
 import { BenchView, benchSrc, benchState } from '../chat/BenchView.tsx';
+import { SketchDecision, sketchLine } from '../chat/SketchCard.tsx';
 import { Icon } from '../ui/Icon.tsx';
 import { AdoptedBench } from './AdoptedBench.tsx';
 import { NewExperiment } from './NewExperiment.tsx';
@@ -63,11 +65,14 @@ export interface LabItem {
   example?: LabExample;
   /** An experiment this person started here, with what the bench concluded. */
   run?: LabExperiment;
+  /** What a team of this person is going to build. */
+  sketch?: LabSketch;
   /** Where its bundle is served, file by file. */
   src: string;
 }
 
 const GROUPS = [
+  'Sketches',
   'Experiments',
   'Rockets and engines',
   'Circuits and boards',
@@ -153,6 +158,26 @@ const ofRun = (r: LabExperiment): LabItem => ({
   src: `/api/lab/experiments/${r.id}/`,
 });
 
+const SKETCH_STATE: Record<LabSketch['status'], [LabItem['state'], string]> = {
+  draft: ['working', 'being drawn'],
+  waiting: ['unchecked', 'waits for your yes'],
+  approved: ['done', 'approved'],
+  changes: ['working', 'you asked for changes'],
+};
+const ofSketch = (s: LabSketch): LabItem => ({
+  key: `sketch:${s.chatId}`,
+  group: 'Sketches',
+  title: s.title,
+  detail: [SKETCH_STATE[s.status][1], sketchLine(s), relativeTime(s.updatedAt)].join(' · '),
+  state: SKETCH_STATE[s.status][0],
+  stateLabel: `version ${s.version} · ${SKETCH_STATE[s.status][1]}`,
+  sketch: s,
+  src: `/api/chats/${s.chatId}/sketch/${s.version}/`,
+});
+
+/** Work of the person's own, not an example. */
+const isOwn = (i: LabItem) => !i.example;
+
 const ofExample = (e: LabExample): LabItem => ({
   key: `example:${e.id}`,
   group: e.kind,
@@ -179,9 +204,11 @@ export function labGroups(
   examples: LabExample[],
   runs: LabExperiment[] = [],
   find = '',
+  sketches: LabSketch[] = [],
 ): LabGroup[] {
   const needle = find.trim().toLowerCase();
   const items = [
+    ...[...sketches].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(ofSketch),
     ...[...runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(ofRun),
     ...[...benches].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(ofBench),
     ...examples.map(ofExample),
@@ -192,12 +219,12 @@ export function labGroups(
     groups.set(name, g);
     return g;
   };
-  for (const i of items) if (i.bench || i.run) group(i.group);
+  for (const i of items) if (isOwn(i)) group(i.group);
   for (const name of GROUPS) group(name);
   for (const i of items) {
     const text = `${i.title} ${i.detail} ${i.group} ${i.example ? `example ${i.example.description}` : ''} ${i.bench?.card?.engine ?? ''}`;
     if (needle && !text.toLowerCase().includes(needle)) continue;
-    group(i.group)[i.bench || i.run ? 'own' : 'examples'].push(i);
+    group(i.group)[isOwn(i) ? 'own' : 'examples'].push(i);
   }
   return [...groups.values()].filter((g) => g.own.length + g.examples.length > 0);
 }
@@ -206,16 +233,18 @@ export function labGroups(
 const FIRST = 5;
 
 /** The files of a bench, to take away; an example's own viewer data is left out. */
-const downloadsOf = ({ bench, example, run, src }: LabItem) =>
-  bench
-    ? bench.files.map((f) => ({ ...f, href: `/api/files/${f.id}?download=1` }))
-    : run
-      ? run.files
-          .filter((n) => !/^(scene|checks|run)\.json$/.test(n))
-          .map((name) => ({ name, sizeBytes: 0, href: `${src}${name}` }))
-      : (example?.files ?? [])
-          .filter((f) => !/^(scene|checks)\.json$/.test(f.name))
-          .map((f) => ({ ...f, href: `${src}${f.name}?download=1` }));
+const downloadsOf = ({ bench, example, run, sketch, src }: LabItem) =>
+  sketch
+    ? [{ name: 'model.step', sizeBytes: 0, href: `${src}model.step` }]
+    : bench
+      ? bench.files.map((f) => ({ ...f, href: `/api/files/${f.id}?download=1` }))
+      : run
+        ? run.files
+            .filter((n) => !/^(scene|checks|run)\.json$/.test(n))
+            .map((name) => ({ name, sizeBytes: 0, href: `${src}${name}` }))
+        : (example?.files ?? [])
+            .filter((f) => !/^(scene|checks)\.json$/.test(f.name))
+            .map((f) => ({ ...f, href: `${src}${f.name}?download=1` }));
 
 /**
  * The lab: everything the person's bots built, from every chat, and the examples that ship with the
@@ -226,6 +255,8 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
   const [benches, setBenches] = useState<LabBench[] | null>(null);
   const [examples, setExamples] = useState<LabExample[] | null>(null);
   const [runs, setRuns] = useState<LabExperiment[]>([]);
+  const [sketches, setSketches] = useState<LabSketch[]>([]);
+  const [deciding, setDeciding] = useState(false);
   const [asking, setAsking] = useState(false);
   const [holding, setHolding] = useState(false);
   const [held, setHeld] = useState<LabValidation | 'asking' | null>(null);
@@ -237,6 +268,7 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let sketchTimer: ReturnType<typeof setTimeout> | undefined;
     const failed = (e: unknown) => alive && setError(e instanceof Error ? e.message : String(e));
     const load = () =>
       api
@@ -249,6 +281,20 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
         })
         .catch(failed);
     void load();
+    // A sketch grows version by version while the lead works on it.
+    const loadSketches = () =>
+      api
+        .labSketches()
+        .then((list) => {
+          if (!alive) return;
+          setSketches(list);
+          if (list.some((s) => s.status !== 'approved'))
+            sketchTimer = setTimeout(loadSketches, 8000);
+        })
+        .catch(() => {
+          // Sketches are extra: the rest of the lab still shows.
+        });
+    void loadSketches();
     api
       .labExperiments()
       .then((list) => alive && setRuns(list))
@@ -266,6 +312,7 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
     return () => {
       alive = false;
       clearTimeout(timer);
+      clearTimeout(sketchTimer);
     };
   }, []);
 
@@ -282,13 +329,24 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
   };
 
   const groups = useMemo(
-    () => labGroups(benches ?? [], examples ?? [], runs, q),
-    [benches, examples, runs, q],
+    () => labGroups(benches ?? [], examples ?? [], runs, q, sketches),
+    [benches, examples, runs, q, sketches],
   );
   const all = groups.flatMap((g) => [...g.own, ...g.examples]);
   const item = all.find((i) => i.key === picked) ?? all[0];
 
-  const chatId = item?.bench?.chatId;
+  const chatId = item?.bench?.chatId ?? item?.sketch?.chatId;
+
+  const decide = (s: LabSketch, ok: boolean, note = '') => {
+    setDeciding(true);
+    api
+      .decideSketch(s.chatId, s.version, ok, note)
+      .then((now) =>
+        setSketches((all) => all.map((x) => (x.chatId === s.chatId ? { ...x, ...now } : x))),
+      )
+      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setDeciding(false));
+  };
 
   const row = (i: LabItem) => (
     <li key={i.key}>
@@ -460,11 +518,24 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
                   </button>
                 )}
               </div>
+              {item.sketch?.status === 'waiting' && (
+                <div className="lab-bar sketch-ask">
+                  <span className="grow">
+                    Is this right? Nobody builds before you say so. Click a part to see what it is.
+                  </span>
+                  <SketchDecision
+                    key={item.src}
+                    busy={deciding}
+                    onApprove={() => item.sketch && decide(item.sketch, true)}
+                    onChange={(what) => item.sketch && decide(item.sketch, false, what)}
+                  />
+                </div>
+              )}
               <div className="lab-viewer">
                 {item.bench?.card ? (
                   <AdoptedBench key={item.key} taskId={item.bench.taskId} card={item.bench.card} />
                 ) : (
-                  <BenchView key={item.key} src={item.src} panel look="light" />
+                  <BenchView key={item.src} src={item.src} panel look="light" />
                 )}
               </div>
               <Downloads files={downloadsOf(item)} />

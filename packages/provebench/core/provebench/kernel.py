@@ -190,19 +190,19 @@ def common_volume(a, b) -> float:
 _MESH_LOCK = threading.RLock()
 
 
-def tessellate(shape, angular: float = ANGULAR_DEFLECTION) -> tuple[np.ndarray, np.ndarray, list[dict]]:
+def tessellate(shape, angular: float = ANGULAR_DEFLECTION, linear: float = LINEAR_DEFLECTION) -> tuple[np.ndarray, np.ndarray, list[dict]]:
     """
     Mesh the whole solid at once (so neighbouring faces share their edge points), then read
     it face by face: triangles are ordered by face, and each face records its range.
     """
     with _MESH_LOCK:
-        return _tessellate(shape, angular)
+        return _tessellate(shape, angular, linear)
 
 
-def _tessellate(shape, angular: float) -> tuple[np.ndarray, np.ndarray, list[dict]]:
-    if angular != ANGULAR_DEFLECTION:
+def _tessellate(shape, angular: float, linear: float) -> tuple[np.ndarray, np.ndarray, list[dict]]:
+    if angular != ANGULAR_DEFLECTION or linear != LINEAR_DEFLECTION:
         BRepTools.Clean_s(shape.wrapped)  # else the coarser mesh it has is kept
-    BRepMesh_IncrementalMesh(shape.wrapped, LINEAR_DEFLECTION, False, angular, True)
+    BRepMesh_IncrementalMesh(shape.wrapped, linear, False, angular, True)
     vertices: list[np.ndarray] = []
     triangles: list[np.ndarray] = []
     faces: list[dict] = []
@@ -257,8 +257,9 @@ class Kind:
     place; only its box depends on how it is turned.
     """
 
-    def __init__(self, shape):
+    def __init__(self, shape, linear: float = LINEAR_DEFLECTION):
         self.shape = shape  # at its own origin
+        self.linear = linear  # how far its mesh may cut a corner, mm
         self.boxes: dict = {}
         self._done: dict = {}
 
@@ -275,11 +276,11 @@ class Kind:
         """
 
         def make():
-            m = tessellate(self.shape)
+            m = tessellate(self.shape, linear=self.linear)
             for angular in (ANGULAR_DEFLECTION / 2, ANGULAR_DEFLECTION / 4):
                 if abs(_mesh_props(m[0], m[1])[0] - self.volume) <= MESH_VOLUME * self.volume:
                     break
-                m = tessellate(self.shape, angular)
+                m = tessellate(self.shape, angular, self.linear)
             return m
 
         return self._once("mesh", make)
@@ -328,6 +329,7 @@ class Kinds:
 
     def __init__(self):
         self._kinds: dict = {}
+        self.linear = LINEAR_DEFLECTION  # for the kinds still to come
 
     def of(self, shape) -> tuple[Kind, np.ndarray]:
         """The kind of a placed solid and where it is placed (a 4×4 matrix)."""
@@ -338,7 +340,7 @@ class Kinds:
         key = (w.TShape(), int(w.Orientation()), None if rigid else tuple(at.ravel()))
         kind = self._kinds.get(key)
         if kind is None:
-            kind = self._kinds[key] = Kind(_unplaced(shape) if rigid else shape)
+            kind = self._kinds[key] = Kind(_unplaced(shape) if rigid else shape, self.linear)
         return kind, at if rigid else np.eye(4)
 
     def box(self, shape) -> tuple[np.ndarray, np.ndarray]:

@@ -986,6 +986,26 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
       );
     `,
   },
+  {
+    // What a team is going to build, version by version. by_person marks the versions the person
+    // approved; a small change after one keeps status approved without being one itself.
+    id: '0045_sketches',
+    sql: `
+      CREATE TABLE sketches (
+        chat_id    text NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+        version    integer NOT NULL,
+        status     text NOT NULL CHECK (status IN ('draft', 'waiting', 'approved', 'changes')),
+        by_person  boolean NOT NULL DEFAULT false,
+        data       jsonb NOT NULL,
+        summary    jsonb NOT NULL,
+        why        text NOT NULL DEFAULT '',
+        bot_id     text,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        decided_at timestamptz,
+        PRIMARY KEY (chat_id, version)
+      );
+    `,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {
