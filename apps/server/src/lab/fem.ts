@@ -143,8 +143,13 @@ export const FEM_PARAMS = z.discriminatedUnion('shape', [
 
 /** Shapes, references and regions, restated in the check (written separately there). */
 const FEM_BODY = String.raw`
-import os, time
-os.environ["OMP_NUM_THREADS"] = "2"
+import os, time, multiprocessing
+# One thread for CalculiX. With several, this build now and then returns a wrong solution and exit
+# code 0: one identical deck solved on 8 threads had support reactions of 749 N and 15546 N for a
+# 500 N load in 2 of 162 runs; on one thread, 0 of 454. FreeCAD ignores OMP_NUM_THREADS and starts
+# ccx with cpu_count() threads, so that is what has to say one. It is no slower in a 2-cpu sandbox.
+os.environ["OMP_NUM_THREADS"] = "1"
+multiprocessing.cpu_count = lambda: 1
 sys.path[:0] = ["/usr/lib/freecad-python3/lib", "/usr/share/freecad/Ext", "/usr/share/freecad/Mod", "/usr/share/freecad/Mod/Fem"]
 import FreeCAD, Part, ObjectsFem
 from femmesh.gmshtools import GmshTools
@@ -400,8 +405,9 @@ floor = 1.6 * (6 * model_volume / 30000) ** (1 / 3)
 mesh_limited = size < floor
 size = max(size, floor)
 t0 = time.time()
-coarse_rows, _, _ = solve(size)
+coarse_rows, coarse_base, _ = solve(size)
 coarse = compare(coarse_rows)
+coarse_rf = reactions(coarse_base)
 rows, base, corners = solve(size / 1.6)
 fine = compare(rows)
 change = lambda a, b: abs(a - b) / max(abs(a), 1e-12) * 100
@@ -424,18 +430,19 @@ dev_s = None if ref["stress"] is None else (fine["stress"] - ref["stress"]) / re
 dev_d = None if ref["disp"] is None else (fine["disp"] - ref["disp"]) / ref["disp"] * 100
 ok = sf >= P["required_safety_factor"] and (P.get("max_displacement_mm") is None or fine["max_displacement_mm"] <= P["max_displacement_mm"])
 rf_mag = None if rf is None else math.sqrt(sum(v * v for v in rf))
-# The supports have to push back with everything the load puts in. When they do not, the solver
-# was cut short or the load never landed, and what came out is a fraction of an answer rather
-# than an answer — a partial increment reads exactly like a converged one. Stopping here is the
-# only way such a run cannot be reported as a number.
-if ref["applied"] and rf_mag is not None:
-    adrift = abs(rf_mag - ref["applied"]) / ref["applied"]
-    if adrift > 0.02:
-        raise RuntimeError(
-            "the supports carry %.1f N of the %.1f N put on the part, which is %.1f%% adrift: "
-            "the solve did not finish or the load did not land, and a part of an answer is not "
-            "an answer" % (rf_mag, ref["applied"], adrift * 100)
-        )
+# The supports have to push back with everything the load puts in, on both meshes: the coarse one
+# becomes the error range. CalculiX has returned wrong solutions with exit code 0 (see the thread
+# count at the top), and nothing else in its output says so.
+for which, total in (("coarse", coarse_rf), ("fine", rf)):
+    if ref["applied"] and total is not None:
+        carried = math.sqrt(sum(v * v for v in total))
+        adrift = abs(carried - ref["applied"]) / ref["applied"]
+        if adrift > 0.02:
+            raise RuntimeError(
+                "on the %s mesh the supports carry %.1f N of the %.1f N put on the part, which is "
+                "%.1f%% adrift: CalculiX returned a wrong solution, so there is no result"
+                % (which, carried, ref["applied"], adrift * 100)
+            )
 def versions():
     """Which programs actually produced this, in their own words. A number is only repeatable
     when it says what solved it."""
