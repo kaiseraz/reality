@@ -560,8 +560,16 @@ export class Look {
   /** Draw the stage. `plain`: nothing solid on it, or things that never rest: a single pass. */
   render(camera: THREE.PerspectiveCamera, plain: boolean): void {
     if (this.lite || plain) {
+      if (!plain) {
+        // Without a graphics card every frame costs whole processor cores: draw only what changed.
+        camera.updateMatrixWorld();
+        const sign = this.signature(camera);
+        if (sign === this.sign) return;
+        this.sign = sign;
+      }
       this.lightsStill();
-      this.renderer.shadowMap.needsUpdate = true;
+      if (plain || this.stage !== this.shadowStage) this.renderer.shadowMap.needsUpdate = true;
+      this.shadowStage = plain ? -1 : this.stage;
       this.renderer.render(this.world, camera);
       return;
     }
@@ -588,7 +596,9 @@ export class Look {
   /** The finished picture at once (a thumbnail, a frame of a video). */
   finish(camera: THREE.PerspectiveCamera, samples = SAMPLES): void {
     if (this.lite) {
-      this.render(camera, true);
+      this.refresh();
+      this.render(camera, false);
+      this.refresh();
       return;
     }
     camera.updateMatrixWorld();

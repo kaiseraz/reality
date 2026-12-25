@@ -1640,8 +1640,9 @@ export class ProvebenchViewer {
     }
     this.animateChanges();
     this.controls.update();
-    // A part that is faded out takes the light along its edges with it.
-    for (const p of this.parts.values()) p.edges.visible = p.material.opacity > 0.3;
+    // A part that is faded out takes the light along its edges with it. Drawn without a graphics
+    // card, the edges of inner parts would show through thin walls as specks: none there.
+    for (const p of this.parts.values()) p.edges.visible = !this.look.lite && p.material.opacity > 0.3;
     if (this.manualClock !== null && this.parts.size) this.look.finish(this.camera, 24);
     else this.look.render(this.camera, !this.parts.size);
     this.layoutLabels();
