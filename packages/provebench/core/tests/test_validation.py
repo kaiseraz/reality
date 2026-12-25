@@ -408,3 +408,59 @@ def test_a_question_a_second_program_already_answered_is_not_wanted():
         },
     }
     assert report([("run-1", scene)])["wanted"] == []
+
+
+def test_one_run_finding_a_second_program_answers_it_for_the_others():
+    def scene(with_elmer: bool) -> dict:
+        compared = [
+            {
+                "kind": "analytic",
+                "value": 3.8095,
+                "err": 0.0095,
+                "agrees": True,
+                "source": "Euler-Bernoulli beam theory",
+                "cite": {
+                    "text": "Euler-Bernoulli",
+                    "kind": "analytic",
+                    "locators": {"theory": "beam theory", "assumptions": "small strains"},
+                },
+            }
+        ]
+        if with_elmer:
+            compared.append(
+                {
+                    "kind": "computation",
+                    "value": 3.8017,
+                    "err": 0.002,
+                    "agrees": True,
+                    "source": "Elmer, linear elasticity",
+                    "cite": {
+                        "text": "Elmer",
+                        "kind": "computation",
+                        "locators": {
+                            "program": "Elmer",
+                            "version": "26.2",
+                            "settings": "second-order tetrahedra",
+                        },
+                    },
+                }
+            )
+        return {
+            "title": "A beam",
+            "experiments": {
+                "items": [
+                    {
+                        "question": "Does a solid-element solver get a beam right?",
+                        "measures": "tip deflection",
+                        "unit": "mm",
+                        "variants": [
+                            {"name": "slender", "value": 3.8043, "err": 0.0013, "compared": compared}
+                        ],
+                    }
+                ]
+            },
+        }
+
+    # The older run had nobody to check it; the newer one did. The bench is not missing a program.
+    data = report([("old", scene(False)), ("new", scene(True))])
+    assert data["wanted"] == []

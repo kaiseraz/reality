@@ -194,26 +194,28 @@ def wanted_of(runs: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     bench's business, and a program that answers this is still a stranger until it passes.
     """
     want: dict[str, dict[str, Any]] = {}
+    answered: set[str] = set()
     for run in runs:
         cases = run["cases"]
         if not cases:
             continue
-        others = [
-            c
-            for c in cases
-            if not c["world"]
+        key = run["measures"] or run["question"]
+        # One run having found a second program answers the question for every run that asks it:
+        # the bench is missing a program, not a line on a page.
+        if any(
+            not c["world"]
             and not c["same_program"]
             and not c["fitted_to"]
             and not c["exact"]
             and c["complete"]
-        ]
-        if others:
+            for c in cases
+        ):
+            answered.add(key)
+            continue
+        if key in want:
             continue
         tuned = [c for c in cases if c["fitted_to"] and not c["same_program"]]
         known = next((c for c in cases if c["world"] and c["complete"]), None)
-        key = run["measures"] or run["question"]
-        if key in want:
-            continue
         want[key] = {
             "quantity": run["measures"],
             "unit": run["unit"],
@@ -235,7 +237,7 @@ def wanted_of(runs: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
                 else None
             ),
         }
-    return list(want.values())
+    return [w for k, w in want.items() if k not in answered]
 
 
 def _headline(cases: Sequence[dict[str, Any]]) -> dict[str, Any]:
