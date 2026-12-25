@@ -898,6 +898,43 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
     id: '0040_instrument_probes',
     sql: `ALTER TABLE instruments ADD COLUMN probes integer NOT NULL DEFAULT 0;`,
   },
+  {
+    // What the bench is missing a second program for, and who offered one. An offer is a program
+    // with the script that drives it for one quantity; it speaks only after the recipe's exam.
+    id: '0041_bench_buying',
+    sql: `
+      CREATE TABLE instrument_needs (
+        owner_key  text NOT NULL,
+        quantity   text NOT NULL,
+        need       jsonb NOT NULL,
+        status     text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'looking', 'met')),
+        note       text NOT NULL DEFAULT '',
+        asked      integer NOT NULL DEFAULT 0,
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (owner_key, quantity)
+      );
+      CREATE TABLE instrument_offers (
+        owner_key  text NOT NULL,
+        id         text NOT NULL,
+        quantity   text NOT NULL,
+        name       text NOT NULL,
+        basis      text NOT NULL,
+        fitted_to  text NOT NULL DEFAULT '',
+        program    text NOT NULL,
+        source     text NOT NULL,
+        status     text NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'passed', 'failed')),
+        exam       jsonb,
+        exam_key   text NOT NULL DEFAULT '',
+        silent     integer NOT NULL DEFAULT 0,
+        note       text NOT NULL DEFAULT '',
+        runs       integer NOT NULL DEFAULT 0,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (owner_key, id, quantity),
+        FOREIGN KEY (owner_key, id) REFERENCES instruments (owner_key, id) ON DELETE CASCADE
+      );
+    `,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {

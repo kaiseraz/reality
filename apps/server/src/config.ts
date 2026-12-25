@@ -85,6 +85,14 @@ const ConfigSchema = z.object({
   /** Each bot's own computer (open-source sandbox image, see README); off disables the feature. */
   COMPUTERS: z.enum(['on', 'off']).default('on'),
   COMPUTER_IMAGE: z.string().min(1).default('ghcr.io/agent-infra/sandbox:1.11.0'),
+  /**
+   * Whether the bench may look for programs it is missing by itself: a model searches Debian and
+   * writes the script that drives what it found. Costs model calls and downloads, so it is off
+   * until a person turns it on; off, the bench uses what is on this machine and says what it lacks.
+   */
+  LAB_BUYING: z.enum(['on', 'off']).default('off'),
+  /** How much disk the fetched programs may take together, in GB; the longest unused go first. */
+  LAB_DISK_GB: z.coerce.number().positive().default(20),
   /** Copies a chat's work to a folder on this machine; off on a server, where people are elsewhere. */
   PROJECT_FOLDERS: z.enum(['on', 'off']).default('on'),
   /** Where new project folders go (default: Reality in the person's documents). */

@@ -12,6 +12,7 @@ import { BenchView, benchSrc, benchState } from '../chat/BenchView.tsx';
 import { Icon } from '../ui/Icon.tsx';
 import { AdoptedBench } from './AdoptedBench.tsx';
 import { NewExperiment } from './NewExperiment.tsx';
+import { Programs } from './Programs.tsx';
 import { relativeTime } from '../ui/status.ts';
 
 /** A file size people read: 820 KB, 3.4 MB. */
@@ -415,6 +416,7 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
                   <Icon name="x" /> Close
                 </button>
               </div>
+              <Programs />
               <div className="lab-viewer">
                 <iframe
                   className="lab-held-page"

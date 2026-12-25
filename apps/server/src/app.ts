@@ -95,6 +95,7 @@ export function buildApp(
     registerLabExperimentRoutes(app, {
       runner: runtime.sandbox.runner,
       dir: join(config.ARTIFACT_DIR, 'experiments'),
+      ...(runtime.buyer ? { buyer: runtime.buyer } : {}),
     });
     registerChatRoutes(app, {
       folders: runtime.folders,

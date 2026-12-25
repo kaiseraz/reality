@@ -5,6 +5,12 @@ import type { BotService } from './bots.ts';
 import type { Instruments } from '../lab/instruments.ts';
 import { SHARED_PREFIX, type SharedTools } from './shared-tools.ts';
 
+/** Instruments nobody's bot fetched: the bench found them. */
+const BUYERS: Record<string, string> = {
+  shelf: 'the bench, from its shelf',
+  model: 'the bench, by itself',
+};
+
 /**
  * What the person's team learned on its own: the lessons the checks taught every bot, and the
  * tools bots built and shared. The person sees all of it, and takes back what should not stay.
@@ -44,7 +50,7 @@ export function registerLearningRoutes(
         status: i.status,
         pins: i.pins,
         purpose: i.purpose,
-        author: names.get(i.authorBot) ?? 'a removed bot',
+        author: names.get(i.authorBot) ?? BUYERS[i.authorBot] ?? 'a removed bot',
         runs: i.runs,
         probes: i.probes,
         megabytes: Math.round(i.bytes / 1e6),

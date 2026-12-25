@@ -30,6 +30,8 @@ import { SdkAgentModel, type AgentModel } from './chat/model.ts';
 import { ChatStore } from './chat/store.ts';
 import { CheckLessons } from './lab/check-lessons.ts';
 import { ChipPacks } from './lab/chip-packs.ts';
+import { Buyer } from './lab/buyer.ts';
+import { ModelSupplier } from './lab/buyer-model.ts';
 import { Instruments } from './lab/instruments.ts';
 import { LabAwarePlanner, LabPresets } from './lab/plan.ts';
 import { MissionService } from './missions/missions.ts';
@@ -98,6 +100,8 @@ export interface Runtime {
   chats: { store: ChatStore; engine: ChatEngine };
   /** Programs fetched from Debian into lab images and calibrated before they count. */
   instruments: Instruments;
+  /** Finds second programs for the bench; null when there is no sandbox to run them in. */
+  buyer: Buyer | null;
   folders: ProjectFolders | null;
   /** Research missions worked on by a team in a chat, judged by code. */
   missions: MissionService;
@@ -235,7 +239,17 @@ export async function createRuntime(
     pool,
     sandbox: sandboxProblem ? null : sandbox,
     dockerBin: runner.bin,
+    budgetBytes: config.LAB_DISK_GB * 1e9,
   });
+  const buyingModel = config.LAB_BUYING === 'on' ? metered(modelConfig(config)) : undefined;
+  const buyer = sandboxProblem
+    ? null
+    : new Buyer({
+        pool,
+        instruments,
+        runner,
+        ...(buyingModel ? { live: new ModelSupplier(new StructuredModel(buyingModel)) } : {}),
+      });
   const capabilityStore = new CapabilityStore(pool);
   const parts: Parts = {
     pool,
@@ -533,6 +547,7 @@ export async function createRuntime(
     presets: labPresets,
     chipPacks: new ChipPacks(pool),
     instruments,
+    ...(buyer ? { buyer } : {}),
     sharedTools,
     libraries: capabilityEngine,
     skills: new SkillService(pool, {
@@ -573,6 +588,7 @@ export async function createRuntime(
     bots,
     chats: { store: chatStore, engine: chatEngine },
     instruments,
+    buyer,
     folders,
     missions,
     sheet,
@@ -594,6 +610,7 @@ export async function createRuntime(
       chatEngine.stopTimer();
       await chatEngine.shutdown();
       await tasks.settleAll();
+      await buyer?.settled();
       await computers?.close();
       // What this database no longer uses (removed bots, replaced layers) goes with it.
       if (!sandboxProblem) await sweepVolumes(runner, pool).catch(() => undefined);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { LabBench, LabCard, LabExample, LabExperiment } from '@reality/schemas';
+import type { LabBench, LabCard, LabExample, LabExperiment, LabPrograms } from '@reality/schemas';
 import { fileSize, labGroups, orderedFiles, runVerdict } from './LabPage.tsx';
+import { plain, standing } from './Programs.tsx';
 
 describe('lab downloads', () => {
   it('puts the build plan first, then the model, then the rest by name', () => {
@@ -136,5 +137,36 @@ describe('an experiment of your own', () => {
     expect(own.map((i) => i.title)).toEqual(['Which alloy resists compression best?']);
     expect(own[0]?.src).toBe('/api/lab/experiments/7f1d6a4e-0d8f-4f3a-9a5a-6a1f0c2b3d4e/');
     expect(own[0]?.run?.recipe).toBe('table');
+  });
+});
+
+describe('the other programs on the bench', () => {
+  const offer: LabPrograms['offers'][number] = {
+    id: 'elmer',
+    name: 'Elmer',
+    quantity: 'tip_deflection_mm',
+    basis: 'linear elasticity',
+    fittedTo: '',
+    source: 'shelf',
+    status: 'passed',
+    note: '',
+    runs: 1,
+    cases: [1, 2, 3].map((n) => ({
+      name: `case ${n}`,
+      source: 'theory',
+      expected: n,
+      got: n,
+      off_pct: 0,
+      tolerance_pct: 2,
+      ok: true,
+    })),
+  };
+
+  it('says what a program’s word is worth, and that a fit is worth nothing', () => {
+    expect(standing(offer)).toBe('3 of 3 known answers');
+    expect(standing({ ...offer, fittedTo: 'measured lengths' })).toContain('counts for nothing');
+    expect(standing({ ...offer, status: 'failed' })).toContain('did not pass');
+    expect(plain('tip_deflection_mm')).toBe('tip deflection');
+    expect(plain('lattice_constant_A')).toBe('lattice constant');
   });
 });

@@ -6,6 +6,7 @@ import {
   InstrumentFetch,
   type Instruments,
 } from '../lab/instruments.ts';
+import { Proposal, type Buyer } from '../lab/buyer.ts';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -645,6 +646,25 @@ export const TOOLS: ToolSpec[] = [
     ),
   },
   {
+    name: 'offer_instrument',
+    description:
+      'Offers a fetched instrument to the bench as a second opinion on a quantity it is missing one for (list_instruments names them, with the inputs and what the script must do). The bench examines it at once on at least three known cases that you are not shown, and says which it hit and how far off the others were. Passed, it speaks in every later run on that quantity. A program fitted to that very quantity counts for nothing: say so in fitted_to.',
+    input_schema: obj(
+      {
+        id: { type: 'string', description: 'The fetched instrument.' },
+        name: { type: 'string', description: 'How people call the program, e.g. Elmer.' },
+        quantity: { type: 'string', description: 'The quantity, exactly as the bench names it.' },
+        basis: { type: 'string', description: 'What its physics rests on, in a phrase.' },
+        fitted_to: {
+          type: 'string',
+          description: 'What it was tuned on, if that is this quantity; else empty.',
+        },
+        program: { type: 'string', description: 'The Python script that drives it.' },
+      },
+      ['id', 'name', 'quantity', 'basis', 'program'],
+    ),
+  },
+  {
     name: 'list_instruments',
     description:
       "The instruments fetched for this person: packages and versions, status (fetched, calibrated, failed), each calibration case with the instrument's value against its reference, how to drive it.",
@@ -1029,6 +1049,8 @@ export interface ToolDeps extends AttachDeps {
   chipPacks?: ChipPacks;
   /** Programs fetched from Debian into lab images, calibrated before they count. */
   instruments?: Instruments;
+  /** What the bench is missing a second program for, and the exam for one that is offered. */
+  buyer?: Buyer;
   /** Tools a bot built and proved, for every bot of the same person. */
   sharedTools?: SharedTools;
 }
@@ -2145,11 +2167,38 @@ ${page.text.slice(0, 20_000)}${
       return out.ok ? { text: out.printed } : { text: out.reason, isError: true };
     }
 
+    case 'offer_instrument': {
+      if (!deps.buyer) return { text: 'The bench is not available here.', isError: true };
+      const parsed = Proposal.omit({ packages: true, purpose: true }).safeParse(input);
+      if (!parsed.success)
+        return {
+          text: `Not a valid offer: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ')}`,
+          isError: true,
+        };
+      const out = await deps.buyer.offer(chat.ownerId, str(input.quantity, 80).trim(), parsed.data);
+      if (!out.ok) return { text: out.reason, isError: true };
+      // How far off, never what the answer was: a script must not be tuned to the exam.
+      const marks = out.exam.cases.map(
+        (c) =>
+          `${c.ok ? 'hit' : 'MISSED'} ${c.name}: ${c.off_pct === null ? 'no number' : `${c.off_pct.toFixed(2)}% off`} (${c.tolerance_pct}% allowed)`,
+      );
+      return {
+        text: `${parsed.data.name} ${out.exam.ok ? 'passed and speaks on the bench from now on' : `did not pass: ${out.exam.why}`}.\n${marks.join('\n')}`,
+        ...(out.exam.ok ? {} : { isError: true }),
+      };
+    }
+
     case 'list_instruments': {
       if (!deps.instruments) return { text: 'Instruments are not available here.', isError: true };
       const all = await deps.instruments.list(chat.ownerId);
-      if (all.length === 0) return { text: 'No instruments yet: fetch_instrument fetches one.' };
-      const lines: string[] = [];
+      const missing = (await deps.buyer?.brief(chat.ownerId)) ?? '';
+      if (all.length === 0)
+        return {
+          text: ['No instruments yet: fetch_instrument fetches one.', missing]
+            .filter(Boolean)
+            .join('\n'),
+        };
+      const lines: string[] = missing ? [missing] : [];
       for (const i of all) {
         // Programs whose results passed their check: this version's interface, as it worked.
         const worked = await deps.instruments.worked(chat.ownerId, i.id, all.length > 3 ? 1 : 2);

@@ -7,9 +7,9 @@ import { z } from 'zod';
 import { mediaTypeOf } from '../artifacts/file-store.ts';
 import type { DockerRunner } from '../sandbox/docker-runner.ts';
 import { PROVEBENCH_IMAGE } from './provebench.ts';
-import { OFFERED } from './solver.ts';
 import { SolverRefused, solveBeams, solveFcc } from './solver.ts';
-import { secondOpinions } from './opinions.ts';
+import type { Buyer } from './buyer.ts';
+import { Need, type Item } from './opinions.ts';
 
 /**
  * Experiments a person starts from the lab page: a question, a guess, and the variants to
@@ -105,6 +105,8 @@ export interface ExperimentRun {
 interface Deps {
   runner: Pick<DockerRunner, 'run' | 'imageExists'>;
   dir: string;
+  /** Finds a second program for what a run is missing. Absent, a run has no second opinion. */
+  buyer?: Pick<Buyer, 'opinions' | 'needs' | 'list' | 'buying'>;
 }
 
 /** Recipes the bench cannot answer alone: a solver runs first and its numbers go in. */
@@ -116,10 +118,11 @@ function solverOf(recipes: unknown, id: string): Solver | undefined {
   return named === 'gpaw' || named === 'fem' ? named : undefined;
 }
 
-/** The quantity the recipe would like a second program on, if anybody can compute it. */
-function wantedOf(recipes: unknown, id: string): string {
-  const spec = (recipes as Record<string, { second_opinion_on?: string } | undefined>)?.[id];
-  return String(spec?.second_opinion_on ?? '').trim();
+/** What the recipe would like to hear from a second program, with the exam it sets for it. */
+function needOf(recipes: unknown, id: string): Need | undefined {
+  const spec = (recipes as Record<string, { second_opinion_on?: unknown } | undefined>)?.[id];
+  const need = Need.safeParse(spec?.second_opinion_on);
+  return need.success ? need.data : undefined;
 }
 
 const RUN_LIMITS = { timeoutMs: 240_000, memoryMb: 3072, cpus: 2 };
@@ -190,6 +193,13 @@ export function registerLabExperimentRoutes(app: FastifyInstance, deps: Deps) {
     }
   });
 
+  /** Which programs may speak here besides the bench's own, and what nobody can answer yet. */
+  app.get('/api/lab/programs', async (req) => ({
+    buying: deps.buyer?.buying ?? false,
+    needs: (await deps.buyer?.needs(ownerOf(who(req)))) ?? [],
+    offers: (await deps.buyer?.list(ownerOf(who(req)))) ?? [],
+  }));
+
   app.get('/api/lab/experiments', async (req) => list(deps.dir, who(req)));
 
   app.post('/api/lab/experiments', async (req, reply) => {
@@ -214,7 +224,7 @@ export function registerLabExperimentRoutes(app: FastifyInstance, deps: Deps) {
         me,
         body,
         solverOf(spec, body.recipe),
-        wantedOf(spec, body.recipe),
+        needOf(spec, body.recipe),
       );
       pages.delete(me);
       return run.ok ? run.run : reply.code(422).send({ error: 'refused', message: run.error });
@@ -250,7 +260,18 @@ export function registerLabExperimentRoutes(app: FastifyInstance, deps: Deps) {
   });
 }
 
-const who = (req: { user?: { id: string } | null }): string => req.user?.id ?? 'everyone';
+const EVERYONE = 'everyone';
+const who = (req: { user?: { id: string } | null }): string => req.user?.id ?? EVERYONE;
+/** The same person as the instruments know them: nobody in particular, when nobody signs in. */
+const ownerOf = (by: string): string | null => (by === EVERYONE ? null : by);
+
+/** One thing to compute, reduced to the inputs the need names. */
+function asItem(row: object, need: Need): Item {
+  const all = row as Record<string, string | number>;
+  return Object.fromEntries(
+    Object.keys(need.inputs).flatMap((k) => (all[k] === undefined ? [] : [[k, all[k]]])),
+  ) as Item;
+}
 
 interface Stored extends ExperimentRun {
   by: string;
@@ -359,12 +380,12 @@ async function start(
   by: string,
   body: z.infer<typeof BODY>,
   solver?: Solver,
-  wanted = '',
+  need?: Need,
 ): Promise<{ ok: true; run: ExperimentRun } | { ok: false; error: string }> {
   const id = randomUUID();
   const dir = join(deps.dir, id);
   await mkdir(dir, { recursive: true });
-  let asked = body;
+  let handed: unknown = body;
   if (solver) {
     // The physics is solved first, in the solver's own image; the bench then judges the numbers.
     const keep = async (name: string, text: string) => {
@@ -374,46 +395,33 @@ async function start(
     };
     try {
       const names = body.variants.map((v) => String(v.name ?? '').trim());
-      // The physics first. Then the run says which quantity it would like a second program on,
-      // and whoever on this machine offers that quantity is asked — after passing a case whose
-      // answer is already known. No recipe names a program, and no program is named here.
-      let solved: { variant: string }[];
-      let input: unknown;
-      if (solver === 'gpaw') {
-        solved = await solveFcc(deps.runner, names, keep);
-        input = names;
-      } else {
-        const beams = await solveBeams(deps.runner, body.variants, keep);
-        solved = beams;
-        input = beams.map((b) => ({
-          variant: b.variant,
-          length_mm: b.length_mm,
-          width_mm: b.width_mm,
-          height_mm: b.height_mm,
-          force_N: b.force_N,
-          E_MPa: b.E_MPa,
-          nu: b.nu,
-        }));
-      }
-      const { rows, gate } = wanted
-        ? await secondOpinions(
-            { runner: deps.runner, dir: deps.dir },
-            OFFERED,
-            { quantity: wanted, not: solver, input },
-            keep,
-          )
-        : { rows: [], gate: [] };
+      // The physics first. Then the run says what it would like a second program on, and the
+      // buyer finds whoever may speak. No recipe names a program, and none is named here.
+      const solved: { variant: string }[] =
+        solver === 'gpaw'
+          ? await solveFcc(deps.runner, names, keep)
+          : await solveBeams(deps.runner, body.variants, keep);
+      // A second program is told what the first one was asked, and never what it answered.
+      const items = need ? solved.map((row) => asItem(row, need)) : [];
+      const { seconds, gate } =
+        need && deps.buyer
+          ? await deps.buyer.opinions(ownerOf(by), need, items)
+          : { seconds: [], gate: [] };
       // What happened at the gate travels with the run: a program that failed a known case is
       // the most interesting thing on the page, and it must not vanish because it was skipped.
       if (gate.length) await keep('gate.json', JSON.stringify(gate, null, 2));
-      const second = rows as { variant?: string }[];
-      asked = {
+      const second = new Map(solved.map((row, n) => [row.variant, seconds[n] ?? []]));
+      // The bench's own form takes no lists, so nobody can type a second opinion in.
+      handed = {
         ...body,
         variants: body.variants.map((v) => {
           const name = String(v.name ?? '').trim();
-          const got = solved.find((s) => s.variant === name);
-          const also = second.find((s) => s.variant === name);
-          return { ...v, ...(got ?? {}), ...(also ?? {}) };
+          const also = second.get(name) ?? [];
+          return {
+            ...v,
+            ...(solved.find((row) => row.variant === name) ?? {}),
+            ...(also.length ? { second: also } : {}),
+          };
         }),
       };
     } catch (e) {
@@ -423,7 +431,7 @@ async function start(
     }
   }
   const payload = join(dir, 'run.input.json');
-  await writeFile(payload, JSON.stringify(asked), 'utf8');
+  await writeFile(payload, JSON.stringify(handed), 'utf8');
   const result = await deps.runner.run({
     code: RUN_CODE,
     inputs: [{ name: 'run.json', hostPath: payload }],

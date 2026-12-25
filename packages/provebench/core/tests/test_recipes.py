@@ -238,13 +238,17 @@ def test_an_embedded_atom_potential_comes_in_as_a_fitted_program(tmp_path):
                     "version": "22.8.0",
                     "settings_fine": "plane waves to 400 eV",
                     "settings_coarse": "plane waves to 340 eV",
-                    "a_eam": 3.615,
-                    "eam_err": 0.0005,
-                    "eam_cite": "LAMMPS with an embedded-atom potential",
-                    "eam_program": "LAMMPS",
-                    "eam_version": "29 Sep 2021",
-                    "eam_settings": "Cu_u3.eam, box/relax",
-                    "eam_fitted_to": "the measured lattice constant of copper",
+                    "second": [
+                        {
+                            "value": 3.615,
+                            "err": 0.0005,
+                            "cite": "LAMMPS with an embedded-atom potential",
+                            "program": "LAMMPS",
+                            "version": "29 Sep 2021",
+                            "settings": "Cu_u3.eam, box/relax",
+                            "fitted_to": "the measured lattice constant of copper",
+                        }
+                    ],
                 }
             ],
         },
@@ -280,10 +284,14 @@ def test_a_second_finite_element_program_counts_as_one(tmp_path):
                     "program": "CalculiX 2.20, second-order tetrahedra",
                     "version": "ccx 2.20",
                     "settings_coarse": "the same beam on an 8 mm mesh",
-                    "elmer_displacement_mm": 3.801747,
-                    "elmer_program": "Elmer, linear elasticity on second-order tetrahedra",
-                    "elmer_version": "ElmerSolver 26.2",
-                    "elmer_settings": "clamped at one end, mesh 5.0 mm, direct solve",
+                    "second": [
+                        {
+                            "value": 3.801747,
+                            "program": "Elmer, linear elasticity on second-order tetrahedra",
+                            "version": "ElmerSolver 26.2",
+                            "settings": "clamped at one end, mesh 5.0 mm, direct solve",
+                        }
+                    ],
                 }
             ],
         },
@@ -325,3 +333,39 @@ def test_a_beam_whose_meshes_disagree_is_sent_back(tmp_path):
             },
             str(tmp_path),
         )
+
+
+def test_every_recipe_that_wants_a_second_opinion_sets_the_exam_itself():
+    wants = [s["second_opinion_on"] for s in SPECS.values() if s.get("second_opinion_on")]
+    assert len(wants) == 2
+    for want in wants:
+        assert len(want["proofs"]) >= 3
+        assert want["not_by"], "the program that answered first may not second itself"
+        for proof in want["proofs"]:
+            # Asked in exactly the words a run asks in, so nobody can tell the exam from the job.
+            assert set(proof["input"]) == set(want["inputs"])
+            assert proof["expect"] > 0 and proof["source"]
+
+
+def test_the_exam_is_not_a_beam_the_form_suggests():
+    spec = SPECS["beam_fem"]
+    offered = {(b["length_mm"], b["width_mm"], b["height_mm"]) for b in spec["suggest"]}
+    asked = {
+        (p["input"]["length_mm"], p["input"]["width_mm"], p["input"]["height_mm"])
+        for p in spec["second_opinion_on"]["proofs"]
+    }
+    assert not offered & asked
+
+
+def test_two_other_programs_are_both_heard(tmp_path):
+    second = [
+        {"value": 3.8017, "program": "Elmer", "version": "26.2", "settings": "its own mesh"},
+        {"value": 3.8031, "program": "Aster", "version": "15", "settings": "its own mesh"},
+    ]
+    scene, _ = run_recipe(
+        {"recipe": "beam_fem", "variants": [{**BEAM, "second": second}]}, str(tmp_path)
+    )
+    said = " ".join(
+        c["source"] for c in scene["experiments"]["items"][0]["variants"][0]["compared"]
+    )
+    assert "Elmer" in said and "Aster" in said

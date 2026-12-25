@@ -26,6 +26,33 @@ from .refs import shipped
 N_A = 6.02214076e23
 FCC = math.sqrt(2)
 
+def beam_deflection(
+    length: float, width: float, height: float, force: float, stiffness: float, poisson: float
+) -> tuple[float, float]:
+    """The tip of a cantilever by both formulas: Euler-Bernoulli, and Timoshenko with shear.
+
+    N, mm and MPa go together: a millimetre comes out.
+    """
+    euler = force * length**3 / (3 * stiffness * (width * height**3 / 12))
+    shear_modulus = stiffness / (2 * (1 + poisson))
+    return euler, euler + force * length / ((5 / 6) * shear_modulus * width * height)
+
+
+def _beam_proof(name: str, length, width, height, force, stiffness, poisson) -> dict:
+    """One beam of the entry exam. The answer is worked out here, never typed in."""
+    _, known = beam_deflection(length, width, height, force, stiffness, poisson)
+    return {
+        "name": name,
+        "input": {
+            "length_mm": length, "width_mm": width, "height_mm": height,
+            "force_N": force, "E_MPa": stiffness, "nu": poisson,
+        },
+        "expect": round(known, 6),
+        "tolerance_pct": 2,
+        "source": "Timoshenko beam theory, FL³/3EI + FL/(5/6·GA)",
+    }
+
+
 #: What the app needs to draw the form, and what the bench needs to refuse a bad one.
 SPECS: dict[str, dict] = {
     "fcc_spacing": {
@@ -63,10 +90,21 @@ SPECS: dict[str, dict] = {
         "title": "First principles against the crystal",
         "field": "condensed matter",
         "solver": "gpaw",
-        # What a second opinion would have to compute. Which program that is, is nobody's
-        # business here: whoever on the machine offers this quantity is asked, and has to pass
-        # a case with a known answer first.
-        "second_opinion_on": "lattice_constant_A",
+        # What a second opinion would have to compute, and the exam it sits first. Which program
+        # that is, is nobody's business here. The bench sets the exam, not whoever brings the
+        # program: a stranger who picks his own questions has passed nothing. The three metals
+        # are filled in below from the shipped X-ray table. A density functional is right about
+        # a lattice constant to about two per cent, so asking for more than that would turn away
+        # exactly the program this recipe is missing.
+        "second_opinion_on": {
+            "quantity": "lattice_constant_A",
+            "unit": "Å",
+            "asks": "the equilibrium lattice constant of a face-centred cubic metal, the edge of "
+            "its cubic cell",
+            "inputs": {"symbol": "the chemical symbol of the metal, e.g. Al"},
+            "not_by": ["gpaw"],
+            "proofs": [],
+        },
         "about": (
             "The distance between neighbouring atoms, solved from quantum mechanics and then held "
             "against the crystal. GPAW computes the energy of the metal at five volumes and fits "
@@ -97,7 +135,28 @@ SPECS: dict[str, dict] = {
         "title": "A steel beam against the theory that built it",
         "field": "structural mechanics",
         "solver": "fem",
-        "second_opinion_on": "tip_deflection_mm",
+        "second_opinion_on": {
+            "quantity": "tip_deflection_mm",
+            "unit": "mm",
+            "asks": "how far the free end of a cantilever moves, clamped over one end face and "
+            "loaded across its height over the other, solved as a three-dimensional "
+            "linear-elastic solid",
+            "inputs": {
+                "length_mm": "length in mm, from the clamp to the free end",
+                "width_mm": "width of the section in mm",
+                "height_mm": "height of the section in mm, the direction of the load",
+                "force_N": "total load on the free end face in N",
+                "E_MPa": "Young's modulus in MPa",
+                "nu": "Poisson's ratio",
+            },
+            "not_by": ["calculix", "ccx"],
+            # Three beams no form suggests, in three materials: long, deep and flat.
+            "proofs": [
+                _beam_proof("a long steel beam, 500×25×25 mm", 500, 25, 25, 400, 210000, 0.3),
+                _beam_proof("a deep aluminium beam, 240×16×30 mm", 240, 16, 30, 900, 70000, 0.33),
+                _beam_proof("a flat titanium beam, 300×40×15 mm", 300, 40, 15, 150, 114000, 0.34),
+            ],
+        },
         "about": (
             "How far the free end of a clamped beam bends under a load at its tip. CalculiX "
             "solves the beam as a three-dimensional solid in second-order tetrahedra, on two "
@@ -165,6 +224,32 @@ SPECS: dict[str, dict] = {
         ],
     },
 }
+
+
+def _second_opinions(v, row: dict, scale: float = 1.0, err: float = 0.0) -> None:
+    """
+    Every other program that spoke about this variant, whoever they are.
+
+    They arrive in one shape, already examined: a value, an error range if the program knows
+    one, what it is, and what it was fitted to if it was. A fit says so in its source, and the
+    bench counts its agreement for nothing.
+    """
+    for got in row.get("second") or []:
+        value = _num(got, "value")
+        if value is None:
+            continue
+        program = str(got.get("program") or "a second program")
+        source = {
+            "cite": str(got.get("cite") or program),
+            "kind": "computation",
+            "program": program,
+            "version": str(got.get("version") or "unstated"),
+            "settings": str(got.get("settings") or "unstated"),
+        }
+        if str(got.get("fitted_to") or "").strip():
+            source["fitted_to"] = str(got["fitted_to"]).strip()
+        own = _num(got, "err")
+        v.computed_elsewhere(value * scale, err=(err if own is None else own) * scale, source=source)
 
 
 def _num(row: dict, key: str, default=None):
@@ -276,27 +361,8 @@ def _fcc_dft(payload: dict, bench: Bench, exp: Experiment) -> None:
                 "settings": str(row.get("settings_coarse") or "unstated"),
             },
         )
-        # A second program, with physics of a different kind: an embedded-atom potential rather
-        # than density-functional theory. It is only here when it ran, and it has to admit that
-        # it was fitted to the measured lattice constant — which is why its agreeing is worth
-        # nothing and its disagreeing is worth a look.
-        a_eam = _num(row, "a_eam")
-        if a_eam is not None:
-            v.computed_elsewhere(
-                a_eam / FCC,
-                err=(_num(row, "eam_err", 0.0) or 0.0) / FCC,
-                source={
-                    "cite": str(row.get("eam_cite") or "an embedded-atom potential"),
-                    "kind": "computation",
-                    "program": str(row.get("eam_program") or "LAMMPS"),
-                    "version": str(row.get("eam_version") or "unstated"),
-                    "settings": str(row.get("eam_settings") or "unstated"),
-                    "fitted_to": str(
-                        row.get("eam_fitted_to")
-                        or "the measured lattice constant of this metal"
-                    ),
-                },
-            )
+        # Any other program that solved this metal, by the numbers and never by name.
+        _second_opinions(v, row, scale=1 / FCC, err=grid)
 
         # What the metal weighs, from tables that were measured rather than computed.
         have = known_bulk.get(name.lower())
@@ -372,11 +438,8 @@ def _beam_fem(payload: dict, bench: Bench, exp: Experiment) -> None:
         poisson = _num(row, "nu", 0.3) or 0.3
         if not all((length, width, height, force, stiffness)):
             raise ValueError(f"{name} is missing the beam itself: length, section, load and E.")
-        # Both formulas, worked out here. N, mm and MPa go together: a millimetre comes out.
-        second_moment = width * height**3 / 12
-        euler = force * length**3 / (3 * stiffness * second_moment)
-        shear_modulus = stiffness / (2 * (1 + poisson))
-        timoshenko = euler + force * length / ((5 / 6) * shear_modulus * width * height)
+        # Both formulas, worked out here.
+        euler, timoshenko = beam_deflection(length, width, height, force, stiffness, poisson)
         # What each side is worth: the solver, how far it still moved with the mesh; the theory,
         # the order of the terms it drops, which is the square of how stubby the beam is.
         mesh_move = abs(fine - coarse)
@@ -438,22 +501,9 @@ def _beam_fem(payload: dict, bench: Bench, exp: Experiment) -> None:
                 "settings": str(row.get("settings_coarse") or "unstated"),
             },
         )
-        # A second program, if one ran: another house's solver, meshing the beam itself and
-        # solving it its own way. It is fitted to nothing, so when it agrees that is worth
-        # something — and it is still not the world agreeing.
-        other = _num(row, "elmer_displacement_mm")
-        if other is not None:
-            v.computed_elsewhere(
-                other,
-                err=mesh_move,
-                source={
-                    "cite": str(row.get("elmer_program") or "a second finite-element program"),
-                    "kind": "computation",
-                    "program": str(row.get("elmer_program") or "Elmer"),
-                    "version": str(row.get("elmer_version") or "unstated"),
-                    "settings": str(row.get("elmer_settings") or "unstated"),
-                },
-            )
+        # Any other program that solved this beam its own way. When one that is fitted to
+        # nothing agrees, that is worth something, and it is still not the world agreeing.
+        _second_opinions(v, row, err=mesh_move)
 
 
 def _fill_suggestions() -> None:
@@ -467,7 +517,27 @@ def _fill_suggestions() -> None:
         SPECS["fcc_dft"]["suggest"] = []
 
 
+def _fill_proofs() -> None:
+    """The crystal's entry exam: three metals the X-ray table holds, of three different sizes."""
+    symbols = {"aluminium": "Al", "nickel": "Ni", "silver": "Ag"}
+    try:
+        rows = {r["variant"].lower(): r for r in shipped("fcc_metals_xray.csv").rows}
+        SPECS["fcc_dft"]["second_opinion_on"]["proofs"] = [
+            {
+                "name": f"the lattice constant of {metal}",
+                "input": {"symbol": symbol},
+                "expect": float(rows[metal]["a_angstrom"]),
+                "tolerance_pct": 2.5,
+                "source": "X-ray diffraction, Kittel, Introduction to Solid State Physics, 8th ed.",
+            }
+            for metal, symbol in symbols.items()
+        ]
+    except Exception:  # no table, no exam; and nobody is admitted without one
+        SPECS["fcc_dft"]["second_opinion_on"]["proofs"] = []
+
+
 _fill_suggestions()
+_fill_proofs()
 
 RECIPES: dict[str, Callable[[dict, Bench, Experiment], None]] = {
     "fcc_spacing": _fcc_spacing,

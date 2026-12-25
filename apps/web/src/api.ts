@@ -12,6 +12,7 @@ import type {
   LabBench,
   LabExample,
   LabExperiment,
+  LabPrograms,
   LabValidation,
   RecipeSpec,
   CreateBotRequest,
@@ -560,6 +561,7 @@ export const api = {
   labExperiments: () => fetch('/api/lab/experiments').then((r) => json<LabExperiment[]>(r)),
   /** How the bench holds up, read out of the runs it has kept. */
   labValidation: () => fetch('/api/lab/validation').then((r) => json<LabValidation>(r)),
+  labPrograms: () => fetch('/api/lab/programs').then((r) => json<LabPrograms>(r)),
   runExperiment: (body: unknown) =>
     fetch('/api/lab/experiments', {
       method: 'POST',

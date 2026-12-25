@@ -651,6 +651,10 @@ const must = <T>(v: T | undefined): T => {
 
 const tail = (s: string, n = 700) => (s.length > n ? `…${s.slice(-n)}` : s).trim();
 
+/** Built here from Debian by its package names. An image from elsewhere would not come back. */
+const rebuildable = (r: { image: string; id: string; packages: string[] }) =>
+  r.image === imageTag(r.id, r.packages);
+
 export class Instruments {
   private readonly docker: Docker;
   private readonly busy = new Map<string, Promise<unknown>>();
@@ -661,6 +665,8 @@ export class Instruments {
       sandbox: SandboxService | null;
       dockerBin: string;
       docker?: Docker;
+      /** How much disk all instruments together may take; the longest unused go first. */
+      budgetBytes?: number;
     },
   ) {
     this.docker = deps.docker ?? dockerCli(deps.dockerBin);
@@ -747,6 +753,24 @@ export class Instruments {
           .join(' ') || tail(built.stderr);
       return { ok: false, reason: `Debian could not install it: ${why}` };
     }
+    const info = await this.docker(['image', 'inspect', '-f', '{{.Id}} {{.Size}}', tag]);
+    const [imageId = '', size = '0'] = info.stdout.trim().split(' ');
+    const bytes = Number(size);
+    if (bytes > MAX_IMAGE_BYTES) {
+      await this.docker(['image', 'rm', '-f', tag]);
+      return {
+        ok: false,
+        reason: `It is ${(bytes / 1e9).toFixed(1)} GB; an instrument may take ${MAX_IMAGE_BYTES / 1e9} GB. Name fewer or smaller packages.`,
+      };
+    }
+    return { ok: true, imageId, bytes, ...(await this.inside(packages, tag)) };
+  }
+
+  /** What an image holds of the packages it was made for: their versions, and where Python looks. */
+  private async inside(
+    packages: readonly string[],
+    tag: string,
+  ): Promise<{ pins: string[]; pythonPaths: string[] }> {
     const names = packages.map((p) => p.split('=')[0] ?? p);
     const q = await this.docker(
       [
@@ -768,16 +792,6 @@ export class Instruments {
       .split('\n')
       .map((l) => l.trim())
       .filter((l) => /^[a-z0-9][a-z0-9+.-]+=\S+$/.test(l));
-    const info = await this.docker(['image', 'inspect', '-f', '{{.Id}} {{.Size}}', tag]);
-    const [imageId = '', size = '0'] = info.stdout.trim().split(' ');
-    const bytes = Number(size);
-    if (bytes > MAX_IMAGE_BYTES) {
-      await this.docker(['image', 'rm', '-f', tag]);
-      return {
-        ok: false,
-        reason: `It is ${(bytes / 1e9).toFixed(1)} GB; an instrument may take ${MAX_IMAGE_BYTES / 1e9} GB. Name fewer or smaller packages.`,
-      };
-    }
     const listed = await this.docker(
       ['run', '--rm', '--network', 'none', tag, 'dpkg', '-L', ...names],
       {
@@ -785,12 +799,89 @@ export class Instruments {
       },
     );
     return {
-      ok: true,
       pins: pins.length ? pins : [...packages],
-      imageId,
-      bytes,
       pythonPaths: pythonPaths(listed.stdout),
     };
+  }
+
+  /**
+   * Takes on a program whose image is already on this machine. It gets the same record as one
+   * fetched a minute ago and no more rights; a record that is there already is left as it is.
+   */
+  async enrol(
+    ownerId: string | null,
+    p: { id: string; image: string; packages: string[]; purpose: string },
+  ): Promise<void> {
+    if (await this.get(ownerId, p.id)) return;
+    const info = await this.docker(['image', 'inspect', '-f', '{{.Id}} {{.Size}}', p.image]);
+    const [imageId = '', size = '0'] = info.stdout.trim().split(' ');
+    const { pins, pythonPaths: paths } = await this.inside(p.packages, p.image);
+    await this.deps.pool.query(
+      `INSERT INTO instruments (owner_key, id, author_bot, packages, pins, image, image_id, bytes, purpose, status, last_used, python_paths)
+       VALUES ($1, $2, 'shelf', $3, $4, $5, $6, $7, $8, 'fetched', now(), $9)
+       ON CONFLICT (owner_key, id) DO NOTHING`,
+      [
+        ownerId ?? '',
+        p.id,
+        [...p.packages].sort(),
+        pins,
+        p.image,
+        imageId,
+        Number(size) || 0,
+        p.purpose,
+        paths,
+      ],
+    );
+  }
+
+  /** It was asked something just now: the longest unused go first when room is needed. */
+  async touch(ownerId: string | null, id: string): Promise<void> {
+    await this.deps.pool.query(
+      'UPDATE instruments SET last_used = now() WHERE owner_key = $1 AND id = $2',
+      [ownerId ?? '', id],
+    );
+  }
+
+  /** Which bytes stand under its image name today; an exam passed on others is no exam. */
+  async refreshImage(ownerId: string | null, id: string): Promise<string> {
+    const inst = await this.get(ownerId, id);
+    if (!inst) return '';
+    const now = (
+      await this.docker(['image', 'inspect', '-f', '{{.Id}}', inst.image])
+    ).stdout.trim();
+    return now || inst.imageId;
+  }
+
+  /**
+   * Lets go of the longest unused programs until the rest fits the budget. Only what Debian can
+   * build again is dropped: the record stays, and the program comes back when it is asked for.
+   */
+  async makeRoom(keep: string): Promise<string[]> {
+    const budget = this.deps.budgetBytes;
+    if (!budget) return [];
+    const have = await this.docker(['images', '--format', '{{.Repository}}:{{.Tag}}']);
+    const present = new Set(have.stdout.split('\n').map((l) => l.trim()));
+    const { rows } = await this.deps.pool.query<{
+      image: string;
+      bytes: string;
+      id: string;
+      packages: string[];
+    }>(
+      `SELECT image, max(bytes) AS bytes, min(id) AS id, (array_agg(to_json(packages)))[1] AS packages
+         FROM instruments WHERE image <> '' GROUP BY image ORDER BY max(last_used)`,
+    );
+    const here = rows.filter((r) => present.has(r.image));
+    let used = here.reduce((sum, r) => sum + Number(r.bytes), 0);
+    const dropped: string[] = [];
+    for (const r of here) {
+      if (used <= budget) break;
+      if (r.image === keep || !rebuildable(r)) continue;
+      const out = await this.docker(['image', 'rm', r.image]);
+      if (out.code !== 0) continue; // a run is using it
+      used -= Number(r.bytes);
+      dropped.push(r.image);
+    }
+    return dropped;
   }
 
   /** Fetches packages from Debian into an instrument image (minutes the first time). */
@@ -828,6 +919,7 @@ export class Instruments {
           built.pythonPaths,
         ],
       );
+      await this.makeRoom(tag).catch(() => undefined);
       return { ok: true as const, instrument: view(must(rows[0])) };
     });
   }
@@ -1155,13 +1247,15 @@ export class Instruments {
 
   /** Drops the images nobody used for a while; their records stay, to be rebuilt on use. */
   async forget(days = FORGET_AFTER_DAYS): Promise<string[]> {
-    const { rows } = await this.deps.pool.query<{ image: string }>(
-      `SELECT DISTINCT image FROM instruments WHERE image <> ''
+    const { rows } = await this.deps.pool.query<{ image: string; id: string; packages: string[] }>(
+      `SELECT image, min(id) AS id, (array_agg(to_json(packages)))[1] AS packages
+         FROM instruments WHERE image <> ''
         GROUP BY image HAVING max(last_used) < now() - make_interval(days => $1)`,
       [days],
     );
     const dropped: string[] = [];
     for (const r of rows) {
+      if (!rebuildable(r)) continue;
       const out = await this.docker(['image', 'rm', r.image]);
       if (out.code === 0) dropped.push(r.image);
     }

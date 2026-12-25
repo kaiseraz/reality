@@ -530,6 +530,43 @@ export interface LabValidation {
   runs: { run: string; title: string; question: string; cases: unknown[] }[];
 }
 
+/** One case of the exam a second program sat: what it said against what was known. */
+export interface ExamCase {
+  name: string;
+  source: string;
+  expected: number;
+  got: number | null;
+  off_pct: number | null;
+  tolerance_pct: number;
+  ok: boolean;
+}
+
+/** Who may speak on the bench besides its own solvers, and what nobody can answer yet. */
+export interface LabPrograms {
+  /** Whether a model may search for programs by itself. */
+  buying: boolean;
+  needs: {
+    quantity: string;
+    asks: string;
+    unit: string;
+    status: 'open' | 'looking' | 'met';
+    note: string;
+    asked: number;
+  }[];
+  offers: {
+    id: string;
+    name: string;
+    quantity: string;
+    basis: string;
+    fittedTo: string;
+    source: string;
+    status: 'new' | 'passed' | 'failed';
+    note: string;
+    cases: ExamCase[];
+    runs: number;
+  }[];
+}
+
 /** One field of a recipe's form, as the bench itself declares it. */
 export interface RecipeField {
   key: string;
