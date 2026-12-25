@@ -21,25 +21,7 @@ import re
 
 import numpy as np
 
-from . import kernel
 from . import materials as M
-
-
-def _mesh_props(shape) -> tuple[float, np.ndarray]:
-    """Volume and centroid of the tessellated solid: signed tetrahedra from the origin."""
-    v, t, _ = kernel.tessellate(shape)
-    a, b, c = v[t[:, 0]], v[t[:, 1]], v[t[:, 2]]
-    vol = np.einsum("ij,ij->i", a, np.cross(b, c)) / 6.0
-    V = float(vol.sum())
-    cen = (vol[:, None] * (a + b + c) / 4.0).sum(axis=0) / V
-    return V, cen
-
-
-def _brep_center(shape) -> np.ndarray:
-    from build123d import CenterOf
-
-    c = shape.center(CenterOf.MASS)
-    return np.array([c.X, c.Y, c.Z])
 
 
 def _stem(name: str) -> str:
@@ -82,9 +64,11 @@ class Assembly:
             if d <= 0:
                 missing.append(p.id)
                 continue
-            V = kernel.volume(p.shape)
-            Vm, cm = _mesh_props(p.shape)
-            per[p.id] = {"m": V / 1000 * d, "mm": Vm / 1000 * d, "c": _brep_center(p.shape), "cm": cm, "group": p.group}
+            kind, at = b.kinds.of(p.shape)
+            V = kind.volume
+            Vm, cm = kind.mesh_props
+            place = lambda c, at=at: at[:3, :3] @ c + at[:3, 3]  # noqa: E731
+            per[p.id] = {"m": V / 1000 * d, "mm": Vm / 1000 * d, "c": place(kind.center), "cm": place(cm), "group": p.group}
             # Same kind of part: same name stem and material, volume within 0.5 %.
             key = next((k for k in rows if k[0] == _stem(p.name) and k[1] == p.material and abs(V - k[2]) < 5e-3 * k[2]),
                        (_stem(p.name), p.material, V))

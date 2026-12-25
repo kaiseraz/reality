@@ -85,6 +85,7 @@ class Bench:
         self.extras: dict[str, object] = {}
         self.writers: list[tuple[str, str, object]] = []
         self.notes: list[dict] = []
+        self.kinds = kernel.Kinds()  # equal solids, reckoned once
         self._live = None  # the live session, once there is one (bench.live)
 
     # ── rules and extra files ────────────────────────────────────────────────
@@ -197,7 +198,7 @@ class Bench:
         M.material(material)
         if at is not None:
             shape = shape.moved(at)
-        if not hasattr(shape, "wrapped") or kernel.volume(shape) <= 0:
+        if not hasattr(shape, "wrapped") or self.kinds.of(shape)[0].volume <= 0:
             raise ValueError(f'Part "{id}" is not a solid with volume.')
         if group not in self.groups:
             self.groups[group] = {
@@ -375,13 +376,12 @@ class Bench:
             if a.axis not in ("x", "y", "z"):
                 raise ValueError("length needs axis x, y or z.")
             k = "xyz".index(a.axis)
-            lo = min(_bbox(p.shape)[0][k] for p in parts)
-            hi = max(_bbox(p.shape)[1][k] for p in parts)
-            return hi - lo
+            boxes = [self.kinds.box(p.shape) for p in parts]
+            return max(hi[k] for _, hi in boxes) - min(lo[k] for lo, _ in boxes)
         if a.kind == "volume":
-            return sum(kernel.volume(p.shape) for p in parts)
+            return sum(self.kinds.of(p.shape)[0].volume for p in parts)
         if a.kind == "mass":
-            masses = [M.mass_g(kernel.volume(p.shape), p.material) for p in parts]
+            masses = [M.mass_g(self.kinds.of(p.shape)[0].volume, p.material) for p in parts]
             if any(m is None for m in masses):
                 raise ValueError("A part has no material with a density.")
             return float(sum(masses))
@@ -396,7 +396,7 @@ class Bench:
                 p, n = kernel.face_anchor(self._face(a.refs[0]))
                 return {"part": part, "point": p, "normal": n}
             parts = self._parts_of(a.refs)
-            lo, hi = _bbox(parts[0].shape)
+            lo, hi = self.kinds.box(parts[0].shape)
             c = (lo + hi) / 2
             return {"part": parts[0].id, "point": _r([c[0], c[1], hi[2]]), "normal": [0.0, 0.0, 1.0]}
         except Exception:  # noqa: BLE001
@@ -438,7 +438,7 @@ class Bench:
         return {
             "title": self.title,
             "parts": [
-                {"id": p.id, "group": p.group, "material": p.material, "volume_mm3": round(kernel.volume(p.shape), 3)}
+                {"id": p.id, "group": p.group, "material": p.material, "volume_mm3": round(self.kinds.of(p.shape)[0].volume, 3)}
                 for p in self.parts.values()
             ],
             "annotations": [
@@ -456,11 +456,6 @@ class Bench:
 
 def _g(x: float) -> str:
     return f"{x:.6g}"
-
-
-def _bbox(shape) -> tuple[np.ndarray, np.ndarray]:
-    bb = shape.bounding_box(optimal=True)
-    return np.array([bb.min.X, bb.min.Y, bb.min.Z]), np.array([bb.max.X, bb.max.Y, bb.max.Z])
 
 
 def _r(v) -> list[float]:

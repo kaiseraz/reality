@@ -49,20 +49,60 @@ METHOD = {
 
 
 class _Mesh:
+    """The meshes of the bundle: equal parts share one, placed by a matrix each."""
+
     def __init__(self, glb_path: str):
         scene = trimesh.load(glb_path, force="scene", process=False)
-        self.meshes: dict[str, trimesh.Trimesh] = {}
-        for node in scene.graph.nodes_geometry:
-            transform, geom = scene.graph[node]
-            m = scene.geometry[geom].copy()
-            if not np.allclose(transform, np.eye(4)):
-                m.apply_transform(transform)
-            self.meshes[node] = m
+        self.geometry = scene.geometry
+        self.nodes: dict[str, tuple[np.ndarray, str]] = {n: scene.graph[n] for n in scene.graph.nodes_geometry}
+        self._placed: dict[str, trimesh.Trimesh] = {}
+        self._closed: dict[str, tuple[float, bool]] = {}
+        self._bodies: dict[str, int] = {}
+
+    def node(self, pid: str) -> tuple[np.ndarray, str]:
+        if pid not in self.nodes:
+            raise ValueError(f'The mesh has no part "{pid}".')
+        return self.nodes[pid]
 
     def part(self, pid: str) -> trimesh.Trimesh:
-        if pid not in self.meshes:
-            raise ValueError(f'The mesh has no part "{pid}".')
-        return self.meshes[pid]
+        """A part's mesh in its place."""
+        at, geom = self.node(pid)
+        if np.allclose(at, np.eye(4)):
+            return self.geometry[geom]
+        if pid not in self._placed:
+            m = self.geometry[geom].copy()
+            m.apply_transform(at)
+            if len(self._placed) > 64:  # only the last few are asked for again
+                self._placed.clear()
+            self._placed[pid] = m
+        return self._placed[pid]
+
+    def bounds(self, pid: str) -> tuple[np.ndarray, np.ndarray]:
+        at, geom = self.node(pid)
+        v = self.geometry[geom].vertices @ at[:3, :3].T + at[:3, 3]
+        return v.min(axis=0), v.max(axis=0)
+
+    def rigid(self, pid: str) -> bool:
+        """Whether the part is only turned and moved: then the volume of its mesh is its own."""
+        r = self.node(pid)[0][:3, :3]
+        return bool(np.allclose(r @ r.T, np.eye(3), atol=1e-6) and np.linalg.det(r) > 0)
+
+    def volume(self, pid: str) -> tuple[float, bool]:
+        """Volume of the closed mesh, and whether it is closed."""
+        geom = self.node(pid)[1]
+        if not self.rigid(pid):
+            c = _closed(self.part(pid))
+            return abs(float(c.volume)), bool(c.is_watertight)
+        if geom not in self._closed:
+            c = _closed(self.geometry[geom])
+            self._closed[geom] = (abs(float(c.volume)), bool(c.is_watertight))
+        return self._closed[geom]
+
+    def bodies(self, pid: str) -> int:
+        geom = self.node(pid)[1]
+        if geom not in self._bodies:
+            self._bodies[geom] = len(_closed(self.geometry[geom]).split(only_watertight=False))
+        return self._bodies[geom]
 
 
 def _closed(m: trimesh.Trimesh) -> trimesh.Trimesh:
@@ -79,6 +119,8 @@ def _face_tris(scene: dict, mesh: _Mesh, ref: str):
     part = next((p for p in scene["parts"] if p["id"] == pid), None)
     if part is None:
         raise ValueError(f'No part "{pid}".')
+    if "faces" not in part:  # the faces of the equal part whose geometry it shares
+        part = next(p for p in scene["parts"] if p["id"] == part["like"])
     f = part["faces"][int(idx)]
     if f["count"] == 0:
         raise ValueError(f"{ref} has no triangles in the mesh.")
@@ -186,14 +228,12 @@ def measure(scene: dict, mesh: _Mesh, ann: dict) -> float:
     parts = _parts(scene, refs)
     if kind == "length":
         k = "xyz".index(ann["axis"])
-        return float(
-            max(mesh.part(p["id"]).vertices[:, k].max() for p in parts)
-            - min(mesh.part(p["id"]).vertices[:, k].min() for p in parts)
-        )
+        boxes = [mesh.bounds(p["id"]) for p in parts]
+        return float(max(hi[k] for _, hi in boxes) - min(lo[k] for lo, _ in boxes))
     if kind in ("volume", "mass"):
         total = 0.0
         for p in parts:
-            vol = abs(float(_closed(mesh.part(p["id"])).volume))
+            vol = mesh.volume(p["id"])[0]
             if kind == "mass":
                 m = M.mass_g(vol, p["material"])
                 if m is None:
@@ -203,8 +243,16 @@ def measure(scene: dict, mesh: _Mesh, ann: dict) -> float:
                 total += vol
         return total
     if kind == "count":
-        return float(sum(len(_closed(mesh.part(p["id"])).split(only_watertight=False)) for p in parts))
+        return float(sum(mesh.bodies(p["id"]) for p in parts))
     raise ValueError(kind)
+
+
+def _in_place(mesh: _Mesh, p: dict) -> bool:
+    """Whether a part's mesh fills the box the kernel measured, and is only turned and moved there."""
+    lo, hi = mesh.bounds(p["id"])
+    a, b = np.array(p["bounds"]["min"]), np.array(p["bounds"]["max"])
+    tol = 0.05 + 2e-3 * float(np.linalg.norm(b - a))
+    return mesh.rigid(p["id"]) and bool(np.all(np.abs(lo - a) <= tol) and np.all(np.abs(hi - b) <= tol))
 
 
 def _agree(kind: str, a: float, b: float) -> bool:
@@ -224,19 +272,26 @@ def verify_bundle(out_dir: str) -> dict:
 
     items = [i for i in scene["checks"]["items"] if not i["id"].startswith(("mesh_", "ann_", "rule_"))]
 
+    equal: dict[str, list[dict]] = {}
     for p in scene["parts"]:
-        closed = _closed(mesh.part(p["id"]))
-        vol = abs(float(closed.volume))
+        equal.setdefault(p.get("like", p["id"]), []).append(p)
+    for first, same in equal.items():
+        p = same[0]
+        vol, closed = mesh.volume(first)
         agree = _agree("volume", p["volume_mm3"], vol)
+        # Equal parts share one mesh, so what is left to check of each is where it is.
+        astray = [q["id"] for q in same if not _in_place(mesh, q)]
         items.append(
             {
                 "id": f"mesh_{p['id']}",
-                "title": f"{p['name']}: closed mesh, volume recomputed",
-                "ok": bool(closed.is_watertight and agree),
-                "method": "mesh volume (divergence theorem) against the kernel's volume",
+                "title": f"{p['name']}: closed mesh, volume recomputed"
+                + (f", {len(same)} equal parts each in its place" if len(same) > 1 else ""),
+                "ok": bool(closed and agree and not astray),
+                "method": "mesh volume (divergence theorem) and the box of each part's mesh, against the kernel's",
                 "detail": f"kernel {p['volume_mm3']:.4g} mm³, mesh {vol:.4g} mm³"
-                + ("" if closed.is_watertight else ", mesh is not closed"),
-                "refs": [p["id"]],
+                + ("" if closed else ", mesh is not closed")
+                + (f"; not where the kernel has it: {', '.join(astray[:20])}" if astray else ""),
+                "refs": astray or [q["id"] for q in same],
             }
         )
 

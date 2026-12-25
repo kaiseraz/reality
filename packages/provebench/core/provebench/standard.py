@@ -17,6 +17,7 @@ nominal diameter, which the name says.
 
 from __future__ import annotations
 
+import functools
 import math
 
 import numpy as np
@@ -46,6 +47,20 @@ def _d(size: str) -> float:
 def _named(h: History, name: str, material: str) -> History:
     h.name, h.material = name, material
     return h
+
+
+def _once(make):
+    """A bought part is one solid, however often it is asked for: a thousand equal screws are one screw, placed."""
+    kept = functools.lru_cache(maxsize=512)(make)
+
+    @functools.wraps(make)
+    def get(*args, **kw):
+        h = kept(*args, **kw)
+        own = History(h.name, h.material)  # steps the caller adds are his own
+        own.steps = list(h.steps)
+        return own
+
+    return get
 
 
 def _hexagon(s: float):
@@ -89,6 +104,7 @@ def radial_points(radius: float, n: int, z: float, start: float = 0.0) -> list[t
 # ── fasteners ────────────────────────────────────────────────────────────────
 
 
+@_once
 def socket_screw(size: str, length: float) -> History:
     """ISO 4762 socket head cap screw: head on z = 0..k, shank down to z = -length."""
     from build123d import Circle, Plane
@@ -102,6 +118,7 @@ def socket_screw(size: str, length: float) -> History:
     return _named(h, f"Socket head cap screw ISO 4762 {size}×{length:g}", "stainless")
 
 
+@_once
 def hex_bolt(size: str, length: float) -> History:
     """ISO 4017 hex head screw: head on z = 0..k, shank down to z = -length."""
     from build123d import Circle, Plane
@@ -114,6 +131,7 @@ def hex_bolt(size: str, length: float) -> History:
     return _named(h, f"Hex head screw ISO 4017 {size}×{length:g}", "stainless")
 
 
+@_once
 def hex_nut(size: str) -> History:
     """ISO 4032 hex nut on z = 0..m."""
     from build123d import Circle, Plane
@@ -126,6 +144,7 @@ def hex_nut(size: str) -> History:
     return _named(h, f"Hex nut ISO 4032 {size}", "stainless")
 
 
+@_once
 def washer(size: str) -> History:
     """ISO 7089 plain washer on z = 0..h."""
     from build123d import Circle, Plane
@@ -137,6 +156,7 @@ def washer(size: str) -> History:
     return _named(h, f"Washer ISO 7089 {size}", "stainless")
 
 
+@_once
 def rivet(d: float, length: float) -> History:
     """A dome head rivet: dome on z = 0.., shank down to z = -length."""
     from build123d import Axis, Circle, Plane, Polyline, make_face, revolve
@@ -150,6 +170,7 @@ def rivet(d: float, length: float) -> History:
     return _named(h, f"Dome head rivet Ø{d:g}×{length:g}", "aluminium")
 
 
+@_once
 def eyebolt(size: str) -> History:
     """DIN 580 style lifting eye: ring above z = 0, shank down."""
     from build123d import Circle, Plane, Pos, Rot, Torus
@@ -163,6 +184,7 @@ def eyebolt(size: str) -> History:
     return _named(h, f"Eyebolt {size}", "stainless")
 
 
+@_once
 def standoff(size: str, length: float, s: float | None = None) -> History:
     """A hex standoff, threaded through: z = 0..length."""
     from build123d import Circle, Plane
@@ -216,6 +238,7 @@ def fasten(bench, prefix: str, points: list, axis=(0, 0, 1), *, size: str = "M5"
 # ── seals, flanges, tubes ────────────────────────────────────────────────────
 
 
+@_once
 def o_ring(inner_d: float, cs: float) -> History:
     """An O-ring (ISO 3601 sizes are inner diameter × cross-section), lying on z = 0."""
     from build123d import Axis, Circle, Plane, Pos, revolve
@@ -262,6 +285,7 @@ def tube(points: list, od: float, wall: float, bend_radius: float | None = None,
     return _named(h, name, material)
 
 
+@_once
 def tube_nut(tube_od: float) -> History:
     """A tube nut (AN/JIC style) on z = 0..length."""
     from build123d import Circle, Plane
@@ -275,6 +299,7 @@ def tube_nut(tube_od: float) -> History:
     return _named(h, f"Tube nut for Ø{tube_od:g} tube", "stainless")
 
 
+@_once
 def clamp(tube_od: float, width: float = 10.0, t: float = 1.2, hole: float = 5.3) -> History:
     """A P-clip: a band around the tube and a tab with a hole, tube along Z, tab towards -X."""
     from build123d import Box, Circle, Plane, Pos
@@ -288,6 +313,7 @@ def clamp(tube_od: float, width: float = 10.0, t: float = 1.2, hole: float = 5.3
     return _named(h, f"P-clip for Ø{tube_od:g} tube", "stainless")
 
 
+@_once
 def ball_valve(port: float, length: float, *, name: str | None = None, material: str = "stainless") -> History:
     """A two-way ball valve along X centred on the origin: body, bore, end ports, stem boss, stem."""
     from build123d import Box, Circle, Cylinder, Plane, Pos, Rot
@@ -305,6 +331,7 @@ def ball_valve(port: float, length: float, *, name: str | None = None, material:
     return _named(h, name or f"Ball valve, {port:g} mm bore", material)
 
 
+@_once
 def check_valve(port: float, length: float) -> History:
     """An inline check valve along X: hex body, two threaded ends, bore."""
     from build123d import Circle, Plane
@@ -317,6 +344,7 @@ def check_valve(port: float, length: float) -> History:
     return _named(h, f"Check valve, {port:g} mm bore", "stainless")
 
 
+@_once
 def regulator(port: float) -> History:
     """A pressure regulator: body block, bonnet, ports along X."""
     from build123d import Box, Circle, Plane
@@ -331,6 +359,7 @@ def regulator(port: float) -> History:
     return _named(h, f"Pressure regulator, {port:g} mm ports", "brass")
 
 
+@_once
 def pressure_sensor(port: float = 6.0) -> History:
     """A pressure transducer on z = 0 upwards: port, hex, body, connector."""
     from build123d import Circle, Plane
@@ -344,7 +373,5 @@ def pressure_sensor(port: float = 6.0) -> History:
 
 
 def _sum(items):
-    out = items[0]
-    for x in items[1:]:
-        out = out + x
-    return out
+    """Shapes joined in one operation (one by one takes minutes for hundreds of holes)."""
+    return items[0] + list(items[1:]) if len(items) > 1 else items[0]

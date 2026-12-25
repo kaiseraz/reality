@@ -34,6 +34,7 @@ from .drawing import _esc, text_width, write_pdf_pages
 ROWS_PER_SHEET = 26
 STRUCTURE_LINES = 2 * 46  # lines of the product structure per sheet, in two columns
 STEPS_PER_SHEET = 6  # making steps of a part per sheet, in a 3 × 2 grid
+SPECK = 1 / 250  # of the whole view: smaller is not drawn in it
 ISO = (1.0, -1.0, 0.8)
 FIT_SCALES = sorted(set(SCALES + [0.125, 0.0667, 0.05, 0.04, 0.025, 0.02, 0.0125, 0.01]), reverse=True)
 
@@ -331,17 +332,37 @@ class BuildPlan:
         moved = [s.moved(Location(tuple(float(x) for x in off))) if np.any(off) else s for s, off in shapes_offsets]
         return _project_mesh(Compound(children=moved), view, self.center)
 
+    def _drawn(self, ids, keep=()) -> list:
+        """
+        The parts worth drawing in a view of all of these: one under a 250th of the whole would be a
+        speck of a millimetre on the sheet, and a vehicle has thousands. `keep` is drawn whatever its size.
+        """
+        ids, keep = list(ids), set(keep)
+        if not ids:
+            return ids
+        parts = self.bench.parts
+        lo, hi = _bbox_all([parts[p].shape for p in ids])
+        least = SPECK * float(np.linalg.norm(hi - lo))
+
+        def size(p):
+            a, b = _bbox_all([parts[p].shape])
+            return float(np.linalg.norm(b - a))
+
+        return [p for p in ids if p in keep or size(p) >= least]
+
     def _cover(self, data, steps, bom_sheets, n_draw, n_make=0, n_struct=0) -> Sheet:
         sh = Sheet("cover", "Cover", self.size)
         x0, y0, x1, y1 = self._frame(sh)
         split = x0 + (x1 - x0) * 0.58
         view = self._view()
-        polys = self._project([(p.shape, np.zeros(3)) for p in self.bench.parts.values()], view)
+        drawn = self._drawn(self.bench.parts)
+        polys = self._project([(self.bench.parts[p].shape, np.zeros(3)) for p in drawn], view)
+        specks = len(self.bench.parts) - len(drawn)
         s, to = self._fit(polys, (x0, y0 + 6, split, y1))
         g = sh.group("view:assembly")
         for poly in polys:
             g.path([to(*p) for p in poly], "thin")
-        g.text((x0 + split) / 2, y1 - 2, f"Assembled (isometric, scale {_scale_text(s)})", 2.8, "middle", color="#333")
+        g.text((x0 + split) / 2, y1 - 2, f"Assembled (isometric, scale {_scale_text(s)}{_left_out(specks)})", 2.8, "middle", color="#333")
         t = sh.group("cover-text")
         x = split + 10
         t.text(x, y0 + 16, _short(self.title.upper(), 34), 8.0, bold=True)
@@ -479,7 +500,8 @@ class BuildPlan:
         else:
             ctx = []
         old = self._project([(parts[p].shape, np.zeros(3)) for p in ctx], view)
-        new = self._project([(parts[p].shape, o) for p, o in off.items()], view)
+        drawn = self._drawn(off, keep=step["parts"])
+        new = self._project([(parts[p].shape, off[p]) for p in drawn], view)
         s, to = self._fit(old + new, (x0 + 4, y0 + 8, split - 8, y1 - 8))
         g = sh.group("view:before")
         for poly in old:
@@ -566,7 +588,8 @@ class BuildPlan:
             yy += 5
             for c in step["joins"]:
                 gc = self.bench.groups[c]
-                n_parts = sum(1 for p in parts.values() if p.group in set(self.bench.subtree(c)))
+                inside = set(self.bench.subtree(c))
+                n_parts = sum(1 for p in parts.values() if p.group in inside)
                 t.text(x + 2, yy, f"{_short(gc['name'], 34)} ({n_parts} parts)", 2.8)
                 yy += 5.5
         yy += 4
@@ -577,7 +600,7 @@ class BuildPlan:
             for line in _wrap(note, x1 - x - 2, 2.6, 2):
                 t.text(x, yy, line, 2.6, color="#333")
                 yy += 4.2
-        t.text((x0 + split) / 2, y1 - 2, f"Isometric, scale {_scale_text(s)}", 2.6, "middle", color="#333")
+        t.text((x0 + split) / 2, y1 - 2, f"Isometric, scale {_scale_text(s)}{_left_out(len(off) - len(drawn))}", 2.6, "middle", color="#333")
         return sh
 
     def _drawing(self, r, sheet_text: str) -> tuple[Drawing | None, str]:
@@ -746,6 +769,10 @@ def _size_claim(x) -> float:
     """A size to two decimals, or to one where it lies on the edge of rounding (79.175 is not 79.18)."""
     x = float(x)
     return round(x, 2) if abs(round(x, 2) - x) < 0.004 else round(x, 1)
+
+
+def _left_out(n: int) -> str:
+    return f"; {n} parts too small to show at this scale" if n else ""
 
 
 def _bbox_all(shapes) -> tuple[np.ndarray, np.ndarray]:

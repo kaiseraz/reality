@@ -17,6 +17,7 @@ from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
+from OCP.BRepTools import BRepTools
 from OCP.GeomAbs import (
     GeomAbs_BSplineSurface,
     GeomAbs_Cone,
@@ -32,6 +33,7 @@ from OCP.TopLoc import TopLoc_Location
 
 LINEAR_DEFLECTION = 0.01  # mm
 ANGULAR_DEFLECTION = 0.2  # rad
+MESH_VOLUME = 0.004  # a mesh whose volume is further off than this is made finer
 
 _TYPES = {
     GeomAbs_Plane: "plane",
@@ -188,17 +190,19 @@ def common_volume(a, b) -> float:
 _MESH_LOCK = threading.RLock()
 
 
-def tessellate(shape) -> tuple[np.ndarray, np.ndarray, list[dict]]:
+def tessellate(shape, angular: float = ANGULAR_DEFLECTION) -> tuple[np.ndarray, np.ndarray, list[dict]]:
     """
     Mesh the whole solid at once (so neighbouring faces share their edge points), then read
     it face by face: triangles are ordered by face, and each face records its range.
     """
     with _MESH_LOCK:
-        return _tessellate(shape)
+        return _tessellate(shape, angular)
 
 
-def _tessellate(shape) -> tuple[np.ndarray, np.ndarray, list[dict]]:
-    BRepMesh_IncrementalMesh(shape.wrapped, LINEAR_DEFLECTION, False, ANGULAR_DEFLECTION, True)
+def _tessellate(shape, angular: float) -> tuple[np.ndarray, np.ndarray, list[dict]]:
+    if angular != ANGULAR_DEFLECTION:
+        BRepTools.Clean_s(shape.wrapped)  # else the coarser mesh it has is kept
+    BRepMesh_IncrementalMesh(shape.wrapped, LINEAR_DEFLECTION, False, angular, True)
     vertices: list[np.ndarray] = []
     triangles: list[np.ndarray] = []
     faces: list[dict] = []
@@ -230,3 +234,172 @@ def _tessellate(shape) -> tuple[np.ndarray, np.ndarray, list[dict]]:
 def is_valid(shape) -> bool:
     v = shape.is_valid
     return bool(v() if callable(v) else v)
+
+
+# ── equal parts, reckoned once ───────────────────────────────────────────────
+
+
+def _mesh_props(v: np.ndarray, t: np.ndarray) -> tuple[float, np.ndarray]:
+    """Volume and centroid of a closed mesh: signed tetrahedra from its middle."""
+    if not len(t):
+        return 0.0, np.zeros(3)
+    o = v.mean(axis=0)
+    a, b, c = v[t[:, 0]] - o, v[t[:, 1]] - o, v[t[:, 2]] - o
+    vol = np.einsum("ij,ij->i", a, np.cross(b, c)) / 6.0
+    total = float(vol.sum())
+    return total, o + (vol[:, None] * (a + b + c) / 4.0).sum(axis=0) / (total or 1.0)
+
+
+class Kind:
+    """
+    One solid, wherever it is placed. A rocket has thousands of screws but a few dozen kinds of
+    them: mesh, volume, centre and validity belong to the solid and are found once, here in its own
+    place; only its box depends on how it is turned.
+    """
+
+    def __init__(self, shape):
+        self.shape = shape  # at its own origin
+        self.boxes: dict = {}
+        self._done: dict = {}
+
+    def _once(self, what, make):
+        if what not in self._done:
+            self._done[what] = make()
+        return self._done[what]
+
+    @property
+    def mesh(self):
+        """
+        Vertices, triangles and the faces' triangle ranges. Where the triangles cut the corners of a
+        thin turned wall (a nozzle, a dome) so far that its volume is off, they are made finer.
+        """
+
+        def make():
+            m = tessellate(self.shape)
+            for angular in (ANGULAR_DEFLECTION / 2, ANGULAR_DEFLECTION / 4):
+                if abs(_mesh_props(m[0], m[1])[0] - self.volume) <= MESH_VOLUME * self.volume:
+                    break
+                m = tessellate(self.shape, angular)
+            return m
+
+        return self._once("mesh", make)
+
+    @property
+    def volume(self) -> float:
+        return self._once("volume", lambda: volume(self.shape))
+
+    @property
+    def valid(self) -> bool:
+        return self._once("valid", lambda: is_valid(self.shape))
+
+    @property
+    def faces(self) -> int:
+        return self._once("faces", lambda: len(self.shape.faces()))
+
+    @property
+    def center(self) -> np.ndarray:
+        """The B-rep's centre of mass."""
+
+        def make():
+            props = GProp_GProps()
+            BRepGProp.VolumeProperties_s(self.shape.wrapped, props)
+            return _xyz(props.CentreOfMass())
+
+        return self._once("center", make)
+
+    @property
+    def mesh_props(self) -> tuple[float, np.ndarray]:
+        """Volume and centroid of the mesh."""
+        return self._once("mesh_props", lambda: _mesh_props(*self.mesh[:2]))
+
+    def box(self, at: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The tight box of the solid placed by the 4×4 matrix `at`: found once per way it is turned."""
+        key = tuple(np.round(at[:3, :3], 9).ravel() + 0.0)
+        if key not in self.boxes:
+            turned = _turned(self.shape, at)
+            bb = turned.bounding_box(optimal=True)
+            self.boxes[key] = (np.array([bb.min.X, bb.min.Y, bb.min.Z]), np.array([bb.max.X, bb.max.Y, bb.max.Z]))
+        lo, hi = self.boxes[key]
+        return lo + at[:3, 3], hi + at[:3, 3]
+
+
+class Kinds:
+    """The kinds of solid on a bench. Two parts are of one kind when they are the same solid, placed twice."""
+
+    def __init__(self):
+        self._kinds: dict = {}
+
+    def of(self, shape) -> tuple[Kind, np.ndarray]:
+        """The kind of a placed solid and where it is placed (a 4×4 matrix)."""
+        w = shape.wrapped
+        at = placement(w)
+        rigid = abs(np.linalg.det(at[:3, :3]) - 1.0) < 1e-9
+        # The kernel's own object for the solid is the key; kept here, it cannot be reused for another.
+        key = (w.TShape(), int(w.Orientation()), None if rigid else tuple(at.ravel()))
+        kind = self._kinds.get(key)
+        if kind is None:
+            kind = self._kinds[key] = Kind(_unplaced(shape) if rigid else shape)
+        return kind, at if rigid else np.eye(4)
+
+    def box(self, shape) -> tuple[np.ndarray, np.ndarray]:
+        kind, at = self.of(shape)
+        return kind.box(at)
+
+
+def placement(w) -> np.ndarray:
+    """Where a kernel shape is placed, as a 4×4 matrix."""
+    t = w.Location().Transformation()
+    m = np.eye(4)
+    for r in range(3):
+        for c in range(4):
+            m[r, c] = t.Value(r + 1, c + 1)
+    return m
+
+
+def _wrap(w):
+    from build123d import Compound, Solid
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopoDS import TopoDS
+
+    return Solid(TopoDS.Solid(w)) if w.ShapeType() == TopAbs_SOLID else Compound(TopoDS.Compound(w))
+
+
+def _unplaced(shape):
+    from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_SOLID
+
+    w = shape.wrapped
+    if w.Location().IsIdentity() or w.ShapeType() not in (TopAbs_SOLID, TopAbs_COMPOUND):
+        return shape if w.Location().IsIdentity() else shape.moved(shape.location.inverse())
+    return _wrap(w.Located(TopLoc_Location()))
+
+
+def _turned(shape, at: np.ndarray):
+    """The solid turned as `at` turns it, but not moved."""
+    from OCP.gp import gp_Trsf
+
+    r = at[:3, :3]
+    if np.allclose(r, np.eye(3), atol=1e-12):
+        return shape
+    t = gp_Trsf()
+    t.SetValues(*[float(x) for row in range(3) for x in (*r[row], 0.0)])
+    return _wrap(shape.wrapped.Moved(TopLoc_Location(t)))
+
+
+def common_volume_many(a, others: list) -> float | None:
+    """The volume `a` shares with all the others together, in one operation; None when it did not work."""
+    from OCP.collections import List_TopoDS_Shape
+
+    args, tools = List_TopoDS_Shape(), List_TopoDS_Shape()
+    args.Append(a.wrapped)
+    for o in others:
+        tools.Append(o.wrapped)
+    op = BRepAlgoAPI_Common()
+    op.SetArguments(args)
+    op.SetTools(tools)
+    op.SetRunParallel(True)
+    op.Build()
+    if not op.IsDone():
+        return None
+    props = GProp_GProps()
+    BRepGProp.VolumeProperties_s(op.Shape(), props)
+    return float(props.Mass())

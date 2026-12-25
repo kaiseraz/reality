@@ -26,6 +26,8 @@ export interface PartJson {
   valid?: boolean;
   bounds: Box3Json;
   faces: FaceRange[];
+  /** An equal part whose mesh and faces this one shares, placed elsewhere. */
+  like?: string;
   explode?: { dir: Vec3; distance: number; order?: number };
 }
 
@@ -137,7 +139,7 @@ export interface SceneJson {
   generator?: string;
   files: { glb?: string; step?: string; checks?: string; extra?: { label: string; file: string }[] };
   bounds?: Box3Json;
-  groups: { id: string; name: string; color: string }[];
+  groups: { id: string; name: string; color: string; parent?: string }[];
   parts: PartJson[];
   annotations: AnnotationJson[];
   checks: {

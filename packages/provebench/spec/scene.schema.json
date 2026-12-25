@@ -104,11 +104,26 @@
           "name",
           "group",
           "material",
-          "faces",
           "bounds",
           "volume_mm3"
         ],
+        "oneOf": [
+          {
+            "required": [
+              "faces"
+            ]
+          },
+          {
+            "required": [
+              "like"
+            ]
+          }
+        ],
         "properties": {
+          "like": {
+            "type": "string",
+            "description": "An equal part placed elsewhere: this one shares its mesh (the glb node has its own matrix) and its faces."
+          },
           "id": {
             "type": "string",
             "pattern": "^[a-z0-9_\\-]+$"

@@ -22,15 +22,11 @@ import numpy as np
 from . import kernel
 from .bench import Bench
 
-# A bench shows parts one by one up to here; past it, parts of one name are shown together, so a
-# fan with 22 identical blades stays one thing to look at.
-ONE_BY_ONE = 200
-# Up to this many solids the volume is measured on the drawn mesh as well; a bigger model would
-# spend minutes on triangles nobody asked for.
-MESH_CHECK = 120
-# More solids than this and the bench does not read the model at all: writing a bundle of them
-# takes many minutes, which is no way to open a result. The result keeps its own view and files.
-READ_LIMIT = 400
+# What a model costs to read is its different solids, not how often each is placed: a rocket with
+# thousands of equal screws is quick, thousands of solids each of its own shape take many minutes,
+# which is no way to open a result. Past these the result keeps its own view and files.
+DIFFERENT_LIMIT = 400
+READ_LIMIT = 20_000
 
 
 # ── solids out of a STEP file ───────────────────────────────────────────────
@@ -61,15 +57,6 @@ def _base(label: str) -> str:
     return name or "part"
 
 
-def _mesh_volume(shape) -> float:
-    """The volume of the triangle mesh, by the divergence theorem: a method of its own."""
-    verts, tris, _ = kernel.tessellate(shape)
-    if len(tris) == 0:
-        return 0.0
-    a, b, c = verts[tris[:, 0]], verts[tris[:, 1]], verts[tris[:, 2]]
-    return float(np.sum(np.einsum("ij,ij->i", a, np.cross(b, c))) / 6.0)
-
-
 def _bbox(shape) -> tuple[np.ndarray, np.ndarray]:
     bb = shape.bounding_box()
     return np.array([bb.min.X, bb.min.Y, bb.min.Z]), np.array([bb.max.X, bb.max.Y, bb.max.Z])
@@ -91,18 +78,22 @@ def bench_from_step(bench: Bench, path: str, *, material: str = "generic", group
             f'"{os.path.basename(path)}" has {len(leaves)} solids; this bench reads up to '
             f"{READ_LIMIT} of them. Its own files are still here to take away."
         )
+    kinds = [bench.kinds.of(solid)[0] for _, solid, _ in leaves]
+    different = len({id(k) for k in kinds})
+    if different > DIFFERENT_LIMIT:
+        raise ValueError(
+            f'"{os.path.basename(path)}" has {different} different solids; this bench reads up to '
+            f"{DIFFERENT_LIMIT} of them (equal ones, placed often, count once). Its own files are still here to take away."
+        )
 
     rows: dict[str, list] = {}
     for label, solid, _ in leaves:
         rows.setdefault(_base(label), []).append(solid)
-    one_by_one = len(leaves) <= ONE_BY_ONE
 
     used: set[str] = set()
     for name, solids in rows.items():
-        parts = [(f"{name}_{i + 1}" if len(solids) > 1 else name, [s]) for i, s in enumerate(solids)]
-        if not one_by_one:
-            parts = [(name, solids)]
-        for pid, group_solids in parts:
+        for i, solid in enumerate(solids):
+            pid = f"{name}_{i + 1}" if len(solids) > 1 else name
             base_id = re.sub(r"[^a-z0-9_-]+", "_", pid.lower()).strip("_") or "part"
             pid = base_id
             n = 2
@@ -110,15 +101,13 @@ def bench_from_step(bench: Bench, path: str, *, material: str = "generic", group
                 pid = f"{base_id}_{n}"
                 n += 1
             used.add(pid)
-            body = group_solids[0] if len(group_solids) == 1 else Compound(children=list(group_solids))
-            count = "" if len(group_solids) == 1 else f"{len(group_solids)} equal parts of this name, shown together"
-            bench.add(pid, body, name=name.replace("_", " "), group=group, material=material, description=count)
+            bench.add(pid, solid, name=name.replace("_", " "), group=group, material=material)
 
     # The whole thing, measured twice. The box it fills: once as the kernel's bounding box, once
     # from the corner points of the solids themselves. Both are cheap on any size of model.
     whole = Compound(children=[solid for _, solid, _ in leaves]) if len(leaves) > 1 else leaves[0][1]
     lo, hi = _bbox(whole)
-    corners = np.array([v for _, solid, _ in leaves for pair in (_bbox(solid),) for v in pair])
+    corners = np.array([v for _, solid, _ in leaves for v in bench.kinds.box(solid)])
     own_lo, own_hi = corners.min(axis=0), corners.max(axis=0)
     for i, axis in enumerate("xyz"):
         bench.twice(
@@ -137,7 +126,7 @@ def bench_from_step(bench: Bench, path: str, *, material: str = "generic", group
         "volume_parts",
         "Volume of all the solids",
         total,
-        sum(kernel.volume(solid) for _, solid, _ in leaves),
+        sum(k.volume for k in kinds),
         method_a="the volume of the model as one shape",
         method_b="every solid measured on its own and added up",
         unit="mm³",
@@ -147,26 +136,19 @@ def bench_from_step(bench: Bench, path: str, *, material: str = "generic", group
         "file": os.path.basename(path),
         "solids": len(leaves),
         "rows": {name: len(solids) for name, solids in rows.items()},
-        "one_by_one": one_by_one,
+        "different": different,
     }
-    # A third way, on the triangles that are drawn — but tessellating a big assembly costs minutes,
-    # so past that size it is left out and said to be left out.
-    if len(leaves) <= MESH_CHECK:
-        bench.twice(
-            "volume_mesh",
-            "Volume again, from the mesh that is drawn",
-            total,
-            abs(_mesh_volume(whole)),
-            method_a="the kernel's own volume of the solids",
-            method_b="the divergence theorem over the triangles of the mesh",
-            unit="mm³",
-            rel=2e-2,
-        )
-    else:
-        read["not_judged"] = (
-            f"The volume is not measured on the mesh as well: {len(leaves)} solids are more than "
-            f"the {MESH_CHECK} this bench tessellates a second time."
-        )
+    # A third way, on the triangles that are drawn.
+    bench.twice(
+        "volume_mesh",
+        "Volume again, from the mesh that is drawn",
+        total,
+        abs(sum(k.mesh_props[0] for k in kinds)),
+        method_a="the kernel's own volume of the solids",
+        method_b="the divergence theorem over the triangles of the mesh",
+        unit="mm³",
+        rel=2e-2,
+    )
     return read
 
 

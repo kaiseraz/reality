@@ -3,6 +3,8 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { bendGeometry, foldState } from './flex.ts';
 import { Look, edgeLight, partPalette, smoothNormals, surface } from './look.ts';
+import { CROWD, Crowd, HANDFUL, coarse, shadowOnly, triangles } from './crowd.ts';
+import { PartsTree } from './parts.ts';
 import { Tour } from './studio.ts';
 import { DrawingPanel } from './drawing.ts';
 import { addArtwork, copperKeys } from './pcb.ts';
@@ -27,13 +29,27 @@ export interface ViewerOptions {
   theme?: 'light' | 'dark';
 }
 
+/** Triangles in a model from which on shadows are drawn from simpler shapes. */
+const HEAVY = 1_000_000;
+const WHITE = new THREE.Color(0xffffff);
+
 type ViewName = 'iso' | 'top' | 'bottom' | 'front' | 'back' | 'left' | 'right';
 
 interface PartView {
   json: PartJson;
   mesh: THREE.Mesh;
-  cap: THREE.Mesh;
-  edges: THREE.LineSegments;
+  /** Absent for a part drawn with its equals (crowd.ts). */
+  cap?: THREE.Mesh;
+  edges?: THREE.LineSegments;
+  /** What its shadow is drawn from, in a heavy model. */
+  shade?: THREE.Mesh;
+  capColor: THREE.Color;
+  /** Where its mesh lies in the assembled model: equal parts share one mesh. */
+  base: THREE.Matrix4;
+  /** How far it has moved from there: exploded, folded, arriving. */
+  move: THREE.Matrix4;
+  /** How big it is (mm), corner to corner. */
+  size: number;
   material: THREE.MeshStandardMaterial;
   offset: THREE.Vector3;
   visible: boolean;
@@ -163,6 +179,8 @@ export class ProvebenchViewer {
   private model = new THREE.Group();
   private grid?: THREE.GridHelper;
   private parts = new Map<string, PartView>();
+  private crowds: Crowd[] = [];
+  private tree?: PartsTree;
   private labels: LabelView[] = [];
   private highlights: THREE.Object3D[] = [];
   private clip = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
@@ -408,10 +426,14 @@ export class ProvebenchViewer {
       }
       p.mesh.geometry.dispose();
       p.material.dispose();
-      p.edges.geometry.dispose();
-      (p.edges.material as THREE.Material).dispose();
-      (p.cap.material as THREE.Material).dispose();
+      p.edges?.geometry.dispose();
+      (p.edges?.material as THREE.Material | undefined)?.dispose();
+      p.shade?.geometry.dispose();
+      (p.shade?.material as THREE.Material | undefined)?.dispose();
+      (p.cap?.material as THREE.Material | undefined)?.dispose();
     }
+    for (const c of this.crowds) c.dispose();
+    this.crowds = [];
     this.model.clear();
     this.parts.clear();
     this.labels = [];
@@ -429,28 +451,80 @@ export class ProvebenchViewer {
         byName.set(name, o as THREE.Mesh);
       }
     });
+    // Equal parts share a mesh; many of them are drawn together. A board's parts carry artwork of
+    // their own, so there each stays by itself.
+    const byId = new Map(scene.parts.map((p) => [p.id, p]));
+    const uses = new Map<THREE.BufferGeometry, number>();
+    for (const part of scene.parts) {
+      if (part.like) part.faces = byId.get(part.like)?.faces ?? [];
+      const g = byName.get(part.id)?.geometry;
+      if (g) uses.set(g, (uses.get(g) ?? 0) + 1);
+    }
+    const alone = !!(scene.pcb || scene.flex);
+    let load = 0;
+    for (const [g, n] of uses) load += triangles(g) * n;
+    const shade = (g: THREE.BufferGeometry) => (!alone && load > HEAVY && triangles(g) > 6000 ? coarse(g, 48) : undefined);
+    const crowds = new Map<string, PartView[]>();
+    const whole = scene.bounds ? new THREE.Vector3(...scene.bounds.min).distanceTo(new THREE.Vector3(...scene.bounds.max)) : 0;
     for (const part of scene.parts) {
       const src = byName.get(part.id);
       if (!src) continue;
-      const geometry = src.geometry.clone();
-      geometry.applyMatrix4(src.matrixWorld);
-      if (!geometry.getAttribute('normal')) smoothNormals(geometry);
+      const together = !alone && uses.get(src.geometry)! >= CROWD;
+      if (!src.geometry.getAttribute('normal')) smoothNormals(src.geometry); // once for all that share it
+      const geometry = together ? src.geometry : src.geometry.clone();
+      if (!together) geometry.applyMatrix4(src.matrixWorld);
       const material = surface(part, new THREE.Color(part.color ?? '#b4bcc8'), geometry, this.clip, this.look.lite);
       const mesh = new THREE.Mesh(geometry, material);
       mesh.name = part.id;
       mesh.userData.part = part.id;
       mesh.matrixAutoUpdate = false;
       mesh.castShadow = mesh.receiveShadow = true;
-      const cap = new THREE.Mesh(
+      const view: PartView = {
+        json: part,
+        mesh,
+        material,
+        capColor: new THREE.Color(),
+        base: together ? src.matrixWorld.clone() : new THREE.Matrix4(),
+        move: new THREE.Matrix4(),
+        size: new THREE.Vector3(...part.bounds.min).distanceTo(new THREE.Vector3(...part.bounds.max)),
+        offset: new THREE.Vector3(),
+        visible: true,
+        fold: new THREE.Matrix4(),
+      };
+      this.parts.set(part.id, view);
+      if (together) {
+        const key = `${geometry.id} ${part.material} ${part.color ?? ''}`;
+        if (!crowds.has(key)) crowds.set(key, []);
+        crowds.get(key)!.push(view);
+        continue;
+      }
+      const cap = (view.cap = new THREE.Mesh(
         geometry,
         new THREE.MeshBasicMaterial({ color: 0xe8b45a, side: THREE.BackSide, clippingPlanes: [this.clip] }),
-      );
+      ));
       cap.visible = false;
       cap.raycast = () => {};
-      const edges = edgeLight(geometry, material.color, this.clip);
+      const edges = (view.edges = edgeLight(geometry, material.color, this.clip));
       mesh.add(cap, edges);
+      const plain = shade(geometry);
+      if (plain) {
+        view.shade = new THREE.Mesh(plain, shadowOnly(this.clip));
+        view.shade.raycast = () => {};
+        view.shade.castShadow = true;
+        mesh.castShadow = false;
+        mesh.add(view.shade);
+      }
       this.model.add(mesh);
-      this.parts.set(part.id, { json: part, mesh, cap, edges, material, offset: new THREE.Vector3(), visible: true, fold: new THREE.Matrix4() });
+    }
+    for (const members of crowds.values()) {
+      const { json, mesh, size } = members[0];
+      const small = size < whole * 0.03;
+      for (let i = 0; i < members.length; i += HANDFUL) {
+        const material = surface(json, new THREE.Color(), mesh.geometry, this.clip, this.look.lite);
+        const crowd = new Crowd(members.slice(i, i + HANDFUL), mesh.geometry, material, this.clip, small, small ? undefined : shade(mesh.geometry));
+        this.model.add(...crowd.objects);
+        this.crowds.push(crowd);
+      }
     }
 
     this.partColors = partPalette(scene.parts.map((p) => p.id));
@@ -494,7 +568,8 @@ export class ProvebenchViewer {
       const grain = p.material.userData.grain as { value: number } | undefined;
       if (grain) grain.value = 1 - t;
       // Cut open, each part shows its own colour, so neighbours can be told apart.
-      (p.cap.material as THREE.MeshBasicMaterial).color.copy(this.partColors.get(p.json.id) ?? to).lerp(new THREE.Color(0xffffff), 0.12);
+      p.capColor.copy(this.partColors.get(p.json.id) ?? to).lerp(WHITE, 0.12);
+      if (p.cap) (p.cap.material as THREE.MeshBasicMaterial).color.copy(p.capColor);
     }
     if (this.colorBy !== 'group') this.tintBends();
   }
@@ -840,9 +915,10 @@ export class ProvebenchViewer {
         y += p.arrive.from.y * rest;
         z += p.arrive.from.z * rest;
       }
-      const m = new THREE.Matrix4().makeTranslation(x, y, z).multiply(p.fold);
-      p.mesh.matrix.copy(m);
-      p.mesh.matrixWorldNeedsUpdate = true;
+      p.move.makeTranslation(x, y, z).multiply(p.fold);
+      p.mesh.matrix.multiplyMatrices(p.move, p.base);
+      if (p.cap) p.mesh.matrixWorldNeedsUpdate = true;
+      else p.mesh.matrixWorld.copy(p.mesh.matrix); // not on the stage: nobody else keeps it
       p.mesh.visible = p.visible && !p.foldMesh;
       if (p.foldMesh) {
         p.foldMesh.matrix.makeTranslation(p.offset.x, p.offset.y, p.offset.z);
@@ -855,7 +931,8 @@ export class ProvebenchViewer {
   /** Where the named parts (or all) are now. */
   partsBox(ids?: string[]): THREE.Box3 {
     const box = new THREE.Box3();
-    for (const p of this.parts.values()) if (!ids || ids.includes(p.json.id)) box.union(this.partBox(p));
+    const only = ids && new Set(ids);
+    for (const p of this.parts.values()) if (!only || only.has(p.json.id)) box.union(this.partBox(p));
     return box;
   }
 
@@ -866,7 +943,7 @@ export class ProvebenchViewer {
       return p.foldMesh.geometry.boundingBox!.clone().translate(p.offset);
     }
     return new THREE.Box3(new THREE.Vector3(...p.json.bounds.min), new THREE.Vector3(...p.json.bounds.max)).applyMatrix4(
-      p.mesh.matrix,
+      p.move,
     );
   }
 
@@ -884,7 +961,7 @@ export class ProvebenchViewer {
     const b = this.scene?.bounds;
     if (!s || !b) {
       this.clip.set(new THREE.Vector3(0, 0, -1), 1e9);
-      for (const p of this.parts.values()) p.cap.visible = false;
+      for (const p of this.parts.values()) if (p.cap) p.cap.visible = false;
       return;
     }
     const k = 'xyz'.indexOf(s.axis);
@@ -892,14 +969,15 @@ export class ProvebenchViewer {
     const n = new THREE.Vector3();
     n.setComponent(k, s.flip ? 1 : -1);
     this.clip.set(n, s.flip ? -pos : pos);
-    for (const p of this.parts.values()) p.cap.visible = p.visible;
+    for (const p of this.parts.values()) if (p.cap) p.cap.visible = p.visible;
   }
 
   /** Where the visible parts (or the given ones) are now: folded, exploded. */
   boxNow(ids?: string[]): THREE.Box3 {
     const box = new THREE.Box3();
+    const only = ids && new Set(ids);
     for (const p of this.parts.values()) {
-      if (p.visible && (!ids || ids.includes(p.json.id))) box.union(this.partBox(p));
+      if (p.visible && (!only || only.has(p.json.id))) box.union(this.partBox(p));
     }
     return box;
   }
@@ -968,7 +1046,7 @@ export class ProvebenchViewer {
   private flyTo(partId: string): void {
     const p = this.parts.get(partId);
     if (!p) return;
-    const box = new THREE.Box3().setFromObject(p.mesh);
+    const box = this.partBox(p);
     const c = box.getCenter(new THREE.Vector3());
     const r = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1);
     const dir = this.camera.position.clone().sub(this.controls.target).normalize();
@@ -1016,7 +1094,12 @@ export class ProvebenchViewer {
       sub.setIndex(Array.from(index.array.slice(face.start * 3, (face.start + face.count) * 3)));
       const m = new THREE.Mesh(sub, mat);
       m.raycast = () => {};
-      p.mesh.add(m);
+      if (p.cap) p.mesh.add(m);
+      else {
+        m.matrixAutoUpdate = false;
+        m.matrix.copy(p.mesh.matrix);
+        this.model.add(m);
+      }
       this.highlights.push(m);
     }
   }
@@ -1052,7 +1135,7 @@ export class ProvebenchViewer {
       const p = this.parts.get(id);
       if (!p) continue;
       p.visible = visible;
-      p.cap.visible = visible && !!this.section;
+      if (p.cap) p.cap.visible = visible && !!this.section;
     }
     this.applyTransforms();
   }
@@ -1090,8 +1173,10 @@ export class ProvebenchViewer {
     let y0 = Infinity;
     let y1 = -Infinity;
     const v = new THREE.Vector3();
+    // Of thousands of parts the big ones give the outline.
+    const small = this.parts.size > 400 ? this.radius * 0.1 : 0;
     for (const p of this.parts.values()) {
-      if (!p.visible) continue;
+      if (!p.visible || p.size < small) continue;
       const { min, max } = this.partBox(p);
       for (let i = 0; i < 8; i++) {
         v.set(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z);
@@ -1149,7 +1234,7 @@ export class ProvebenchViewer {
       }
       if (!resting) l.tries = 0;
       const world = l.spot?.clone() ?? new THREE.Vector3(...l.json.anchor.point);
-      if (p) world.applyMatrix4(p.mesh.matrix);
+      if (p) world.applyMatrix4(l.spot ? p.mesh.matrix : p.move);
       const ndc = world.clone().project(this.camera);
       const x = (ndc.x * 0.5 + 0.5) * w;
       const y = (-ndc.y * 0.5 + 0.5) * h;
@@ -1348,8 +1433,7 @@ export class ProvebenchViewer {
     this.selected = id;
     this.clearHighlight();
     for (const p of this.parts.values()) if (p.json.id !== id) p.material.emissive.set(0x000000);
-    for (const row of this.root.querySelectorAll<HTMLElement>('[data-part]'))
-      row.classList.toggle('pb-sel', row.dataset.part === id);
+    this.tree?.select(id);
     this.renderInfo();
     if (id) this.tab('parts');
   }
@@ -1467,47 +1551,15 @@ export class ProvebenchViewer {
       r.addEventListener('mouseleave', () => this.clearHighlight());
     }
 
-    // Parts by group.
-    this.els.parts.innerHTML = s.groups
-      .map((g) => {
-        const parts = s.parts.filter((p) => p.group === g.id);
-        return `<div class="pb-group"><label class="pb-ghead"><input type="checkbox" checked data-group="${esc(
-          g.id,
-        )}"><span class="pb-swatch" style="background:${esc(shown(g.color) ?? '')}"></span>${esc(g.name)}<span class="pb-muted">${
-          parts.length
-        }</span></label>${parts
-          .map(
-            (p) =>
-              `<div class="pb-part" data-part="${esc(p.id)}"><input type="checkbox" checked data-vis="${esc(
-                p.id,
-              )}"><span>${esc(p.name)}</span><span class="pb-muted">${esc(p.material)}${
-                p.mass_g != null ? ` · ${trimNum(p.mass_g, 1)} g` : ''
-              }</span></div>`,
-          )
-          .join('')}</div>`;
-      })
-      .join('');
-    for (const cb of this.els.parts.querySelectorAll<HTMLInputElement>('[data-group]'))
-      cb.addEventListener('change', () => {
-        const ids = s.parts.filter((p) => p.group === cb.dataset.group).map((p) => p.id);
-        this.setVisible(ids, cb.checked);
-        for (const id of ids) {
-          const box = this.els.parts.querySelector<HTMLInputElement>(`[data-vis="${id}"]`);
-          if (box) box.checked = cb.checked;
-        }
-      });
-    for (const cb of this.els.parts.querySelectorAll<HTMLInputElement>('[data-vis]')) {
-      cb.addEventListener('change', () => this.setVisible([cb.dataset.vis!], cb.checked));
-      cb.addEventListener('click', (e) => e.stopPropagation());
-    }
-    for (const row of this.els.parts.querySelectorAll<HTMLElement>('[data-part]')) {
-      row.addEventListener('mouseenter', () => this.highlight([row.dataset.part!]));
-      row.addEventListener('mouseleave', () => this.clearHighlight());
-      row.addEventListener('click', () => {
-        this.select(row.dataset.part!);
-        this.flyTo(row.dataset.part!);
-      });
-    }
+    this.tree = new PartsTree(this.els.parts, s, {
+      highlight: (ids) => (ids ? this.highlight(ids) : this.clearHighlight()),
+      show: (ids, on) => this.setVisible(ids, on),
+      shown: (id) => this.parts.get(id)?.visible ?? true,
+      open: (id) => {
+        this.select(id);
+        this.flyTo(id);
+      },
+    });
     this.renderInfo();
     this.tab('checks');
     const hasExplode = s.parts.length > 1;
@@ -1642,7 +1694,8 @@ export class ProvebenchViewer {
     this.controls.update();
     // A part that is faded out takes the light along its edges with it. Drawn without a graphics
     // card, the edges of inner parts would show through thin walls as specks: none there.
-    for (const p of this.parts.values()) p.edges.visible = !this.look.lite && p.material.opacity > 0.3;
+    for (const p of this.parts.values()) if (p.edges) p.edges.visible = !this.look.lite && p.material.opacity > 0.3;
+    for (const c of this.crowds) c.sync(!!this.section, !this.look.lite, this.camera, this.els.stage.clientHeight);
     if (this.manualClock !== null && this.parts.size) this.look.finish(this.camera, 24);
     else this.look.render(this.camera, !this.parts.size);
     this.layoutLabels();

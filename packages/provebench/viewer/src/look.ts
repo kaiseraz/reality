@@ -496,6 +496,11 @@ export class Look {
       if (m.emissive) mix(m.emissive.r + m.emissive.g * 3 + m.emissive.b * 7);
       const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
       if (g) mix(g.id + ((g.getAttribute('position') as THREE.BufferAttribute | undefined)?.version ?? 0) * 3);
+      const crowd = o as THREE.InstancedMesh;
+      if (crowd.isInstancedMesh) {
+        mix(crowd.instanceMatrix.version + (crowd.instanceColor?.version ?? 0) * 3);
+        mix((g?.getAttribute('aGlow') as THREE.BufferAttribute | undefined)?.version ?? 0);
+      }
       const c = m.clippingPlanes?.[0];
       if (c) mix(c.normal.x + c.normal.y * 3 + c.normal.z * 7 + Math.min(c.constant, 1e6) / this.radius);
     });

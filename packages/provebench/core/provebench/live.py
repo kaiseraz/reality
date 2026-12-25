@@ -36,13 +36,21 @@ def _detach(snap) -> None:
     from . import kernel
 
     with kernel._MESH_LOCK:
-        parts = {}
+        parts, copies = {}, {}
         for k, p in snap.parts.items():
             q = copy.copy(p)
-            q.shape = copy.deepcopy(p.shape)
+            w = p.shape.wrapped
+            # Equal parts are one solid placed many times, and stay so: copied once, placed again.
+            key = (w.TShape(), int(w.Orientation()))
+            if key not in copies:
+                copies[key] = (copy.deepcopy(p.shape), p.shape.location.inverse())
+                q.shape = copies[key][0]
+            else:
+                first, back = copies[key]
+                q.shape = first.moved(p.shape.location * back)
             parts[k] = q
     snap.parts = parts
-    snap.__dict__["_geometry_cache"] = {}  # its own meshes too
+    snap.kinds = kernel.Kinds()  # its own meshes too
 
 
 def _snapshot(bench):
