@@ -38,19 +38,85 @@ def beam_deflection(
     return euler, euler + force * length / ((5 / 6) * shear_modulus * width * height)
 
 
-def _beam_proof(name: str, length, width, height, force, stiffness, poisson) -> dict:
-    """One beam of the entry exam. The answer is worked out here, never typed in."""
-    _, known = beam_deflection(length, width, height, force, stiffness, poisson)
+def bar_frequency(
+    length: float, width: float, height: float, stiffness: float, density: float
+) -> float:
+    """The lowest bending frequency of a cantilever, in Hz, by Euler-Bernoulli: mm, MPa, kg/m³."""
+    thin, long = min(width, height) * 1e-3, length * 1e-3
+    return (
+        1.8751040687**2 / (2 * math.pi)
+        * math.sqrt(stiffness * 1e6 * thin**2 / (12 * density)) / long**2
+    )
+
+
+def fin_excess(
+    length: float, width: float, height: float, conductivity: float, film: float, excess: float
+) -> float:
+    """How far above the air the end of a cooling fin stays: heat along it, loss all round and
+    at the end. mm, W/mK, W/m²K, K."""
+    long, wide, high = length * 1e-3, width * 1e-3, height * 1e-3
+    m = math.sqrt(film * 2 * (wide + high) / (conductivity * wide * high))
+    end = film / (m * conductivity)
+    return excess / (math.cosh(m * long) + end * math.sinh(m * long))
+
+
+#: Handbook values at room temperature: E in MPa, Poisson's ratio, density in kg/m³, heat
+#: conductivity in W/mK. They are inputs both programs and the theory share, so an error in one
+#: of them moves all sides alike and cannot make them agree.
+MATERIALS: dict[str, tuple[float, float, float, float]] = {
+    "steel": (210000, 0.30, 7850, 50),
+    "stainless": (193000, 0.29, 8000, 16),
+    "aluminium": (70000, 0.33, 2700, 200),
+    "titanium": (114000, 0.34, 4430, 7),
+    "copper": (120000, 0.34, 8960, 390),
+    "brass": (100000, 0.35, 8500, 115),
+}
+
+
+def _proof(name: str, inputs: dict, expect: float, source: str) -> dict:
+    """One case of an entry exam. The answer is worked out by the theory, never typed in."""
     return {
-        "name": name,
-        "input": {
+        "name": name, "input": inputs, "expect": round(expect, 6), "tolerance_pct": 2,
+        "source": source,
+    }
+
+
+def _beam_proof(name: str, length, width, height, force, stiffness, poisson) -> dict:
+    return _proof(
+        name,
+        {
             "length_mm": length, "width_mm": width, "height_mm": height,
             "force_N": force, "E_MPa": stiffness, "nu": poisson,
         },
-        "expect": round(known, 6),
-        "tolerance_pct": 2,
-        "source": "Timoshenko beam theory, FL³/3EI + FL/(5/6·GA)",
-    }
+        beam_deflection(length, width, height, force, stiffness, poisson)[1],
+        "Timoshenko beam theory, FL³/3EI + FL/(5/6·GA)",
+    )
+
+
+def _bar_proof(name: str, length, width, height, material) -> dict:
+    stiffness, poisson, density, _ = MATERIALS[material]
+    return _proof(
+        name,
+        {
+            "length_mm": length, "width_mm": width, "height_mm": height,
+            "E_MPa": stiffness, "nu": poisson, "density_kg_m3": density,
+        },
+        bar_frequency(length, width, height, stiffness, density),
+        "Euler-Bernoulli beam theory, (1.8751²/2πL²)·√(EI/ρA)",
+    )
+
+
+def _fin_proof(name: str, length, width, height, material, film, excess) -> dict:
+    conductivity = MATERIALS[material][3]
+    return _proof(
+        name,
+        {
+            "length_mm": length, "width_mm": width, "height_mm": height,
+            "k_W_mK": conductivity, "h_W_m2K": film, "excess_K": excess,
+        },
+        fin_excess(length, width, height, conductivity, film, excess),
+        "the fin equation with a cooled end, 1/(cosh mL + (h/mk)·sinh mL)",
+    )
 
 
 #: What the app needs to draw the form, and what the bench needs to refuse a bad one.
@@ -89,26 +155,24 @@ SPECS: dict[str, dict] = {
         "id": "fcc_dft",
         "title": "First principles against the crystal",
         "field": "condensed matter",
-        "solver": "gpaw",
-        # What a second opinion would have to compute, and the exam it sits first. Which program
-        # that is, is nobody's business here. The bench sets the exam, not whoever brings the
-        # program: a stranger who picks his own questions has passed nothing. The three metals
-        # are filled in below from the shipped X-ray table. A density functional is right about
-        # a lattice constant to about two per cent, so asking for more than that would turn away
-        # exactly the program this recipe is missing.
-        "second_opinion_on": {
+        # What has to be computed before the bench can judge, by two programs if they can be had,
+        # and the exam each sits first. Which programs those are is nobody's business here. The
+        # bench sets the exam, not whoever brings the program: a stranger who picks his own
+        # questions has passed nothing. The three metals are filled in below from the shipped
+        # X-ray table. A density functional is right about a lattice constant to about two per
+        # cent, so asking for more than that would turn away good programs.
+        "computes": {
             "quantity": "lattice_constant_A",
             "unit": "Å",
             "asks": "the equilibrium lattice constant of a face-centred cubic metal, the edge of "
             "its cubic cell",
             "inputs": {"symbol": "the chemical symbol of the metal, e.g. Al"},
-            "not_by": ["gpaw"],
             "proofs": [],
         },
         "about": (
             "The distance between neighbouring atoms, solved from quantum mechanics and then held "
-            "against the crystal. GPAW computes the energy of the metal at five volumes and fits "
-            "the equilibrium lattice constant, with no measured length anywhere in the "
+            "against the crystal. A program computes the lattice constant from the laws of the "
+            "electrons, with no measured length anywhere in the "
             "calculation; the bench holds that number against the lattice constant read by X-ray "
             "diffraction and against the published metallic radius. Every metal is solved twice, "
             "on a coarse grid and a finer one, and what the two differ by becomes the error range."
@@ -123,7 +187,7 @@ SPECS: dict[str, dict] = {
             {"key": "name", "label": "metal", "type": "text", "required": True},
         ],
         "note": (
-            "This one really solves the physics, so it takes about five minutes per metal and at "
+            "This one really solves the physics, so it takes minutes per metal and at "
             "most four at a time. Only the metals below can be solved: the bench ships their "
             "datasets and their measured values."
         ),
@@ -134,8 +198,7 @@ SPECS: dict[str, dict] = {
         "id": "beam_fem",
         "title": "A steel beam against the theory that built it",
         "field": "structural mechanics",
-        "solver": "fem",
-        "second_opinion_on": {
+        "computes": {
             "quantity": "tip_deflection_mm",
             "unit": "mm",
             "asks": "how far the free end of a cantilever moves, clamped over one end face and "
@@ -149,7 +212,6 @@ SPECS: dict[str, dict] = {
                 "E_MPa": "Young's modulus in MPa",
                 "nu": "Poisson's ratio",
             },
-            "not_by": ["calculix", "ccx"],
             # Three beams no form suggests, in three materials: long, deep and flat.
             "proofs": [
                 _beam_proof("a long steel beam, 500×25×25 mm", 500, 25, 25, 400, 210000, 0.3),
@@ -158,8 +220,8 @@ SPECS: dict[str, dict] = {
             ],
         },
         "about": (
-            "How far the free end of a clamped beam bends under a load at its tip. CalculiX "
-            "solves the beam as a three-dimensional solid in second-order tetrahedra, on two "
+            "How far the free end of a clamped beam bends under a load at its tip. Programs "
+            "solve the beam as a three-dimensional solid, on two "
             "meshes, knowing nothing of beam theory; the bench works out the same deflection "
             "from Timoshenko's beam theory and holds the two against each other. Euler and "
             "Bernoulli's older formula, which throws shear away, comes in as a second closed "
@@ -179,6 +241,7 @@ SPECS: dict[str, dict] = {
             {"key": "width_mm", "label": "width", "type": "number", "unit": "mm", "required": True},
             {"key": "height_mm", "label": "height", "type": "number", "unit": "mm", "required": True},
             {"key": "force_N", "label": "load at the tip", "type": "number", "unit": "N", "required": True},
+            {"key": "material", "label": "material (steel if empty)", "type": "text"},
         ],
         "note": (
             "Meshing and solving a beam twice takes a minute or two each, so at most three at a "
@@ -189,6 +252,112 @@ SPECS: dict[str, dict] = {
         "suggest": [
             {"name": "slender 400×20×20", "length_mm": 400, "width_mm": 20, "height_mm": 20, "force_N": 500},
             {"name": "stocky 120×20×40", "length_mm": 120, "width_mm": 20, "height_mm": 40, "force_N": 500},
+        ],
+    },
+    "bar_vibration": {
+        "id": "bar_vibration",
+        "title": "The tone of a clamped bar",
+        "field": "vibration",
+        "computes": {
+            "quantity": "first_frequency_Hz",
+            "unit": "Hz",
+            "asks": "the lowest natural frequency of a bar clamped over one end face and free "
+            "everywhere else, solved as a three-dimensional linear-elastic solid",
+            "inputs": {
+                "length_mm": "length in mm, from the clamp to the free end",
+                "width_mm": "width of the section in mm",
+                "height_mm": "height of the section in mm",
+                "E_MPa": "Young's modulus in MPa",
+                "nu": "Poisson's ratio",
+                "density_kg_m3": "density in kg/m³",
+            },
+            "proofs": [
+                _bar_proof("a long steel bar, 500×25×25 mm", 500, 25, 25, "steel"),
+                _bar_proof("an aluminium bar, 300×18×12 mm", 300, 18, 12, "aluminium"),
+                _bar_proof("a brass bar, 200×8×10 mm", 200, 8, 10, "brass"),
+            ],
+        },
+        "about": (
+            "How fast a bar swings when it is clamped at one end and struck. Programs solve it "
+            "as a three-dimensional solid on two meshes; the bench works the same frequency out "
+            "from beam theory, which knows nothing of meshes. Nothing was measured, so the run "
+            "can say the programs are right about the model and must stop there."
+        ),
+        "measures": "lowest natural frequency",
+        "unit": "Hz",
+        "best": "max",
+        "question": "Which bar rings highest?",
+        "hypothesis": "The shorter bar rings higher, and the computed tone lands on beam theory",
+        "variant_label": "bar",
+        "fields": [
+            {"key": "name", "label": "bar", "type": "text", "required": True},
+            {"key": "length_mm", "label": "length", "type": "number", "unit": "mm", "required": True},
+            {"key": "width_mm", "label": "width", "type": "number", "unit": "mm", "required": True},
+            {"key": "height_mm", "label": "height", "type": "number", "unit": "mm", "required": True},
+            {"key": "material", "label": "material (steel if empty)", "type": "text"},
+        ],
+        "note": f"Materials: {', '.join(MATERIALS)}. At most three bars at a time.",
+        "max_variants": 3,
+        "suggest": [
+            {"name": "steel 400×20×20", "length_mm": 400, "width_mm": 20, "height_mm": 20, "material": "steel"},
+            {"name": "aluminium 400×20×20", "length_mm": 400, "width_mm": 20, "height_mm": 20, "material": "aluminium"},
+            {"name": "steel 250×20×10", "length_mm": 250, "width_mm": 20, "height_mm": 10, "material": "steel"},
+        ],
+    },
+    "cooling_fin": {
+        "id": "cooling_fin",
+        "title": "How well a cooling fin sheds heat",
+        "field": "heat transfer",
+        "computes": {
+            "quantity": "fin_end_excess_K",
+            "unit": "K",
+            "asks": "the mean temperature of the end face of a fin above the air around it, with "
+            "the other end face held at a fixed temperature above the air and heat lost by "
+            "convection from the four sides and the end face, steady state, in three dimensions",
+            "inputs": {
+                "length_mm": "length in mm, from the hot face to the end",
+                "width_mm": "width of the section in mm",
+                "height_mm": "thickness of the section in mm",
+                "k_W_mK": "heat conductivity in W/mK",
+                "h_W_m2K": "heat transfer coefficient in W/m²K",
+                "excess_K": "temperature of the hot face above the air in K",
+            },
+            "proofs": [
+                _fin_proof("an aluminium fin, 50×20×4 mm", 50, 20, 4, "aluminium", 60, 70),
+                _fin_proof("a steel pin, 60×8×8 mm", 60, 8, 8, "steel", 30, 90),
+                _fin_proof("a stainless bar, 70×12×10 mm", 70, 12, 10, "stainless", 20, 50),
+            ],
+        },
+        "about": (
+            "How hot the far end of a cooling fin stays. One end sits on something hot, air takes "
+            "heat away all round. Programs solve the heat flow in three dimensions on two meshes; "
+            "the bench works the same temperature out from the fin equation, which only looks "
+            "along the length. A cool end means the fin conducts badly and its tip is wasted "
+            "metal. Nothing was measured, so the run stops at being right about the model."
+        ),
+        "measures": "end of the fin above the air",
+        "unit": "K",
+        "best": "max",
+        "question": "Which material keeps a cooling fin warm to its end?",
+        "hypothesis": "The better conductor stays warmer at the end",
+        "variant_label": "fin",
+        "fields": [
+            {"key": "name", "label": "fin", "type": "text", "required": True},
+            {"key": "length_mm", "label": "length", "type": "number", "unit": "mm", "required": True},
+            {"key": "width_mm", "label": "width", "type": "number", "unit": "mm", "required": True},
+            {"key": "height_mm", "label": "thickness", "type": "number", "unit": "mm", "required": True},
+            {"key": "h_W_m2K", "label": "cooling by the air", "type": "number", "unit": "W/m²K", "required": True},
+            {"key": "excess_K", "label": "hot end above the air", "type": "number", "unit": "K", "required": True},
+            {"key": "material", "label": "material (aluminium if empty)", "type": "text"},
+        ],
+        "note": (
+            f"Materials: {', '.join(MATERIALS)}. Still air takes 5 to 25 W/m²K, a fan 25 to 250. "
+            "At most three fins at a time."
+        ),
+        "max_variants": 3,
+        "suggest": [
+            {"name": m, "length_mm": 60, "width_mm": 20, "height_mm": 5, "h_W_m2K": 50, "excess_K": 60, "material": m}
+            for m in ("copper", "aluminium", "stainless")
         ],
     },
     "table": {
@@ -226,15 +395,142 @@ SPECS: dict[str, dict] = {
 }
 
 
-def _second_opinions(v, row: dict, scale: float = 1.0, err: float = 0.0) -> None:
-    """
-    Every other program that spoke about this variant, whoever they are.
+#: How far a shape may be from a cube of its own thickness before meshing it takes for ever.
+MOST_CELLS = 40000
 
-    They arrive in one shape, already examined: a value, an error range if the program knows
-    one, what it is, and what it was fitted to if it was. A fit says so in its source, and the
-    bench counts its agreement for nothing.
+
+def _shape(row: dict, slender: float) -> dict:
+    """The block a variant describes, refused here rather than after minutes of solving."""
+    name = str(row.get("name", "")).strip()
+    if not name:
+        raise ValueError("Every variant needs a name.")
+    size = {}
+    for key in ("length_mm", "width_mm", "height_mm"):
+        size[key] = _positive(row, key, name)
+    length, across = size["length_mm"], max(size["width_mm"], size["height_mm"])
+    if length < slender * across:
+        raise ValueError(
+            f"{name} is {length:g} mm long and {across:g} mm across, which is a block, not a "
+            "bar. The theory has nothing to say about it, so there would be nothing to hold "
+            "the programs against."
+        )
+    thin = min(size["width_mm"], size["height_mm"]) / 4
+    if length * size["width_mm"] * size["height_mm"] / thin**3 > MOST_CELLS:
+        raise ValueError(f"{name} is too long and thin to mesh here: make it shorter or thicker.")
+    return size
+
+
+def _positive(row: dict, key: str, name: str) -> float:
+    got = _num(row, key)
+    if got is None or not math.isfinite(got) or got <= 0:
+        words = key.rsplit("_", 1)[0].replace("_", " ") if key != "h_W_m2K" else "cooling"
+        raise ValueError(f"{name} needs a {words} greater than zero.")
+    return got
+
+
+def _material(row: dict, usual: str) -> tuple[float, float, float, float]:
+    asked = str(row.get("material") or usual).strip().lower()
+    if asked not in MATERIALS:
+        raise ValueError(f'There is no material "{asked}" here. There is: {", ".join(MATERIALS)}.')
+    return MATERIALS[asked]
+
+
+def _beam_item(row: dict) -> dict:
+    # Twice as long as deep, or theory has nothing to say; how much it is worth is judged later.
+    size = _shape(row, 2)
+    stiffness, poisson, _, _ = _material(row, "steel")
+    force = _positive(row, "force_N", str(row["name"]))
+    return {**size, "force_N": force, "E_MPa": stiffness, "nu": poisson}
+
+
+def _bar_item(row: dict) -> dict:
+    size = _shape(row, 5)
+    stiffness, poisson, density, _ = _material(row, "steel")
+    return {**size, "E_MPa": stiffness, "nu": poisson, "density_kg_m3": density}
+
+
+def _fin_item(row: dict) -> dict:
+    size = _shape(row, 2)
+    name = str(row["name"])
+    return {
+        **size,
+        "k_W_mK": _material(row, "aluminium")[3],
+        "h_W_m2K": _positive(row, "h_W_m2K", name),
+        "excess_K": _positive(row, "excess_K", name),
+    }
+
+
+#: Face-centred cubic metals with something measured to hold a computation against.
+SYMBOLS = {
+    "aluminium": "Al", "aluminum": "Al", "nickel": "Ni", "copper": "Cu", "palladium": "Pd",
+    "silver": "Ag", "gold": "Au", "lead": "Pb",
+}
+
+
+def _crystal_item(row: dict) -> dict:
+    name = str(row.get("name", "")).strip()
+    if name.lower() not in SYMBOLS:
+        raise ValueError(
+            f'There is nothing measured here for "{name}". There is: '
+            f"{', '.join(k for k in SYMBOLS if k != 'aluminum')}."
+        )
+    return {"symbol": SYMBOLS[name.lower()]}
+
+
+def _answer(row: dict, name: str) -> tuple[dict, float, float | None, float]:
     """
-    for got in row.get("second") or []:
+    What the first program said: its value, the same on a coarser grid, and what it is worth.
+
+    The programs arrive in one shape, already examined, the one that answers first at the head.
+    """
+    voices = row.get("voices") or []
+    value = _num(voices[0], "value") if voices else None
+    if value is None:
+        raise ValueError(
+            f"{name} has no computed value. This recipe is answered by programs first and by the "
+            "bench second; it cannot be run on typed-in numbers."
+        )
+    coarse, own = _num(voices[0], "coarse"), _num(voices[0], "err")
+    if coarse is None and own is None:
+        raise ValueError(
+            f"{name}: the program gave neither a coarser grid nor an error range, so nobody can "
+            "say what its number is worth."
+        )
+    moved = 0.0 if coarse is None else abs(value - coarse)
+    # Two grids that disagree by a large part of the answer have not converged on anything, and
+    # the gap between them is what the bench uses as the error range: the worse the run, the
+    # wider the bars, and the more readily everything "agrees". Such a number is sent back.
+    if value and moved / abs(value) > 0.05:
+        raise ValueError(
+            f"{name}: the two meshes are {moved / abs(value) * 100:.0f}% apart "
+            f"({coarse:.4g} and {value:.4g}), so the solve has not converged. A number whose "
+            "error range is as wide as itself agrees with everything and says nothing."
+        )
+    return voices[0], value, coarse, max(moved, own or 0.0)
+
+
+def _others(v, row: dict, scale: float, err: float) -> None:
+    """
+    The first program once more on its coarser grid, and every other program that spoke.
+
+    The first says the arithmetic has settled, no more. A program that was fitted says so in its
+    source, and the bench counts its agreement for nothing. None is known here by name.
+    """
+    first, *rest = row["voices"]
+    coarse = _num(first, "coarse")
+    if coarse is not None:
+        v.computed_elsewhere(
+            coarse * scale,
+            err=err * scale,
+            source={
+                "cite": "the same solver on a coarser grid",
+                "kind": "computation",
+                "program": str(first.get("program") or "a solver"),
+                "version": str(first.get("version") or "unstated"),
+                "settings": str(first.get("settings_coarse") or "unstated"),
+            },
+        )
+    for got in rest:
         value = _num(got, "value")
         if value is None:
             continue
@@ -248,8 +544,13 @@ def _second_opinions(v, row: dict, scale: float = 1.0, err: float = 0.0) -> None
         }
         if str(got.get("fitted_to") or "").strip():
             source["fitted_to"] = str(got["fitted_to"]).strip()
-        own = _num(got, "err")
-        v.computed_elsewhere(value * scale, err=(err if own is None else own) * scale, source=source)
+        ranges = [_num(got, "err"), None]
+        if _num(got, "coarse") is not None:
+            ranges[1] = abs(value - _num(got, "coarse"))
+        known = [r for r in ranges if r is not None]
+        v.computed_elsewhere(
+            value * scale, err=(max(known) if known else err) * scale, source=source
+        )
 
 
 def _num(row: dict, key: str, default=None):
@@ -314,12 +615,7 @@ def _fcc_dft(payload: dict, bench: Bench, exp: Experiment) -> None:
         name = str(row.get("name", "")).strip()
         if not name:
             raise ValueError("Every variant needs a name.")
-        a_fine, a_coarse = _num(row, "a_fine"), _num(row, "a_coarse")
-        if a_fine is None or a_coarse is None:
-            raise ValueError(
-                f"{name} has no solved lattice constant. This recipe is answered by the solver "
-                "first and the bench second; it cannot be run on typed-in numbers."
-            )
+        first, a_fine, a_coarse, grid = _answer(row, name)
         seen = known_xray.get(name.lower())
         if seen is None:
             raise ValueError(
@@ -328,41 +624,26 @@ def _fcc_dft(payload: dict, bench: Bench, exp: Experiment) -> None:
             )
         a_seen = _num(seen, "a_angstrom")
         seen_err = _num(seen, "err_angstrom", 0.002) or 0.002
-        grid = abs(a_fine - a_coarse)
         v = exp.variant(
             name,
             {
                 "a_computed_angstrom": a_fine,
-                "a_coarse_angstrom": a_coarse,
+                **({} if a_coarse is None else {"a_coarse_angstrom": a_coarse}),
                 "a_xray_angstrom": a_seen,
-                "solver_seconds": _num(row, "seconds", 0.0),
             },
-            note=str(row.get("settings_fine") or ""),
+            note=str(first.get("settings") or ""),
         )
         v.twice(
             a_fine / FCC,
             a_seen / FCC,
-            method_a="the energy of the crystal at five volumes, fitted for its minimum",
+            method_a="the edge of the cubic cell as a program computed it, divided by √2",
             method_b="the lattice constant read by X-ray diffraction, divided by √2",
-            model_a=str(row.get("program") or "a density-functional solver"),
+            model_a=str(first.get("program") or "a program"),
             model_b="X-ray diffraction of the crystal (Kittel)",
             err=math.sqrt(grid**2 + seen_err**2) / FCC,
             rel=3e-3,
         )
-        # The same number out of the coarse grid: a hold on the arithmetic, not on the world.
-        v.computed_elsewhere(
-            a_coarse / FCC,
-            err=grid / FCC,
-            source={
-                "cite": "the same solver on a coarser grid",
-                "kind": "computation",
-                "program": str(row.get("program") or "a density-functional solver"),
-                "version": str(row.get("version") or "unstated"),
-                "settings": str(row.get("settings_coarse") or "unstated"),
-            },
-        )
-        # Any other program that solved this metal, by the numbers and never by name.
-        _second_opinions(v, row, scale=1 / FCC, err=grid)
+        _others(v, row, 1 / FCC, grid)
 
         # What the metal weighs, from tables that were measured rather than computed.
         have = known_bulk.get(name.lower())
@@ -413,71 +694,44 @@ def _table(payload: dict, bench: Bench, exp: Experiment) -> None:
             v.literature(ref, err=_num(row, "ref_err", 0.0) or 0.0, source=as_source(cite))
 
 
-def _beam_fem(payload: dict, bench: Bench, exp: Experiment) -> None:
+def _against_theory(
+    exp: Experiment, row: dict, item: dict, theory: float, worth: float, model: str, how: str
+):
     """
-    A beam the solver computed, held against the theory the solver knows nothing about.
+    One solid, computed by a program and worked out by theory, held against each other.
 
-    The bench works both closed forms out itself rather than taking the solver's word for them:
-    a comparison is only worth something when the two sides were arrived at apart.
+    The bench works the theory out itself rather than taking a program's word for it: a
+    comparison is only worth something when the two sides were arrived at apart. `worth` is what
+    the theory's own assumptions cost, as a share of the value.
     """
+    name = str(row.get("name", "")).strip()
+    first, value, _, err = _answer(row, name)
+    v = exp.variant(name, dict(item), note=str(first.get("settings") or ""))
+    v.twice(
+        value,
+        theory,
+        method_a="a three-dimensional solid, solved on a mesh",
+        method_b=how,
+        model_a=str(first.get("program") or "a program"),
+        model_b=model,
+        err=math.sqrt(err**2 + (theory * worth) ** 2),
+        rel=5e-3,
+    )
+    return v, err
+
+
+def _beam_fem(payload: dict, bench: Bench, exp: Experiment) -> None:
     for row in payload["variants"]:
-        name = str(row.get("name", "")).strip()
-        if not name:
-            raise ValueError("Every beam needs a name.")
-        fine, coarse = _num(row, "fem_displacement_mm"), _num(row, "coarse_displacement_mm")
-        if fine is None or coarse is None:
-            raise ValueError(
-                f"{name} has no solved deflection. This recipe is answered by the solver first "
-                "and the bench second; it cannot be run on typed-in numbers."
-            )
-        length = _num(row, "length_mm")
-        width = _num(row, "width_mm")
-        height = _num(row, "height_mm")
-        force = _num(row, "force_N")
-        stiffness = _num(row, "E_MPa")
-        poisson = _num(row, "nu", 0.3) or 0.3
-        if not all((length, width, height, force, stiffness)):
-            raise ValueError(f"{name} is missing the beam itself: length, section, load and E.")
-        # Both formulas, worked out here.
-        euler, timoshenko = beam_deflection(length, width, height, force, stiffness, poisson)
-        # What each side is worth: the solver, how far it still moved with the mesh; the theory,
-        # the order of the terms it drops, which is the square of how stubby the beam is.
-        mesh_move = abs(fine - coarse)
-        # Two meshes that disagree by a large part of the answer have not converged on anything,
-        # and the gap between them is what the bench would use as the error range — so the worse
-        # the run, the wider the bars, and the more readily everything "agrees". A number like
-        # that is not held against the world at all; it is sent back.
-        if fine and mesh_move / abs(fine) > 0.05:
-            raise ValueError(
-                f"{name}: the two meshes are {mesh_move / abs(fine) * 100:.0f}% apart "
-                f"({coarse:.4g} and {fine:.4g} mm), so the solve has not converged. A number "
-                "whose error range is as wide as itself agrees with everything and says nothing."
-            )
-        stubby = (height / length) ** 2
-        v = exp.variant(
-            name,
-            {
-                "length_mm": length,
-                "width_mm": width,
-                "height_mm": height,
-                "force_N": force,
-                "E_MPa": stiffness,
-                "nu": poisson,
-                "nodes": _num(row, "nodes", 0.0),
-                "mesh_mm": _num(row, "mesh_mm", 0.0),
-                "solver_seconds": _num(row, "solve_s", 0.0),
-            },
-            note=str(row.get("settings") or ""),
+        item = _beam_item(row)
+        euler, timoshenko = beam_deflection(
+            item["length_mm"], item["width_mm"], item["height_mm"],
+            item["force_N"], item["E_MPa"], item["nu"],
         )
-        v.twice(
-            fine,
-            timoshenko,
-            method_a="a three-dimensional solid in second-order tetrahedra, solved for its displacements",
-            method_b="beam theory with shear, worked out from the section and the load",
-            model_a=str(row.get("program") or "a finite-element solver"),
-            model_b="Timoshenko beam theory",
-            err=math.sqrt(mesh_move**2 + (timoshenko * stubby) ** 2),
-            rel=5e-3,
+        # The order of the terms beam theory drops: the square of how stubby the beam is.
+        stubby = (item["height_mm"] / item["length_mm"]) ** 2
+        v, err = _against_theory(
+            exp, row, item, timoshenko, stubby, "Timoshenko beam theory",
+            "beam theory with shear, worked out from the section and the load",
         )
         v.from_theory(
             euler,
@@ -490,20 +744,78 @@ def _beam_fem(payload: dict, bench: Bench, exp: Experiment) -> None:
                 "shear deformation, small deflections, linear-elastic material",
             },
         )
-        v.computed_elsewhere(
-            coarse,
-            err=mesh_move,
+        _others(v, row, 1.0, err)
+
+
+def _bar_vibration(payload: dict, bench: Bench, exp: Experiment) -> None:
+    for row in payload["variants"]:
+        item = _bar_item(row)
+        length, across = item["length_mm"], max(item["width_mm"], item["height_mm"])
+        thin = min(item["width_mm"], item["height_mm"])
+        theory = bar_frequency(
+            length, item["width_mm"], item["height_mm"], item["E_MPa"], item["density_kg_m3"]
+        )
+        # Shear and the turning of the sections, which this theory leaves out, and the clamp,
+        # which keeps the bar from narrowing over about one width.
+        worth = 2 * (thin / length) ** 2 + item["nu"] ** 2 * across / length
+        v, err = _against_theory(
+            exp, row, item, theory, worth, "Euler-Bernoulli beam theory",
+            "the frequency equation of a clamped bar, worked out from section and material",
+        )
+        # Rayleigh's way to the same tone: a spring with 33/140 of the bar's mass on its end. An
+        # energy estimate, about one and a half per cent high whatever the bar.
+        inertia = item["width_mm"] * item["height_mm"] * thin**2 / 12 * 1e-12
+        spring = 3 * item["E_MPa"] * 1e6 * inertia / (length * 1e-3) ** 3
+        mass = item["density_kg_m3"] * length * item["width_mm"] * item["height_mm"] * 1e-9
+        rayleigh = math.sqrt(spring / (33 / 140 * mass)) / (2 * math.pi)
+        v.from_theory(
+            rayleigh,
+            err=rayleigh * (0.015 + worth),
             source={
-                "cite": "the same solver on a coarser mesh",
-                "kind": "computation",
-                "program": str(row.get("program") or "a finite-element solver"),
-                "version": str(row.get("version") or "unstated"),
-                "settings": str(row.get("settings_coarse") or "unstated"),
+                "cite": "Rayleigh's method: a bent bar as a spring carrying 33/140 of its mass",
+                "kind": "analytic",
+                "theory": "Rayleigh's energy method",
+                "assumptions": "the bar swings in the shape it bends into under a load at its "
+                "tip, which is nearly but not quite so and puts the tone about 1.5 per cent high",
             },
         )
-        # Any other program that solved this beam its own way. When one that is fitted to
-        # nothing agrees, that is worth something, and it is still not the world agreeing.
-        _second_opinions(v, row, err=mesh_move)
+        _others(v, row, 1.0, err)
+
+
+def _cooling_fin(payload: dict, bench: Bench, exp: Experiment) -> None:
+    for row in payload["variants"]:
+        item = _fin_item(row)
+        theory = fin_excess(
+            item["length_mm"], item["width_mm"], item["height_mm"],
+            item["k_W_mK"], item["h_W_m2K"], item["excess_K"],
+        )
+        # The fin equation takes every section to be one temperature. What that costs is the
+        # Biot number: how hard heat is to move across the fin against how hard it is to shed.
+        half = max(item["width_mm"], item["height_mm"]) / 2000
+        worth = item["h_W_m2K"] * half / item["k_W_mK"]
+        v, err = _against_theory(
+            exp, row, item, theory, worth, "the fin equation",
+            "heat along the length only, lost to the air all round, worked out in closed form",
+        )
+        # Harper and Brown's way: a fin whose end sheds nothing, made longer by the area of that
+        # end spread over its rim.
+        area = item["width_mm"] * item["height_mm"] * 1e-6
+        rim = 2 * (item["width_mm"] + item["height_mm"]) * 1e-3
+        m = math.sqrt(item["h_W_m2K"] * rim / (item["k_W_mK"] * area))
+        longer = item["excess_K"] / math.cosh(m * (item["length_mm"] * 1e-3 + area / rim))
+        # Two sizes it neglects: the drop across the fin, and what is left of the end's own loss.
+        v.from_theory(
+            longer,
+            err=max(longer * worth, abs(longer * (1 - math.cosh(m * area / rim)))),
+            source={
+                "cite": "Harper and Brown's corrected fin length, L + A/P with an insulated end",
+                "kind": "analytic",
+                "theory": "Harper and Brown's corrected length",
+                "assumptions": "one temperature in every section, the end's loss moved to the "
+                "sides, steady heat, a conductivity that does not change with temperature",
+            },
+        )
+        _others(v, row, 1.0, err)
 
 
 def _fill_suggestions() -> None:
@@ -519,21 +831,21 @@ def _fill_suggestions() -> None:
 
 def _fill_proofs() -> None:
     """The crystal's entry exam: three metals the X-ray table holds, of three different sizes."""
-    symbols = {"aluminium": "Al", "nickel": "Ni", "silver": "Ag"}
+    metals = ("aluminium", "nickel", "silver")
     try:
         rows = {r["variant"].lower(): r for r in shipped("fcc_metals_xray.csv").rows}
-        SPECS["fcc_dft"]["second_opinion_on"]["proofs"] = [
+        SPECS["fcc_dft"]["computes"]["proofs"] = [
             {
                 "name": f"the lattice constant of {metal}",
-                "input": {"symbol": symbol},
+                "input": {"symbol": SYMBOLS[metal]},
                 "expect": float(rows[metal]["a_angstrom"]),
                 "tolerance_pct": 2.5,
                 "source": "X-ray diffraction, Kittel, Introduction to Solid State Physics, 8th ed.",
             }
-            for metal, symbol in symbols.items()
+            for metal in metals
         ]
     except Exception:  # no table, no exam; and nobody is admitted without one
-        SPECS["fcc_dft"]["second_opinion_on"]["proofs"] = []
+        SPECS["fcc_dft"]["computes"]["proofs"] = []
 
 
 _fill_suggestions()
@@ -543,14 +855,33 @@ RECIPES: dict[str, Callable[[dict, Bench, Experiment], None]] = {
     "fcc_spacing": _fcc_spacing,
     "fcc_dft": _fcc_dft,
     "beam_fem": _beam_fem,
+    "bar_vibration": _bar_vibration,
+    "cooling_fin": _cooling_fin,
     "table": _table,
+}
+
+#: What each variant is in numbers, for the programs that compute it.
+ITEMS: dict[str, Callable[[dict], dict]] = {
+    "fcc_dft": _crystal_item,
+    "beam_fem": _beam_item,
+    "bar_vibration": _bar_item,
+    "cooling_fin": _fin_item,
 }
 
 MAX_VARIANTS = 24
 
 
-def run_recipe(payload: dict, out_dir: str) -> tuple[dict, dict]:
-    """Run one recipe on the values a person typed, and save the bench. No code is taken in."""
+def items_of(payload: dict) -> list[dict]:
+    """What the programs are asked, or a refusal in plain words, before any of them starts."""
+    spec, variants = _asked(payload)
+    names = [str(v.get("name", "")).strip() for v in variants]
+    if len(set(names)) < len(names):
+        raise ValueError("Every variant needs a name of its own.")
+    return [ITEMS[spec["id"]](v) for v in variants]
+
+
+def _asked(payload: dict) -> tuple[dict, list[dict]]:
+    """The recipe a payload names and its variants, if it has a number of them the recipe takes."""
     rid = str(payload.get("recipe", "")).strip()
     spec = SPECS.get(rid)
     if spec is None:
@@ -559,6 +890,13 @@ def run_recipe(payload: dict, out_dir: str) -> tuple[dict, dict]:
     most = int(spec.get("max_variants") or MAX_VARIANTS)
     if not 1 <= len(variants) <= most:
         raise ValueError(f"An experiment runs between 1 and {most} variants, not {len(variants)}.")
+    return spec, variants
+
+
+def run_recipe(payload: dict, out_dir: str) -> tuple[dict, dict]:
+    """Run one recipe on the values a person typed, and save the bench. No code is taken in."""
+    spec, variants = _asked(payload)
+    rid = spec["id"]
     question = str(payload.get("question") or spec["question"]).strip()
     hypothesis = str(payload.get("hypothesis") or spec["hypothesis"]).strip()
     if not question or not hypothesis:

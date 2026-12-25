@@ -3,14 +3,14 @@ import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import type { DockerRunner } from '../sandbox/docker-runner.ts';
 import { labPrelude } from './engines.ts';
-import { INSTRUMENT_BODY } from './instruments.ts';
+import { INSTRUMENT_BODY, ONE_THREAD } from './instruments.ts';
 
 /**
- * Second opinions, and the exam in front of them.
+ * Asking programs, and the exam in front of them.
  *
- * A bench is only as good as its right to disbelieve. The first program is Reality's own hand:
- * it is what the recipe asks for. Everything else that speaks about the same quantity is a
- * stranger, and a stranger's number is worth nothing on arrival, however famous the program is.
+ * A bench is only as good as its right to disbelieve. Every program is a stranger to it, the
+ * first as much as the second, and a stranger's number is worth nothing on arrival, however
+ * famous the program is.
  *
  * So a run does not name a program. It says what it needs computed and sets the exam itself: at
  * least three cases whose answers are known from a formula or a measurement. Whoever turns up
@@ -34,15 +34,13 @@ const ProofCase = z.object({
 });
 export type ProofCase = z.infer<typeof ProofCase>;
 
-/** What a run would like to hear from somebody else, as the recipe declares it. */
+/** What a run needs computed, as the recipe declares it. */
 export const Need = z.object({
   quantity: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{1,60}$/),
   unit: z.string().max(24),
   asks: z.string().min(10).max(600),
   /** Every key an item carries, and what it means. */
   inputs: z.record(z.string(), z.string()),
-  /** Names of the program that answered first: it may not second itself. */
-  not_by: z.array(z.string().min(2)).default([]),
   proofs: z.array(ProofCase).min(MIN_PROOFS),
 });
 export type Need = z.infer<typeof Need>;
@@ -53,6 +51,9 @@ const Answer = z.object({
   variant: z.string(),
   value: z.number(),
   err: z.number().nonnegative().optional(),
+  /** The same number on a coarser grid: what the two differ by is how far it has settled. */
+  coarse: z.number().optional(),
+  settings_coarse: z.string().max(600).optional(),
   version: z.string().max(200).optional(),
   settings: z.string().max(600).optional(),
   cite: z.string().max(300).optional(),
@@ -70,7 +71,7 @@ export interface Seat {
 type Runner = Pick<DockerRunner, 'run'>;
 
 /** Enough for a real solve of a few items, and an end to one that never comes back. */
-const LIMITS = { timeoutMs: 900_000, memoryMb: 3072, cpus: 2, pids: 256, tmpMb: 1024 };
+const LIMITS = { timeoutMs: 1_500_000, memoryMb: 4096, cpus: 2, pids: 256, tmpMb: 1024 };
 
 const last = (text: string) => text.trim().slice(-500);
 
@@ -89,6 +90,7 @@ export async function askProgram(
   try {
     result = await runner.run({
       code:
+        ONE_THREAD +
         labPrelude({
           program: seat.program,
           inputs: {
@@ -97,7 +99,8 @@ export async function askProgram(
             items: items.map((it, n) => ({ ...it, variant: `case-${n + 1}` })),
           },
           _instrument: { python_paths: seat.pythonPaths },
-        }) + INSTRUMENT_BODY,
+        }) +
+        INSTRUMENT_BODY,
       ...(seat.image ? { image: seat.image } : {}),
       limits: LIMITS,
     });

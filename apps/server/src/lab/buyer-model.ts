@@ -31,8 +31,8 @@ const Reply = z.object({
 });
 
 const SYSTEM =
-  'You find a second program for a physics bench. One program already computed a quantity; you ' +
-  'bring a different one, by other authors, that computes it independently, and write the script ' +
+  'You find programs for a physics bench. It wants a quantity computed by two programs of ' +
+  'different authors, independently; you bring one it does not have yet and write the script ' +
   'that drives it. Only free programs in the main archive of Debian 12 can be installed. Prefer a ' +
   'mature program with its data in the packages; there is no network when it runs. One whose ' +
   'parameters were fitted to the quantity asked for counts for nothing: bring it only if there is ' +

@@ -599,8 +599,8 @@ export interface RecipeSpec {
   suggest?: (string | Record<string, string | number>)[];
   note?: string;
   from_table?: string;
-  /** A recipe the bench cannot answer alone: a solver runs before it, and that costs minutes. */
-  solver?: string;
+  /** What programs have to compute before the bench can judge. That costs minutes. */
+  computes?: { quantity: string; unit: string; asks: string };
   /** How many variants this recipe takes at once, when it is fewer than the bench's own limit. */
   max_variants?: number;
 }

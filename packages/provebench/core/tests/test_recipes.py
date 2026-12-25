@@ -2,7 +2,7 @@
 
 import pytest
 
-from provebench.recipes import MAX_VARIANTS, SPECS, run_recipe, summary_of
+from provebench.recipes import MAX_VARIANTS, SPECS, items_of, run_recipe, summary_of
 
 ALLOY = {
     "name": "alloy A",
@@ -123,7 +123,7 @@ def test_a_metal_the_bench_has_no_table_for_says_what_it_needs(tmp_path):
 
 
 def test_the_dft_recipe_needs_the_solver(tmp_path):
-    with pytest.raises(ValueError, match="answered by the solver"):
+    with pytest.raises(ValueError, match="answered by programs first"):
         run_recipe(
             {
                 "recipe": "fcc_dft",
@@ -138,13 +138,16 @@ def test_the_dft_recipe_needs_the_solver(tmp_path):
 def test_the_dft_recipe_holds_the_computation_against_the_crystal(tmp_path):
     solved = {
         "name": "copper",
-        "a_fine": 3.6411,
-        "a_coarse": 3.6404,
-        "seconds": 290,
-        "program": "GPAW, density-functional theory with PBE",
-        "version": "GPAW 22.8.0",
-        "settings_fine": "plane waves to 400 eV, 8^3 k-points",
-        "settings_coarse": "plane waves to 340 eV, 6^3 k-points",
+        "voices": [
+            {
+                "value": 3.6411,
+                "coarse": 3.6404,
+                "program": "GPAW, density-functional theory with PBE",
+                "version": "GPAW 22.8.0",
+                "settings": "plane waves to 400 eV, 8^3 k-points",
+                "settings_coarse": "plane waves to 340 eV, 6^3 k-points",
+            }
+        ],
     }
     scene, result = run_recipe(
         {
@@ -181,13 +184,13 @@ def test_the_dft_recipe_takes_four_metals_at_most(tmp_path):
 BEAM = {
     "name": "slender 400x20x20",
     "length_mm": 400, "width_mm": 20, "height_mm": 20, "force_N": 500,
-    "E_MPa": 210000, "nu": 0.3,
-    "fem_displacement_mm": 3.804341, "coarse_displacement_mm": 3.803130,
-    "nodes": 13241, "mesh_mm": 5.0, "solve_s": 9.6,
-    "program": "CalculiX 2.20, linear static, second-order tetrahedra",
-    "version": "ccx 2.20, FreeCAD 0.20.2",
-    "settings": "mesh 5.0 mm", "settings_coarse": "the same beam on a 8.0 mm mesh",
 }
+FIRST = {
+    "value": 3.804341, "coarse": 3.803130,
+    "program": "CalculiX, linear elasticity on second-order tetrahedra",
+    "version": "CalculiX 2.20", "settings": "mesh 5.0 mm", "settings_coarse": "mesh 8.0 mm",
+}
+BEAM["voices"] = [FIRST]
 
 
 def test_the_beam_recipe_works_both_formulas_out_itself(tmp_path):
@@ -197,7 +200,7 @@ def test_the_beam_recipe_works_both_formulas_out_itself(tmp_path):
     # FL³/3EI with I = 20·20³/12: the bench computes it, it is not handed in.
     assert round(kinds["analytic"]["value"], 4) == 3.8095
     assert kinds["analytic"]["cite"]["locators"]["theory"] == "Euler-Bernoulli beam theory"
-    assert kinds["computation"]["value"] == BEAM["coarse_displacement_mm"]
+    assert kinds["computation"]["value"] == FIRST["coarse"]
     assert one["status"] == "right for the model"
     # Nothing was measured, so nothing may be called known.
     assert result["calibrated"] is False
@@ -207,7 +210,7 @@ def test_the_beam_recipe_works_both_formulas_out_itself(tmp_path):
 def test_the_beam_recipe_gives_the_old_formula_the_error_its_assumptions_are_worth(tmp_path):
     # A stubby beam: Euler-Bernoulli drops shear, which is worth about (h/L)² of the answer.
     stocky = {**BEAM, "name": "stocky", "length_mm": 120, "height_mm": 40,
-              "fem_displacement_mm": 0.014165, "coarse_displacement_mm": 0.014145}
+              "voices": [{**FIRST, "value": 0.014165, "coarse": 0.014145}]}
     scene, result = run_recipe({"recipe": "beam_fem", "variants": [stocky]}, str(tmp_path))
     kinds = {c["kind"]: c for c in result["variants"][0]["compared"]}
     assert kinds["analytic"]["err"] == pytest.approx(kinds["analytic"]["value"] * (40 / 120) ** 2)
@@ -216,9 +219,9 @@ def test_the_beam_recipe_gives_the_old_formula_the_error_its_assumptions_are_wor
 
 
 def test_the_beam_recipe_refuses_numbers_that_were_typed_in(tmp_path):
-    with pytest.raises(ValueError, match="answered by the solver first"):
+    with pytest.raises(ValueError, match="answered by programs first"):
         run_recipe(
-            {"recipe": "beam_fem", "variants": [{"name": "a beam", "length_mm": 400}]},
+            {"recipe": "beam_fem", "variants": [{**BEAM, "voices": []}]},
             str(tmp_path),
         )
 
@@ -232,13 +235,15 @@ def test_an_embedded_atom_potential_comes_in_as_a_fitted_program(tmp_path):
             "variants": [
                 {
                     "name": "copper",
-                    "a_fine": 3.6356,
-                    "a_coarse": 3.6341,
-                    "program": "GPAW, density-functional theory",
-                    "version": "22.8.0",
-                    "settings_fine": "plane waves to 400 eV",
-                    "settings_coarse": "plane waves to 340 eV",
-                    "second": [
+                    "voices": [
+                        {
+                            "value": 3.6356,
+                            "coarse": 3.6341,
+                            "program": "GPAW, density-functional theory",
+                            "version": "22.8.0",
+                            "settings": "plane waves to 400 eV",
+                            "settings_coarse": "plane waves to 340 eV",
+                        },
                         {
                             "value": 3.615,
                             "err": 0.0005,
@@ -265,37 +270,14 @@ def test_an_embedded_atom_potential_comes_in_as_a_fitted_program(tmp_path):
 
 
 def test_a_second_finite_element_program_counts_as_one(tmp_path):
+    elmer = {
+        "value": 3.801747,
+        "program": "Elmer, linear elasticity on second-order tetrahedra",
+        "version": "ElmerSolver 26.2",
+        "settings": "clamped at one end, mesh 5.0 mm, direct solve",
+    }
     scene, _ = run_recipe(
-        {
-            "recipe": "beam_fem",
-            "question": "Does a solid-element solver get a beam right?",
-            "hypothesis": "it lands on beam theory",
-            "variants": [
-                {
-                    "name": "slender 400x20x20",
-                    "length_mm": 400,
-                    "width_mm": 20,
-                    "height_mm": 20,
-                    "force_N": 500,
-                    "fem_displacement_mm": 3.804341,
-                    "coarse_displacement_mm": 3.803013,
-                    "E_MPa": 210000,
-                    "nu": 0.3,
-                    "program": "CalculiX 2.20, second-order tetrahedra",
-                    "version": "ccx 2.20",
-                    "settings_coarse": "the same beam on an 8 mm mesh",
-                    "second": [
-                        {
-                            "value": 3.801747,
-                            "program": "Elmer, linear elasticity on second-order tetrahedra",
-                            "version": "ElmerSolver 26.2",
-                            "settings": "clamped at one end, mesh 5.0 mm, direct solve",
-                        }
-                    ],
-                }
-            ],
-        },
-        str(tmp_path),
+        {"recipe": "beam_fem", "variants": [{**BEAM, "voices": [FIRST, elmer]}]}, str(tmp_path)
     )
     one = scene["experiments"]["items"][0]["variants"][0]
     second = [c for c in one["compared"] if "Elmer" in c["source"]]
@@ -307,65 +289,95 @@ def test_a_second_finite_element_program_counts_as_one(tmp_path):
 
 
 def test_a_beam_whose_meshes_disagree_is_sent_back(tmp_path):
+    # What a solve cut short looks like: a third of the answer on one mesh.
+    cut = {**BEAM, "voices": [{**FIRST, "value": 1.2431}]}
     with pytest.raises(ValueError, match="has not converged"):
-        run_recipe(
-            {
-                "recipe": "beam_fem",
-                "question": "Does a solid-element solver get a beam right?",
-                "hypothesis": "it lands on beam theory",
-                "variants": [
-                    {
-                        "name": "slender",
-                        "length_mm": 400,
-                        "width_mm": 20,
-                        "height_mm": 20,
-                        "force_N": 500,
-                        # What a solve cut short looks like: a third of the answer on one mesh.
-                        "fem_displacement_mm": 1.2431,
-                        "coarse_displacement_mm": 3.8031,
-                        "E_MPa": 210000,
-                        "nu": 0.3,
-                        "program": "CalculiX 2.20",
-                        "version": "ccx 2.20",
-                        "settings_coarse": "an 8 mm mesh",
-                    }
-                ],
-            },
-            str(tmp_path),
-        )
+        run_recipe({"recipe": "beam_fem", "variants": [cut]}, str(tmp_path))
+    bare = {**BEAM, "voices": [{"value": 3.8, "program": "a program"}]}
+    with pytest.raises(ValueError, match="nobody can say what its number is worth"):
+        run_recipe({"recipe": "beam_fem", "variants": [bare]}, str(tmp_path))
 
 
-def test_every_recipe_that_wants_a_second_opinion_sets_the_exam_itself():
-    wants = [s["second_opinion_on"] for s in SPECS.values() if s.get("second_opinion_on")]
-    assert len(wants) == 2
-    for want in wants:
-        assert len(want["proofs"]) >= 3
-        assert want["not_by"], "the program that answered first may not second itself"
-        for proof in want["proofs"]:
+COMPUTED = {k: s["computes"] for k, s in SPECS.items() if s.get("computes")}
+
+
+def test_every_recipe_that_needs_programs_sets_their_exam_itself():
+    assert set(COMPUTED) == {"fcc_dft", "beam_fem", "bar_vibration", "cooling_fin"}
+    for rid, need in COMPUTED.items():
+        assert len(need["proofs"]) >= 3
+        row = SPECS[rid]["suggest"][0]
+        asked = items_of({"recipe": rid, "variants": [{"name": row} if isinstance(row, str) else row]})
+        for proof in need["proofs"]:
             # Asked in exactly the words a run asks in, so nobody can tell the exam from the job.
-            assert set(proof["input"]) == set(want["inputs"])
+            assert set(proof["input"]) == set(need["inputs"]) == set(asked[0])
             assert proof["expect"] > 0 and proof["source"]
+        assert asked[0] not in [p["input"] for p in need["proofs"]] or rid == "fcc_dft"
 
 
-def test_the_exam_is_not_a_beam_the_form_suggests():
-    spec = SPECS["beam_fem"]
-    offered = {(b["length_mm"], b["width_mm"], b["height_mm"]) for b in spec["suggest"]}
-    asked = {
-        (p["input"]["length_mm"], p["input"]["width_mm"], p["input"]["height_mm"])
-        for p in spec["second_opinion_on"]["proofs"]
-    }
-    assert not offered & asked
+def test_no_recipe_knows_a_program_by_name():
+    said = " ".join(str(s) for s in SPECS.values()).lower()
+    for name in ("calculix", "ccx", "elmer", "gpaw", "lammps"):
+        assert name not in said
 
 
 def test_two_other_programs_are_both_heard(tmp_path):
-    second = [
+    others = [
         {"value": 3.8017, "program": "Elmer", "version": "26.2", "settings": "its own mesh"},
         {"value": 3.8031, "program": "Aster", "version": "15", "settings": "its own mesh"},
     ]
     scene, _ = run_recipe(
-        {"recipe": "beam_fem", "variants": [{**BEAM, "second": second}]}, str(tmp_path)
+        {"recipe": "beam_fem", "variants": [{**BEAM, "voices": [FIRST, *others]}]}, str(tmp_path)
     )
     said = " ".join(
         c["source"] for c in scene["experiments"]["items"][0]["variants"][0]["compared"]
     )
     assert "Elmer" in said and "Aster" in said
+
+
+#: What the two programs really computed for these shapes.
+REAL = [
+    ("bar_vibration", {"length_mm": 400, "width_mm": 20, "height_mm": 20}, 104.5081, 104.509),
+    (
+        "cooling_fin",
+        {"length_mm": 80, "width_mm": 8, "height_mm": 8, "material": "stainless",
+         "h_W_m2K": 25, "excess_K": 60},
+        12.0503, 12.0449,
+    ),
+]
+
+
+def test_tone_and_heat_are_held_against_their_formulas(tmp_path):
+    for rid, row, first, other in REAL:
+        _hold(tmp_path / rid, rid, row, first, other)
+
+
+def _hold(tmp_path, rid, row, first, other):
+    voices = [
+        {**FIRST, "value": first, "coarse": first * 1.0002},
+        {"value": other, "coarse": other, "program": "Elmer", "version": "26.2"},
+    ]
+    variant = {"name": "one", **row, "voices": voices}
+    _, result = run_recipe({"recipe": rid, "variants": [variant]}, str(tmp_path))
+    got = result["variants"][0]
+    assert got["status"] == "right for the model"
+    assert got["independent"] is True
+    wrong = {**variant, "voices": [{**voices[0], "value": first * 1.2, "coarse": first * 1.2}]}
+    _, result = run_recipe({"recipe": rid, "variants": [wrong]}, str(tmp_path / "wrong"))
+    assert result["variants"][0]["status"] != "right for the model"
+
+
+REFUSED = [
+    ("beam_fem", {"name": "a block", "length_mm": 40, "width_mm": 20, "height_mm": 40, "force_N": 5}, "not a bar"),
+    ("beam_fem", {"name": "half", "length_mm": 400, "width_mm": 20}, "height"),
+    ("beam_fem", {"name": "", "length_mm": 400}, "name"),
+    ("bar_vibration", {"name": "foil", "length_mm": 400, "width_mm": 60, "height_mm": 1}, "too long and thin"),
+    ("bar_vibration", {"name": "odd", "length_mm": 400, "width_mm": 20, "height_mm": 20, "material": "cheese"}, "cheese"),
+    ("cooling_fin", {"name": "still", "length_mm": 50, "width_mm": 10, "height_mm": 5, "excess_K": 60}, "cooling"),
+    ("fcc_dft", {"name": "unobtainium"}, "unobtainium"),
+]
+
+
+def test_what_cannot_be_judged_is_refused_before_anybody_solves_it():
+    for rid, row, why in REFUSED:
+        with pytest.raises(ValueError, match=why):
+            items_of({"recipe": rid, "variants": [row]})

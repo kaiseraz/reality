@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { registerLabExperimentRoutes } from '../src/lab/experiment.ts';
-import type { GateEntry, Second } from '../src/lab/buyer.ts';
+import type { GateEntry, Voice } from '../src/lab/buyer.ts';
 import type { Item, Need } from '../src/lab/opinions.ts';
 import type { DockerRunner, RunRequest, RunResult } from '../src/sandbox/docker-runner.ts';
 
@@ -18,7 +18,6 @@ const need = (
   unit: 'x',
   asks: 'a number, for a test of the route',
   inputs,
-  not_by: ['itself'],
   proofs: [1, 2, 3].map((n) => ({
     name: `case ${n}`,
     input,
@@ -33,19 +32,7 @@ const SPECS = {
   fcc_dft: {
     id: 'fcc_dft',
     title: 'First principles against the crystal',
-    solver: 'gpaw',
-    second_opinion_on: need('lattice_constant_A', { symbol: 'the metal' }, { symbol: 'Al' }),
-    fields: [],
-  },
-  beam_fem: {
-    id: 'beam_fem',
-    title: 'A steel beam against the theory that built it',
-    solver: 'fem',
-    second_opinion_on: need(
-      'tip_deflection_mm',
-      { length_mm: 'length', E_MPa: 'stiffness' },
-      { length_mm: 1, E_MPa: 2 },
-    ),
+    computes: need('lattice_constant_A', { symbol: 'the metal' }, { symbol: 'Al' }),
     fields: [],
   },
 };
@@ -57,19 +44,6 @@ const PAGE = {
   notes: [],
   runs: [],
 };
-/** What the structures engine writes when it has solved a beam on two meshes. */
-const BEAM_SUMMARY = {
-  shape: 'beam',
-  E_MPa: 210000,
-  nu: 0.3,
-  nodes: 13241,
-  mesh_mm: 5,
-  coarse_mesh_mm: 8,
-  fem_displacement_mm: 3.804341,
-  coarse_displacement_mm: 3.80313,
-  solve_s: 9.6,
-  versions: { calculix: '2.20', freecad: '0.20.2' },
-};
 const SUMMARY = {
   title: 'Which alloy resists compression best?',
   question: 'Which alloy resists compression best?',
@@ -80,60 +54,44 @@ const SUMMARY = {
 };
 
 /** A bench that writes what a run leaves behind, and remembers what it was asked. */
-function fakeRunner(
-  fail?: { stderr: string },
-  opts: {
-    solverImage?: boolean;
-    solved?: unknown[];
-  } = {},
-): {
-  runner: Pick<DockerRunner, 'run' | 'imageExists'>;
-  calls: RunRequest[];
-} {
+function fakeRunner(fail?: { stderr: string }, opts: { refuse?: string } = {}) {
   const calls: RunRequest[] = [];
-  const runner = {
-    imageExists: async (_name: string) => opts.solverImage !== false,
+  const runner: Pick<DockerRunner, 'run'> = {
     async run(req: RunRequest): Promise<RunResult> {
       calls.push(req);
       const dir = await mkdtemp(join(tmpdir(), 'fake-exp-'));
-      const asksForSpecs = req.code.includes('SPECS');
-      const isSolver = req.code.includes('EquationOfState');
-      const isBeam = req.code.includes('ccxtools');
       const isPage = req.code.includes('provebench.validation');
-      const names = fail
-        ? []
-        : isPage
-          ? ['validation.html']
-          : isBeam
-            ? ['summary.json']
-            : asksForSpecs || isSolver
-              ? []
-              : ['scene.json', 'checks.json', 'cell.cif'];
-      for (const name of names) {
-        const body = isPage
-          ? '<!DOCTYPE html><h1>Validation</h1>'
-          : isBeam
-            ? JSON.stringify(BEAM_SUMMARY)
-            : `{"${name}": true}`;
-        await writeFile(join(dir, name), body, 'utf8');
-      }
+      const isItems = req.code.includes('items_of');
+      const quiet = req.code.includes('SPECS') || isItems;
+      const bad =
+        fail ??
+        (isItems && opts.refuse ? { stderr: JSON.stringify({ error: opts.refuse }) } : undefined);
+      const names =
+        bad || quiet
+          ? []
+          : isPage
+            ? ['validation.html']
+            : ['scene.json', 'checks.json', 'cell.cif'];
+      for (const name of names)
+        await writeFile(
+          join(dir, name),
+          isPage ? '<!DOCTYPE html><h1>Validation</h1>' : `{"${name}": true}`,
+          'utf8',
+        );
+      const said = isItems
+        ? [{ symbol: 'Cu' }]
+        : req.code.includes('SPECS')
+          ? SPECS
+          : isPage
+            ? PAGE
+            : SUMMARY;
       return {
         runId: 'r1',
         image: req.image ?? 'none',
-        exitCode: fail ? 4 : 0,
-        status: fail ? 'failed' : 'succeeded',
-        stdout: fail
-          ? ''
-          : JSON.stringify(
-              asksForSpecs
-                ? SPECS
-                : isPage
-                  ? PAGE
-                  : isSolver
-                    ? { solved: opts.solved ?? [] }
-                    : SUMMARY,
-            ),
-        stderr: fail?.stderr ?? '',
+        exitCode: bad ? 4 : 0,
+        status: bad ? 'failed' : 'succeeded',
+        stdout: bad ? '' : JSON.stringify(said),
+        stderr: bad?.stderr ?? '',
         durationMs: 1,
         outputs: names.map((name) => ({ name, path: join(dir, name), sizeBytes: 12 })),
         outputErrors: [],
@@ -159,14 +117,8 @@ describe('an experiment started from the lab page', () => {
   let app: FastifyInstance;
   let dir: string;
 
-  const serve = async (
-    fail?: { stderr: string },
-    opts?: {
-      solverImage?: boolean;
-      solved?: unknown[];
-    },
-  ) => {
-    const fake = fakeRunner(fail, opts);
+  const serve = async (fail?: { stderr: string }) => {
+    const fake = fakeRunner(fail);
     app = Fastify();
     registerLabExperimentRoutes(app, { runner: fake.runner, dir });
     await app.ready();
@@ -293,22 +245,23 @@ describe('an experiment started from the lab page', () => {
   });
 });
 
-describe('a recipe the bench cannot answer alone', () => {
+describe('a recipe programs have to compute first', () => {
   let app: FastifyInstance;
   let dir: string;
-
-  const BEAM = {
-    recipe: 'beam_fem',
-    question: 'Does a solid-element solver get a beam right?',
-    hypothesis: 'It lands on beam theory',
-    variants: [{ name: 'slender', length_mm: 400, width_mm: 20, height_mm: 20, force_N: 500 }],
-  };
 
   const DFT = {
     recipe: 'fcc_dft',
     question: 'Does quantum mechanics get the spacing right?',
     hypothesis: 'It lands on the measured one',
     variants: [{ name: 'copper' }],
+  };
+  const VOICE: Voice = {
+    value: 3.6411,
+    coarse: 3.6404,
+    program: 'A solver',
+    version: '1',
+    settings: 'fine',
+    cite: 'A solver',
   };
 
   beforeEach(async () => {
@@ -321,9 +274,8 @@ describe('a recipe the bench cannot answer alone', () => {
   });
 
   const serve = async (
-    opts: { solverImage?: boolean; solved?: unknown[] },
-    seconds: Second[][] = [],
-    gate: GateEntry[] = [],
+    said: { voices?: Voice[][]; gate?: GateEntry[]; why?: string } = {},
+    opts: { refuse?: string; nobody?: boolean } = {},
   ) => {
     const fake = fakeRunner(undefined, opts);
     const asked: { owner: string | null; need: Need; items: readonly Item[] }[] = [];
@@ -331,83 +283,63 @@ describe('a recipe the bench cannot answer alone', () => {
     registerLabExperimentRoutes(app, {
       runner: fake.runner,
       dir,
-      buyer: {
-        buying: false,
-        opinions: async (owner, need, items) => {
-          asked.push({ owner, need, items });
-          return { seconds, gate };
-        },
-        needs: async () => [],
-        list: async () => [],
-      },
+      ...(opts.nobody
+        ? {}
+        : {
+            buyer: {
+              buying: false,
+              voices: async (owner, need, items) => {
+                asked.push({ owner, need, items });
+                return { voices: [[VOICE]], gate: [], why: '', ...said };
+              },
+              needs: async () => [],
+              list: async () => [],
+            },
+          }),
     });
     await app.ready();
     return { ...fake, asked };
   };
-  const COPPER = {
-    variant: 'copper',
-    symbol: 'Cu',
-    a_coarse: 3.6404,
-    a_fine: 3.6411,
-    program: 'GPAW',
-    version: 'GPAW 22.8.0',
-    settings_coarse: 'coarse',
-    settings_fine: 'fine',
-    seconds: 290,
-  };
+  const ask = (payload: object) =>
+    app.inject({ method: 'POST', url: '/api/lab/experiments', payload });
 
-  it('solves the physics first and hands the numbers to the bench', async () => {
-    const fake = await serve({
-      solved: [
-        {
-          variant: 'copper',
-          symbol: 'Cu',
-          a_coarse: 3.6404,
-          a_fine: 3.6411,
-          program: 'GPAW',
-          version: 'GPAW 22.8.0',
-          settings_coarse: 'coarse',
-          settings_fine: 'fine',
-          seconds: 290,
-        },
-      ],
-    });
-    const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: DFT });
-    expect(res.statusCode).toBe(200);
-    const solver = fake.calls.find((c) => c.code.includes('EquationOfState'));
-    expect(solver?.image).toContain('gpaw');
-    const bench = fake.calls.at(-1);
-    expect(bench?.image).not.toContain('gpaw');
-  });
-
-  it('tells a second program what was asked and never what the first one answered', async () => {
-    const fake = await serve({ solved: [COPPER] }, [
-      [
-        {
-          value: 3.615,
-          program: 'LAMMPS',
-          version: '2021',
-          settings: 'Cu_u3.eam',
-          cite: 'LAMMPS',
-          fitted_to: 'the measured lattice constant of copper',
-        },
-      ],
+  it('asks for what the recipe worked out, and hands every answer to the bench', async () => {
+    const fitted = { ...VOICE, value: 3.615, fitted_to: 'the measured lattice constant' };
+    const fake = await serve({ voices: [[VOICE, fitted]] });
+    expect((await ask(DFT)).statusCode).toBe(200);
+    expect(fake.asked).toMatchObject([
+      { owner: null, need: { quantity: 'lattice_constant_A' }, items: [{ symbol: 'Cu' }] },
     ]);
-    const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: DFT });
-    expect(res.statusCode).toBe(200);
-    expect(fake.asked[0]?.owner).toBeNull();
-    expect(fake.asked[0]?.items).toEqual([{ symbol: 'Cu' }]);
-    // What the bench is handed carries what the program was fitted to, not just its number.
     const sent = JSON.parse(
       await readFile(String(fake.calls.at(-1)?.inputs?.[0]?.hostPath), 'utf8'),
-    ) as { variants: { second?: unknown[] }[] };
-    expect(sent.variants[0]?.second).toMatchObject([
-      { value: 3.615, fitted_to: 'the measured lattice constant of copper' },
-    ]);
+    ) as { variants: { name: string; voices: Voice[] }[] };
+    expect(sent.variants).toEqual([{ name: 'copper', voices: [VOICE, fitted] }]);
   });
 
-  it('runs on without a second program, and keeps what happened at the gate', async () => {
-    const miss = {
+  it('spends no program on a variant the recipe could not judge', async () => {
+    const fake = await serve({}, { refuse: 'There is nothing measured here for "copper".' });
+    const res = await ask(DFT);
+    expect(res.statusCode).toBe(422);
+    expect(res.json().message).toContain('nothing measured');
+    expect(fake.asked).toEqual([]);
+    expect((await app.inject({ url: '/api/lab/experiments' })).json()).toEqual([]);
+  });
+
+  it('says why when nobody may answer, and keeps nothing of the run', async () => {
+    await serve({ voices: [[]], why: 'No program here could compute this. Nobody answers it.' });
+    const res = await ask(DFT);
+    expect(res.statusCode).toBe(422);
+    expect(res.json().message).toContain('Nobody answers it');
+    expect((await app.inject({ url: '/api/lab/experiments' })).json()).toEqual([]);
+  });
+
+  it('says so when this machine has no way to ask a program at all', async () => {
+    await serve({}, { nobody: true });
+    expect((await ask(DFT)).statusCode).toBe(422);
+  });
+
+  it('keeps what happened at the gate with the run', async () => {
+    const miss: GateEntry = {
       id: 'lammps',
       name: 'LAMMPS',
       quantity: 'lattice_constant_A',
@@ -417,94 +349,22 @@ describe('a recipe the bench cannot answer alone', () => {
       why: 'it missed case 1 by 9%',
       cases: [],
     };
-    const fake = await serve({ solved: [COPPER] }, [[]], [miss]);
-    const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: DFT });
-    expect(res.statusCode).toBe(200);
-    const sent = await readFile(String(fake.calls.at(-1)?.inputs?.[0]?.hostPath), 'utf8');
-    expect(sent).not.toContain('"second"');
-    const id = (res.json() as { id: string }).id;
+    await serve({ gate: [miss] });
+    const { id } = (await ask(DFT)).json() as { id: string };
     expect(JSON.parse(await readFile(join(dir, id, 'gate.json'), 'utf8'))).toEqual([miss]);
   });
 
-  it('asks nobody for a recipe that wants no second opinion, and lets nobody type one in', async () => {
-    const fake = await serve({});
-    const plain = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: BODY });
-    expect(plain.statusCode).toBe(200);
+  it('asks nobody for a recipe that needs no program, and lets nobody type an answer in', async () => {
+    const fake = await serve();
+    expect((await ask(BODY)).statusCode).toBe(200);
     expect(fake.asked).toEqual([]);
-    const typed = {
-      ...DFT,
-      variants: [{ name: 'copper', second: [{ value: 3.615, program: 'trust me' }] }],
-    };
-    const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: typed });
-    expect(res.statusCode).toBe(400);
-  });
-
-  it('says so in plain words when the solver image is not there', async () => {
-    await serve({ solverImage: false });
-    const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: DFT });
-    expect(res.statusCode).toBe(422);
-    expect(res.json().message).toContain('not on this machine');
-  });
-
-  it('solves a beam in the structures image and hands the deflection to the bench', async () => {
-    const fake = await serve({});
-    const res = await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: BEAM });
-    expect(res.statusCode).toBe(200);
-    const solved = fake.calls.find((c) => c.code.includes('ccxtools'));
-    expect(solved?.image).toContain('fem');
-    // The beam goes to the solver as values; the bench is asked afterwards, in its own image.
-    expect(solved?.code).toMatch(/length_mm[^0-9]*400/);
-    const bench = fake.calls.at(-1);
-    expect(bench?.image).not.toContain('fem');
-    expect(bench?.inputs?.[0]?.name).toBe('run.json');
-  });
-
-  it('hands the beam on as it was solved, by the inputs the recipe names', async () => {
-    const fake = await serve({});
-    await app.inject({ method: 'POST', url: '/api/lab/experiments', payload: BEAM });
-    expect(fake.asked[0]?.items).toEqual([{ length_mm: 400, E_MPa: 210000 }]);
+    const typed = { ...DFT, variants: [{ name: 'copper', voices: [VOICE] }] };
+    expect((await ask(typed)).statusCode).toBe(400);
   });
 
   it('says which programs speak here and what is missing', async () => {
-    await serve({});
+    await serve();
     const res = await app.inject({ url: '/api/lab/programs' });
     expect(res.json()).toEqual({ buying: false, needs: [], offers: [] });
-  });
-
-  it('refuses a block that is too stubby to be a beam', async () => {
-    await serve({});
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/lab/experiments',
-      payload: {
-        ...BEAM,
-        variants: [{ name: 'a block', length_mm: 40, width_mm: 20, height_mm: 40, force_N: 500 }],
-      },
-    });
-    expect(res.statusCode).toBe(422);
-    expect(res.json().message).toContain('a block');
-    expect(res.json().message).toContain('not a beam');
-  });
-
-  it('says so when a beam is missing a measurement of itself', async () => {
-    await serve({});
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/lab/experiments',
-      payload: { ...BEAM, variants: [{ name: 'half a beam', length_mm: 400, width_mm: 20 }] },
-    });
-    expect(res.statusCode).toBe(422);
-    expect(res.json().message).toContain('height mm');
-  });
-
-  it('refuses a crystal the solver has no datasets for', async () => {
-    await serve({});
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/lab/experiments',
-      payload: { ...DFT, variants: [{ name: 'unobtainium' }] },
-    });
-    expect(res.statusCode).toBe(422);
-    expect(res.json().message).toContain('unobtainium');
   });
 });

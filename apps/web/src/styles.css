@@ -6343,6 +6343,8 @@ body.bench-max .app {
   margin: 0 0 8px;
 }
 .lab-programs {
+  max-height: 40vh;
+  overflow-y: auto;
   display: flex;
   flex-wrap: wrap;
   gap: 4px 22px;

@@ -18,7 +18,6 @@ const NEED = Need.parse({
   unit: 'mm',
   asks: 'twice the number it is given, for a test',
   inputs: { x: 'the number' },
-  not_by: ['firstsolver'],
   proofs: [1, 2, 3].map((x) => ({
     name: `twice ${x}`,
     input: { x },
@@ -52,6 +51,8 @@ function world(programs: Record<string, Says>, alone: Says = () => undefined) {
   const runner = {
     imageExists: async (image: string) => here(image),
     async run(req: RunRequest): Promise<RunResult> {
+      // Before the first import, or the program has already started a thread for every core.
+      expect(req.code.startsWith('import os\nfor _v in ("OMP_NUM_THREADS"')).toBe(true);
       const line = req.code.split('\n').find((l) => l.startsWith('P = json.loads('))!;
       const params = JSON.parse(JSON.parse(line.slice('P = json.loads('.length, -1)) as string) as {
         inputs: { items: Item[] };
@@ -132,26 +133,28 @@ describe('the buyer', () => {
   it('finds a program, examines it, and only then asks it the run’s question', async () => {
     const w = world({ [IMG]: (x) => 2 * x * 1.002 });
     const { buyer } = buyerIn(w, [item()]);
-    const got = await buyer.opinions(null, NEED, [{ x: 10 }, { x: 20 }]);
-    expect(got.seconds.map((s) => s[0]?.value)).toEqual([20.04, 40.08]);
+    const got = await buyer.voices(null, NEED, [{ x: 10 }, { x: 20 }]);
+    expect(got.voices.map((s) => s[0]?.value)).toEqual([20.04, 40.08]);
     expect(got.gate).toMatchObject([{ id: 'doubler', ok: true }]);
     expect(got.gate[0]?.cases).toHaveLength(3);
     // The exam in the program and without it, then the job.
     expect(w.calls.map((c) => c.image)).toEqual([IMG, '', IMG]);
     // Neither the exam nor the job says which it is, and the known answers are never sent.
     expect(w.calls[0]?.items).toEqual([1, 2, 3].map((x, n) => ({ x, variant: `case-${n + 1}` })));
-    expect(await buyer.needs(null)).toMatchObject([{ quantity: 'twice_x', status: 'met' }]);
+    expect(await buyer.needs(null)).toMatchObject([
+      { quantity: 'twice_x', status: 'open', note: 'Only Doubler answers it.' },
+    ]);
   });
 
   it('examines once per build and script, not once per run', async () => {
     const w = world({ [IMG]: (x) => 2 * x });
     const { buyer } = buyerIn(w, [item()]);
-    await buyer.opinions(null, NEED, [{ x: 10 }]);
-    await buyer.opinions(null, NEED, [{ x: 10 }]);
+    await buyer.voices(null, NEED, [{ x: 10 }]);
+    await buyer.voices(null, NEED, [{ x: 10 }]);
     expect(w.calls).toHaveLength(4);
     // The script on the shelf changed: what passed before is not what would run now.
     const { buyer: later } = buyerIn(w, [item({ program: `${SCRIPT} better` })]);
-    await later.opinions(null, NEED, [{ x: 10 }]);
+    await later.voices(null, NEED, [{ x: 10 }]);
     expect(w.calls).toHaveLength(7);
     expect((await later.list(null))[0]?.runs).toBe(3);
   });
@@ -159,67 +162,80 @@ describe('the buyer', () => {
   it('refuses one that is right twice and wrong once', async () => {
     const w = world({ [IMG]: (x) => (x === 3 ? 7 : 2 * x) });
     const { buyer } = buyerIn(w, [item()]);
-    const got = await buyer.opinions(null, NEED, [{ x: 10 }]);
-    expect(got.seconds).toEqual([[]]);
+    const got = await buyer.voices(null, NEED, [{ x: 10 }]);
+    expect(got.voices).toEqual([[]]);
     expect(got.gate[0]?.ok).toBe(false);
     expect(got.gate[0]?.why).toContain('missed twice 3 by 16.67%');
     expect(await buyer.needs(null)).toMatchObject([{ status: 'open' }]);
     // A miss stands: it is not asked again until it is another build or another script.
     const before = w.calls.length;
-    await buyer.opinions(null, NEED, [{ x: 10 }]);
+    await buyer.voices(null, NEED, [{ x: 10 }]);
     expect(w.calls).toHaveLength(before);
   });
 
   it('refuses a script that finds the answers without its program', async () => {
     const w = world({ [IMG]: (x) => 2 * x }, (x) => 2 * x);
     const { buyer } = buyerIn(w, [item()]);
-    const got = await buyer.opinions(null, NEED, [{ x: 10 }]);
-    expect(got.seconds).toEqual([[]]);
+    const got = await buyer.voices(null, NEED, [{ x: 10 }]);
+    expect(got.voices).toEqual([[]]);
     expect(got.gate[0]?.why).toContain('works them out itself');
   });
 
   it('asks again when a program gave no number, but not for ever', async () => {
     const w = world({ [IMG]: () => undefined });
     const { buyer } = buyerIn(w, [item()]);
-    for (let run = 0; run < 5; run++) await buyer.opinions(null, NEED, [{ x: 10 }]);
+    for (let run = 0; run < 5; run++) await buyer.voices(null, NEED, [{ x: 10 }]);
     expect(w.calls.filter((c) => c.image === IMG)).toHaveLength(3);
   });
 
-  it('hears a fitted program, says what it was fitted to, and keeps looking', async () => {
+  it('lets no fitted program answer first, and says what it was fitted to', async () => {
     const other = 'reality-instrument-free:dev';
-    const w = world({ [IMG]: (x) => 2 * x, [other]: (x) => 2 * x });
+    const w = world({ [IMG]: (x) => 2 * x, [other]: (x) => 2 * x * 1.005 });
     const fitted = item({ fitted_to: 'measured doubles' });
     const { buyer } = buyerIn(w, [fitted]);
-    const got = await buyer.opinions(null, NEED, [{ x: 10 }]);
-    expect(got.seconds[0]).toMatchObject([{ value: 20, fitted_to: 'measured doubles' }]);
-    expect(await buyer.needs(null)).toMatchObject([
-      { status: 'open', note: expect.stringContaining('counts for nothing') },
-    ]);
+    const alone = await buyer.voices(null, NEED, [{ x: 10 }]);
+    expect(alone.why).toContain('No program here could compute this');
+    expect(alone.why).toContain('counts for nothing');
     const { buyer: later } = buyerIn(w, [
       fitted,
       item({ id: 'freebie', name: 'Free', image: other }),
     ]);
-    const both = await later.opinions(null, NEED, [{ x: 10 }]);
-    expect(both.seconds[0]).toHaveLength(2);
-    expect(await later.needs(null)).toMatchObject([{ status: 'met', note: 'Free answers it.' }]);
+    const both = await later.voices(null, NEED, [{ x: 10 }]);
+    expect(both.why).toBe('');
+    // The fitted one is nearer on the exam, and still speaks second.
+    expect(both.voices[0]?.map((v) => v.program.split(',')[0])).toEqual(['Free', 'Doubler']);
+    expect(both.voices[0]?.[1]?.fitted_to).toBe('measured doubles');
+    expect(await later.needs(null)).toMatchObject([
+      { status: 'open', note: expect.stringContaining('Only Free answers it') },
+    ]);
   });
 
-  it('lets nobody second himself, under whatever name he comes back', async () => {
-    const w = world({ [IMG]: (x) => 2 * x });
-    for (const same of [
-      item({ packages: ['firstsolver-ccx'] }),
-      item({ program: `${SCRIPT}\nrun(["firstsolver", "-i"])` }),
-    ]) {
-      const { buyer } = buyerIn(w, [same]);
-      expect((await buyer.opinions(null, NEED, [{ x: 10 }])).seconds).toEqual([[]]);
-    }
-    expect(w.calls).toHaveLength(0);
+  it('lets whoever did best on the exam answer first, and the next when that one goes', async () => {
+    const near = 'reality-instrument-near:dev';
+    const w = world({ [IMG]: (x) => 2 * x * 1.004, [near]: (x) => 2 * x * 1.001 });
+    const { buyer, instruments } = buyerIn(w, [
+      item(),
+      item({ id: 'nearer', name: 'Nearer', image: near }),
+    ]);
+    const first = async () =>
+      (await buyer.voices(null, NEED, [{ x: 10 }])).voices[0]?.map((v) =>
+        Number(v.value.toFixed(6)),
+      );
+    expect(await first()).toEqual([20.02, 20.08]);
+    expect(await buyer.needs(null)).toMatchObject([
+      { status: 'met', note: expect.stringContaining('answer it') },
+    ]);
+    await instruments.withdraw(null, 'nearer');
+    expect(await first()).toEqual([20.08]);
+    expect(await buyer.needs(null)).toMatchObject([
+      { status: 'open', note: expect.stringContaining('withdrawn') },
+    ]);
   });
 
   it('downloads nothing while buying is off, and says what is missing', async () => {
     const w = world({});
     const { buyer } = buyerIn(w, [item()]);
-    expect((await buyer.opinions(null, NEED, [{ x: 10 }])).seconds).toEqual([[]]);
+    expect((await buyer.voices(null, NEED, [{ x: 10 }])).voices).toEqual([[]]);
     expect(buyer.buying).toBe(false);
     expect(w.docker.filter((a) => a[0] === 'build')).toEqual([]);
     expect(await buyer.needs(null)).toMatchObject([{ status: 'open', asked: 1 }]);
@@ -228,10 +244,10 @@ describe('the buyer', () => {
   it('does not ask a program the person withdrew', async () => {
     const w = world({ [IMG]: (x) => 2 * x });
     const { buyer, instruments } = buyerIn(w, [item()]);
-    await buyer.opinions(null, NEED, [{ x: 10 }]);
+    await buyer.voices(null, NEED, [{ x: 10 }]);
     await instruments.withdraw(null, 'doubler');
-    const got = await buyer.opinions(null, NEED, [{ x: 10 }]);
-    expect(got.seconds).toEqual([[]]);
+    const got = await buyer.voices(null, NEED, [{ x: 10 }]);
+    expect(got.voices).toEqual([[]]);
     expect(got.gate[0]?.why).toContain('withdrew');
   });
 
@@ -242,7 +258,7 @@ describe('the buyer', () => {
     const { id, name, basis, fitted_to, program } = item();
     const offer = { id, name, basis, fitted_to, program };
     expect(await buyer.offer(null, 'twice_x', offer)).toMatchObject({ ok: false });
-    await buyer.opinions(null, NEED, [{ x: 10 }]);
+    await buyer.voices(null, NEED, [{ x: 10 }]);
     const brief = await buyer.brief(null);
     expect(brief).toContain('twice_x');
     expect(brief).not.toContain('twice 3');
@@ -253,8 +269,8 @@ describe('the buyer', () => {
       purpose: 'x',
     });
     expect(await buyer.offer(null, 'twice_x', offer)).toMatchObject({ ok: true });
-    expect((await buyer.opinions(null, NEED, [{ x: 10 }])).seconds[0]?.[0]?.value).toBe(20);
-    expect(await buyer.brief(null)).toBe('');
+    expect((await buyer.voices(null, NEED, [{ x: 10 }])).voices[0]?.[0]?.value).toBe(20);
+    expect(await buyer.brief(null)).toContain('Only Doubler answers it');
   });
 });
 
@@ -273,9 +289,13 @@ describe('buying, switched on', () => {
   });
 
   it('learns from each refusal and ends with a program that passed', async () => {
-    const w = world({ [tagged('wrong')]: (x) => 3 * x, [tagged('right')]: (x) => 2 * x });
+    const w = world({
+      [tagged('wrong')]: (x) => 3 * x,
+      [tagged('right')]: (x) => 2 * x,
+      [tagged('also')]: (x) => 2 * x,
+    });
     const heard: Attempt[][] = [];
-    const steps = [step('missing'), step('firstsolver'), step('wrong'), step('right')];
+    const steps = [step('missing'), step('wrong'), step('right'), step('right'), step('also')];
     const live: Supplier = {
       source: 'model',
       async next(_need, history) {
@@ -285,16 +305,19 @@ describe('buying, switched on', () => {
     };
     const { buyer } = buyerIn(w, [], live);
     // The run does not wait for the shop: it goes on, and the next one finds the program there.
-    expect((await buyer.opinions(null, NEED, [{ x: 10 }])).seconds).toEqual([[]]);
+    expect((await buyer.voices(null, NEED, [{ x: 10 }])).voices).toEqual([[]]);
     await buyer.settled();
     expect(heard.at(-1)?.map((h) => h.said)).toEqual([
       expect.stringContaining('Unable to locate package'),
-      expect.stringContaining('cannot be the second one'),
       expect.stringContaining('missed twice 1'),
+      expect.stringContaining('it hit 3 of 3'),
+      expect.stringContaining('cannot second itself'),
     ]);
-    expect(await buyer.needs(null)).toMatchObject([{ status: 'met', note: 'right answers it.' }]);
-    expect((await buyer.opinions(null, NEED, [{ x: 10 }])).seconds[0]?.[0]?.value).toBe(20);
-    expect(heard).toHaveLength(4);
+    expect(await buyer.needs(null)).toMatchObject([
+      { status: 'met', note: 'right and also answer it.' },
+    ]);
+    expect((await buyer.voices(null, NEED, [{ x: 10 }])).voices[0]?.[0]?.value).toBe(20);
+    expect(heard).toHaveLength(5);
   });
 
   it('says so when the search breaks off, and the run is none the worse', async () => {
@@ -305,10 +328,10 @@ describe('buying, switched on', () => {
       },
     };
     const { buyer } = buyerIn(world({}), [], live);
-    await buyer.opinions(null, NEED, [{ x: 10 }]);
+    await buyer.voices(null, NEED, [{ x: 10 }]);
     await buyer.settled();
     expect(await buyer.needs(null)).toMatchObject([
-      { status: 'open', note: 'The search stopped: no credit left' },
+      { status: 'open', note: expect.stringContaining('The search stopped: no credit left') },
     ]);
   });
 
@@ -342,21 +365,28 @@ describe('buying, switched on', () => {
   it('builds a program again that was let go for room, before it shops for another', async () => {
     const w = world({ [tagged('right')]: (x) => 2 * x });
     const steps = [step('right')];
-    let asked = 0;
-    const live: Supplier = { source: 'model', next: async () => steps[asked++] ?? null };
+    let sold = 0;
+    const live: Supplier = {
+      source: 'model',
+      next: async () => {
+        const next = steps.shift() ?? null;
+        if (next) sold += 1;
+        return next;
+      },
+    };
     const { buyer } = buyerIn(w, [], live);
-    await buyer.opinions(null, NEED, [{ x: 10 }]);
+    await buyer.voices(null, NEED, [{ x: 10 }]);
     await buyer.settled();
     w.removed.add(tagged('right'));
     const { buyer: off } = buyerIn(w, []);
-    await off.opinions(null, NEED, [{ x: 10 }]);
+    await off.voices(null, NEED, [{ x: 10 }]);
     expect(await off.needs(null)).toMatchObject([
       { status: 'open', note: expect.stringContaining('not on this machine any more') },
     ]);
-    await buyer.opinions(null, NEED, [{ x: 10 }]);
+    await buyer.voices(null, NEED, [{ x: 10 }]);
     await buyer.settled();
-    expect(asked).toBe(1);
-    expect((await buyer.opinions(null, NEED, [{ x: 10 }])).seconds[0]?.[0]?.value).toBe(20);
+    expect(sold).toBe(1);
+    expect((await buyer.voices(null, NEED, [{ x: 10 }])).voices[0]?.[0]?.value).toBe(20);
   });
 
   it('asks the model in the need’s words and keeps the exam to itself', async () => {

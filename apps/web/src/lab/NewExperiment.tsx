@@ -152,17 +152,11 @@ export function NewExperiment({
     return (
       <div className="lab-reading exp-running">
         <Icon name="flask" />
-        <b>{spec?.solver ? 'The solver is working' : 'The bench is measuring'}</b>
+        <b>{spec?.computes ? 'The programs are working' : 'The bench is measuring'}</b>
         <p>
-          {spec?.solver === 'gpaw'
-            ? 'The physics is being solved from first principles, twice over on two grids, before the bench sees a single number. About five minutes per ' +
-              spec.variant_label +
-              '; leaving this page does not stop it.'
-            : spec?.solver
-              ? 'Each ' +
-                spec.variant_label +
-                ' is being meshed and solved as a solid, twice over on two meshes, before the bench sees a single number. A minute or two each; leaving this page does not stop it.'
-              : 'Every variant is worked out twice over and held against what is published. Nothing is called a discovery here; the verdict says what each number is.'}
+          {spec?.computes
+            ? 'Whoever may compute this is asked, each on two grids, before the bench sees a single number. A program that is new here first has to get three known cases right, which happens once and takes from a minute to a quarter of an hour. Leaving this page does not stop it.'
+            : 'Every variant is worked out twice over and held against what is published. Nothing is called a discovery here; the verdict says what each number is.'}
         </p>
         <span className="lab-reading-bar" />
       </div>

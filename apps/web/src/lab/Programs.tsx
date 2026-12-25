@@ -6,7 +6,7 @@ import { Icon } from '../ui/Icon.tsx';
 const num = (v: number | null) => (v === null ? '–' : Number(v.toPrecision(5)).toString());
 /** tip_deflection_mm reads as "tip deflection". */
 export const plain = (quantity: string) =>
-  quantity.replace(/_(mm|A|nm|eV|K|Pa|MPa|N)$/, '').replace(/_/g, ' ');
+  quantity.replace(/_(mm|A|nm|eV|K|Hz|Pa|MPa|N)$/, '').replace(/_/g, ' ');
 
 /** What a program's word is worth here, in a few words. */
 export function standing(o: LabPrograms['offers'][number]): string {
@@ -17,8 +17,8 @@ export function standing(o: LabPrograms['offers'][number]): string {
 }
 
 /**
- * The other programs on the bench: who passed the exam, on which cases, and which questions
- * nobody here can second yet. Nothing on this list was put there by hand.
+ * Who computes on the bench, question by question: who passed the exam, on which cases, and
+ * where one more program is missing. Nothing on this list was put there by hand.
  */
 export function Programs() {
   const [data, setData] = useState<LabPrograms | null>(null);
@@ -32,44 +32,56 @@ export function Programs() {
       alive = false;
     };
   }, []);
-  const missing = data?.needs.filter((n) => n.status !== 'met') ?? [];
-  if (!data || (data.offers.length === 0 && missing.length === 0)) return null;
+  if (!data || (data.offers.length === 0 && data.needs.length === 0)) return null;
+  const quantities = [...new Set([...data.needs, ...data.offers].map((x) => x.quantity))];
   return (
     <div className="lab-programs small">
-      {data.offers.map((o) => (
-        <details key={`${o.id}:${o.quantity}`}>
-          <summary>
-            <Icon name={o.status === 'passed' ? 'check' : 'alert'} /> <b>{o.name}</b> on{' '}
-            {plain(o.quantity)} <span className="muted">{standing(o)}</span>
-          </summary>
-          <table className="instrument-cases">
-            <tbody>
-              {o.cases.map((c) => (
-                <tr key={c.name} title={c.source}>
-                  <td>{c.ok ? '✓' : '✗'}</td>
-                  <td>{c.name}</td>
-                  <td className="muted">
-                    {num(c.got)} against {num(c.expected)}
-                    {c.off_pct === null ? '' : `, ${c.off_pct.toFixed(2)}% off`}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {o.status === 'failed' && <p className="muted">{o.note}</p>}
-        </details>
-      ))}
-      {missing.map((n) => (
-        <p key={n.quantity} title={n.asks}>
-          <Icon name="search" /> <b>Missing:</b> a second program for {plain(n.quantity)}.{' '}
-          <span className="muted">
-            {n.note}{' '}
-            {n.status === 'looking' || data.buying
-              ? ''
-              : 'Searching by itself is switched off, so nothing is downloaded.'}
-          </span>
-        </p>
-      ))}
+      {quantities.map((q) => {
+        const need = data.needs.find((n) => n.quantity === q);
+        const offers = data.offers.filter((o) => o.quantity === q);
+        const met = need?.status === 'met';
+        return (
+          <details key={q}>
+            <summary title={need?.asks}>
+              <Icon name={met ? 'check' : 'search'} /> <b>{plain(q)}</b>{' '}
+              <span className="muted">
+                {offers
+                  .filter((o) => o.status === 'passed' && !o.fittedTo)
+                  .map((o) => o.name)
+                  .join(' and ') || 'nobody yet'}
+                {met ? '' : ', one more program is missing'}
+              </span>
+            </summary>
+            {offers.map((o) => (
+              <div key={o.id}>
+                <b>{o.name}</b> <span className="muted">{standing(o)}</span>
+                <table className="instrument-cases">
+                  <tbody>
+                    {o.cases.map((c) => (
+                      <tr key={c.name} title={c.source}>
+                        <td>{c.ok ? '✓' : '✗'}</td>
+                        <td>{c.name}</td>
+                        <td className="muted">
+                          {num(c.got)} against {num(c.expected)} {need?.unit}
+                          {c.off_pct === null ? '' : `, ${c.off_pct.toFixed(2)}% off`}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ))}
+            {need && !met && (
+              <p className="muted">
+                {need.note}
+                {need.status === 'looking' || data.buying
+                  ? ''
+                  : ' Searching by itself is switched off, so nothing is downloaded.'}
+              </p>
+            )}
+          </details>
+        );
+      })}
     </div>
   );
 }

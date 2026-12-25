@@ -315,6 +315,14 @@ export function judgeCase(
 const fmt = (v: number | null | undefined) =>
   v === null || v === undefined ? '-' : Number(v.toPrecision(6)).toString();
 
+/**
+ * Said before anything is imported. A program sees every core of the machine and not the two it
+ * may use, starts a thread for each, and they stand in each other's way: a GPAW energy took 12 s
+ * on eight threads and 3 s on one, to the same digit. Whoever wants more can still ask for it.
+ */
+export const ONE_THREAD =
+  'import os\nfor _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"): os.environ.setdefault(_v, "1")\n';
+
 /** What every program in an instrument starts with: its paths, its files and run(). */
 const INSTRUMENT_SETUP = String.raw`
 import os, subprocess, glob, traceback
@@ -942,11 +950,13 @@ export class Instruments {
       kind: 'capability-test',
       label,
       code:
+        ONE_THREAD +
         labPrelude({
           program,
           files: files ?? {},
           _instrument: { calibrating: true, python_paths: pythonPaths },
-        }) + body,
+        }) +
+        body,
       ...(image ? { image } : {}),
       // As long as a run may take: a case that would pass as a run must not time out here.
       limits: INSTRUMENT_LIMITS,

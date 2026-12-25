@@ -14,12 +14,12 @@ import {
 import { SHELF, shelfSupplier, type ShelfItem } from './recorded.ts';
 
 /**
- * The bench's buyer: from "nobody else has spoken about this number" to a program that may.
+ * The bench's buyer: from "somebody has to compute this" to the programs that may.
  *
  *   need → look → room → build → drive → exam → run → keep, or let go
  *
- * No tool is wired to anything. A run says what it is missing, and that is written down as a
- * need. Whoever can propose a program is asked: the shelf (programs bought before, see
+ * No tool is wired to anything, the first program as little as the second. A run says what it
+ * needs computed, and by two programs if it can be had; that is written down as a need. Whoever can propose a program is asked: the shelf (programs bought before, see
  * recorded.ts), a bot that brings one with offer_instrument, or, when a person switched buying
  * on, a model that searches Debian and writes the script that drives what it found. All three
  * walk the same way: the program goes into an image of its own, sits the exam the recipe sets,
@@ -63,7 +63,7 @@ export interface Supplier {
 export const CONTRACT =
   'The script is Python run in /tmp inside the program’s image, with numpy and run([...]) (returns .stdout, .stderr, .returncode). ' +
   'INPUTS["items"] is a list; each item has "variant" and the inputs named above. For every item let the program compute the quantity and finish with ' +
-  'summary({"answers": [{"variant": item["variant"], "value": <number in the unit above>, "err": <its numerical error, if known>, "version": "...", "settings": "..."}]}). ' +
+  'summary({"answers": [{"variant": item["variant"], "value": <number in the unit above>, "coarse": <the same number from a clearly coarser grid or basis>, "settings_coarse": "...", "version": "...", "settings": "..."}]}). ' +
   'Work in a new folder per item. Never compute the answer in Python and never write a known value in: the same script is run once without the program, and one that still finds the answers is refused.';
 
 const MAX_STEPS = 8;
@@ -106,10 +106,12 @@ export interface GateEntry {
   cases: ExamCase[];
 }
 
-/** One more voice on one variant, in the shape the bench reads. */
-export interface Second {
+/** What one program said about one variant, in the shape the bench reads. */
+export interface Voice {
   value: number;
   err?: number;
+  coarse?: number;
+  settings_coarse?: string;
   program: string;
   version: string;
   settings: string;
@@ -144,6 +146,9 @@ interface NeedRow {
 
 type Runner = Pick<DockerRunner, 'run' | 'imageExists'>;
 
+/** One program answers, another agrees or does not. Fewer than two, and something is missing. */
+const ENOUGH = 2;
+
 const WITHDRAWN = /^Withdrawn by the person/;
 
 export class Buyer {
@@ -168,81 +173,80 @@ export class Buyer {
   }
 
   /**
-   * Everybody but the first program, on the items of one run. Never throws: a second opinion
-   * that falls over costs the run a comparison, not its result.
+   * Asks everybody who may speak about the items of one run. The first voice on an item is the
+   * answer the bench works with: of the programs fitted to nothing, the one that did best on the
+   * exam. The rest are second opinions. Nobody to answer first is a run that cannot be made, and
+   * `why` says so in words a person can act on.
    */
-  async opinions(
+  async voices(
     ownerId: string | null,
     need: Need,
     items: readonly Item[],
-  ): Promise<{ seconds: Second[][]; gate: GateEntry[] }> {
-    const seconds: Second[][] = items.map(() => []);
+  ): Promise<{ voices: Voice[][]; gate: GateEntry[]; why: string }> {
+    await this.want(ownerId, need);
+    await this.refreshShelf(ownerId, need);
+    for (const o of await this.offers(ownerId, need.quantity)) await this.exam(ownerId, o, need);
+    // The shelf first: it costs nothing and needs no network.
+    if ((await this.speaking(ownerId, need)).length < ENOUGH)
+      await this.buy(ownerId, need, shelfSupplier(this.shelf));
+
+    const voices: Voice[][] = items.map(() => []);
     const gate: GateEntry[] = [];
-    try {
-      await this.want(ownerId, need);
-      await this.refreshShelf(ownerId, need);
-      let offers = await this.offers(ownerId, need.quantity);
-      for (const o of offers) await this.exam(ownerId, o, need);
-      offers = await this.offers(ownerId, need.quantity);
-      if (!(await this.speaks(ownerId, offers))) {
-        // Nobody here may speak yet. The shelf first: it costs nothing and needs no network.
-        await this.buy(ownerId, need, shelfSupplier(this.shelf));
-        offers = await this.offers(ownerId, need.quantity);
-      }
-      for (const o of offers) {
-        const inst = await this.deps.instruments.get(ownerId, o.id);
-        const gone = await this.absent(inst);
-        gate.push({
-          id: o.id,
-          name: o.name,
-          quantity: o.quantity,
-          image_id: inst?.imageId ?? '',
-          ok: o.status === 'passed' && !gone,
-          fitted_to: o.fitted_to,
-          why: gone || o.note,
-          cases: o.exam?.cases ?? [],
-        });
-        if (o.status !== 'passed' || gone || !inst) continue;
-        const { answers } = await askProgram(
-          this.deps.runner,
-          { image: inst.image, pythonPaths: inst.pythonPaths, program: o.program },
-          need,
-          items,
-        );
-        answers.forEach((a, n) => {
-          if (!a) return;
-          const fitted = o.fitted_to ? a.fitted_to || o.fitted_to : (a.fitted_to ?? '');
-          seconds[n]?.push({
-            value: a.value,
-            ...(a.err === undefined ? {} : { err: a.err }),
-            program: `${o.name}, ${o.basis}`,
-            version: a.version || inst.pins.join(', ') || 'unstated',
-            settings: a.settings || 'unstated',
-            cite: a.cite || `${o.name}, ${o.basis}`,
-            ...(fitted ? { fitted_to: fitted } : {}),
-          });
-        });
-        await this.deps.instruments.touch(ownerId, o.id);
-        await this.deps.pool.query(
-          'UPDATE instrument_offers SET runs = runs + 1 WHERE owner_key = $1 AND id = $2 AND quantity = $3',
-          [ownerId ?? '', o.id, o.quantity],
-        );
-      }
-      const met = await this.settle(ownerId, need);
-      if (!met && this.deps.live) this.buyInBackground(ownerId, need, this.deps.live);
-    } catch (e) {
+    const problems: string[] = [];
+    const offers = (await this.offers(ownerId, need.quantity)).sort(byMerit);
+    for (const o of offers) {
+      const inst = await this.deps.instruments.get(ownerId, o.id);
+      const gone = await this.absent(inst);
       gate.push({
-        id: 'buyer',
-        name: 'the buyer',
-        quantity: need.quantity,
-        image_id: '',
-        ok: false,
-        fitted_to: '',
-        why: `could not look for a second program: ${(e as Error).message.slice(0, 300)}`,
-        cases: [],
+        id: o.id,
+        name: o.name,
+        quantity: o.quantity,
+        image_id: inst?.imageId ?? '',
+        ok: o.status === 'passed' && !gone,
+        fitted_to: o.fitted_to,
+        why: gone || o.note,
+        cases: o.exam?.cases ?? [],
       });
+      if (o.status !== 'passed' || gone || !inst) continue;
+      const { answers, problem } = await askProgram(
+        this.deps.runner,
+        { image: inst.image, pythonPaths: inst.pythonPaths, program: o.program },
+        need,
+        items,
+      );
+      if (problem) problems.push(`${o.name}: ${problem}`);
+      answers.forEach((a, n) => {
+        if (!a) return;
+        const fitted = o.fitted_to ? a.fitted_to || o.fitted_to : (a.fitted_to ?? '');
+        voices[n]?.push({
+          value: a.value,
+          ...(a.err === undefined ? {} : { err: a.err }),
+          ...(a.coarse === undefined ? {} : { coarse: a.coarse }),
+          ...(a.settings_coarse ? { settings_coarse: a.settings_coarse } : {}),
+          program: `${o.name}, ${o.basis}`,
+          version: a.version || inst.pins.join(', ') || 'unstated',
+          settings: a.settings || 'unstated',
+          cite: a.cite || `${o.name}, ${o.basis}`,
+          ...(fitted ? { fitted_to: fitted } : {}),
+        });
+      });
+      await this.deps.instruments.touch(ownerId, o.id);
+      await this.deps.pool.query(
+        'UPDATE instrument_offers SET runs = runs + 1 WHERE owner_key = $1 AND id = $2 AND quantity = $3',
+        [ownerId ?? '', o.id, o.quantity],
+      );
     }
-    return { seconds, gate };
+    const note = await this.settle(ownerId, need);
+    if (note && this.deps.live) this.buyInBackground(ownerId, need, this.deps.live);
+    // A program that was fitted to the answer cannot be the one that gives it.
+    const mute = voices.some((v) => !v[0] || v[0].fitted_to);
+    return {
+      voices,
+      gate,
+      why: mute
+        ? `No program here could compute this. ${[...problems, note].filter(Boolean).join(' ')}`
+        : '',
+    };
   }
 
   /** A bot brings a program it fetched, for something the bench is missing. */
@@ -261,8 +265,6 @@ export class Buyer {
     }
     const inst = await this.deps.instruments.get(ownerId, p.id);
     if (!inst) return { ok: false, reason: `No instrument ${p.id}: fetch_instrument first.` };
-    const same = own(need, [p.id, p.name, ...inst.packages, p.program]);
-    if (same) return { ok: false, reason: same };
     const gone = await this.absent(inst);
     if (gone) return { ok: false, reason: gone };
     const row = await this.save(ownerId, need, p, 'bot');
@@ -293,8 +295,8 @@ export class Buyer {
       [ownerId ?? ''],
     );
     if (!rows.length) return '';
-    return `The bench is missing a second program for:\n${rows
-      .map((r) => `- ${told(r.need)}`)
+    return `The bench is missing a program, or a second one, for:\n${rows
+      .map((r) => `- ${told(r.need)} ${r.note}`)
       .join(
         '\n',
       )}\nFetch one that is not fitted to that quantity, then offer_instrument. ${CONTRACT}`;
@@ -427,7 +429,7 @@ export class Buyer {
     return exam;
   }
 
-  /** Walks a supplier's proposals until one of them counts, or it has no more. */
+  /** Walks a supplier's proposals until two programs may speak, or it has no more. */
   private async buy(ownerId: string | null, need: Need, supplier: Supplier): Promise<void> {
     const history: Attempt[] = (await this.offers(ownerId, need.quantity)).map((o) => ({
       id: o.id,
@@ -441,9 +443,8 @@ export class Buyer {
       if (!step) return;
       const tell = (ok: boolean, said: string) =>
         history.push({ id: step.id, kind: step.kind, program: step.program, ok, said });
-      const same = own(need, [step.id, ...step.packages, step.program]);
-      if (same) {
-        tell(false, same);
+      if (history.some((h) => h.id === step.id && h.ok && h.kind === 'offer')) {
+        tell(false, `${step.id} speaks here already and cannot second itself: bring another`);
         continue;
       }
       const here = await this.bring(ownerId, step, supplier);
@@ -459,7 +460,7 @@ export class Buyer {
       const row = await this.save(ownerId, need, step, supplier.source);
       const exam = await this.exam(ownerId, row, need);
       tell(Boolean(exam?.ok), exam?.why ?? 'it could not be asked');
-      if (exam?.ok && !step.fitted_to) return;
+      if (exam?.ok && (await this.speaking(ownerId, need)).length >= ENOUGH) return;
     }
   }
 
@@ -495,7 +496,9 @@ export class Buyer {
       );
       let failed = '';
       try {
-        if (!(await this.bringBack(ownerId, need))) await this.buy(ownerId, need, live);
+        await this.bringBack(ownerId, need);
+        if ((await this.speaking(ownerId, need)).length < ENOUGH)
+          await this.buy(ownerId, need, live);
       } catch (e) {
         failed = `The search stopped: ${(e as Error).message.slice(0, 300)}`;
       }
@@ -506,68 +509,70 @@ export class Buyer {
     this.busy.set(key, work);
   }
 
-  /** The offer that satisfies a need: passed, fitted to nothing, and here to be asked. */
-  private async speaks(
-    ownerId: string | null,
-    offers: readonly OfferRow[],
-  ): Promise<OfferRow | undefined> {
-    for (const o of offers.filter(counts))
-      if (!(await this.absent(await this.deps.instruments.get(ownerId, o.id)))) return o;
-    return undefined;
+  /** Who counts on a need: passed, fitted to nothing, and here to be asked. */
+  private async speaking(ownerId: string | null, need: Need): Promise<OfferRow[]> {
+    const out: OfferRow[] = [];
+    for (const o of (await this.offers(ownerId, need.quantity)).filter(counts))
+      if (!(await this.absent(await this.deps.instruments.get(ownerId, o.id)))) out.push(o);
+    return out;
   }
 
   /** Programs that passed and were let go for room are built again, before anybody shops for new ones. */
-  private async bringBack(ownerId: string | null, need: Need): Promise<boolean> {
+  private async bringBack(ownerId: string | null, need: Need): Promise<void> {
     for (const o of (await this.offers(ownerId, need.quantity)).filter(counts)) {
       const inst = await this.deps.instruments.get(ownerId, o.id);
-      if (!inst || (inst.status === 'failed' && WITHDRAWN.test(inst.note))) continue;
+      if (!inst || !(await this.absent(inst))) continue;
+      if (inst.status === 'failed' && WITHDRAWN.test(inst.note)) continue;
       const got = await this.deps.instruments.fetch(ownerId, inst.authorBot, {
         id: inst.id,
         packages: inst.packages,
         purpose: inst.purpose,
         howto: inst.howto,
       });
-      if (got.ok && (await this.exam(ownerId, o, need))?.ok) return true;
+      if (got.ok) await this.exam(ownerId, o, need);
     }
-    return false;
   }
 
-  /** Writes down where a need stands. True when a program that is fitted to nothing answers it. */
-  private async settle(ownerId: string | null, need: Need, failed = ''): Promise<boolean> {
+  /** Writes down where a need stands. Empty when two programs answer it, else what is missing. */
+  private async settle(ownerId: string | null, need: Need, failed = ''): Promise<string> {
     const offers = await this.offers(ownerId, need.quantity);
-    const met = await this.speaks(ownerId, offers);
-    const fitted = offers.find((o) => o.status === 'passed' && o.fitted_to);
-    const note = met
-      ? `${met.name} answers it.`
-      : failed ||
-        (fitted
-          ? `${fitted.name} passed, but it was fitted to ${fitted.fitted_to}, so its word counts for nothing here.`
-          : offers[0]
-            ? offers[0].status === 'passed'
-              ? `${offers[0].name} passed, but it cannot be asked now: it was withdrawn or is not on this machine any more.`
-              : `${offers[0].name} did not pass: ${offers[0].note}`
-            : 'Nobody has offered one.');
+    const here = await this.speaking(ownerId, need);
+    const names = here.map((o) => o.name).join(' and ');
+    const others = offers
+      .filter((o) => !here.includes(o) && !here.some((h) => h.id === o.id))
+      .map((o) =>
+        o.status !== 'passed'
+          ? `${o.name} did not pass: ${o.note || 'it could not be asked'}.`
+          : o.fitted_to
+            ? `${o.name} passed, but it was fitted to ${o.fitted_to}, so its word counts for nothing here.`
+            : `${o.name} passed, but it cannot be asked now: it was withdrawn or is not on this machine any more.`,
+      );
+    const met = here.length >= ENOUGH;
+    const missing = [
+      here.length ? `Only ${names} answers it.` : 'Nobody answers it.',
+      ...others,
+      failed,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .slice(0, 1000);
     await this.deps.pool.query(
       'UPDATE instrument_needs SET status = $3, note = $4, updated_at = now() WHERE owner_key = $1 AND quantity = $2',
-      [ownerId ?? '', need.quantity, met ? 'met' : 'open', note.slice(0, 1000)],
+      [ownerId ?? '', need.quantity, met ? 'met' : 'open', met ? `${names} answer it.` : missing],
     );
-    return Boolean(met);
+    return met ? '' : missing;
   }
 }
 
-/** Passed, and fitted to nothing: the only kind of second opinion a need is satisfied by. */
+/** Passed, and fitted to nothing: the only kind of program a need is satisfied by. */
 const counts = (o: OfferRow) => o.status === 'passed' && !o.fitted_to;
 
-/** A program may not second itself, under whatever name it comes back. */
-function own(need: Need, said: readonly string[]): string {
-  const hit = need.not_by.find((name) =>
-    said.some((s) => new RegExp(`(?<![a-z0-9])${escape(name)}(?![a-z0-9])`, 'i').test(s)),
-  );
-  return hit
-    ? `${hit} gave the first answer here, so it cannot be the second one: bring another program`
-    : '';
-}
-const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const worst = (o: OfferRow) => Math.max(0, ...(o.exam?.cases ?? []).map((c) => c.off_pct ?? 0));
+/** Who answers first: never a fitted program, and of the rest the one closest on the exam. */
+const byMerit = (a: OfferRow, b: OfferRow) =>
+  Number(Boolean(a.fitted_to)) - Number(Boolean(b.fitted_to)) ||
+  worst(a) - worst(b) ||
+  a.id.localeCompare(b.id);
 
 /** A need in words, without the exam: the known answers never leave the bench. */
 export function told(need: Need): string {
@@ -575,5 +580,5 @@ export function told(need: Need): string {
     need.inputs,
   )
     .map(([k, v]) => `${k} = ${v}`)
-    .join('; ')}. Not by: ${need.not_by.join(', ') || 'anyone may'}.`;
+    .join('; ')}.`;
 }

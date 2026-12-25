@@ -7,7 +7,6 @@ import { z } from 'zod';
 import { mediaTypeOf } from '../artifacts/file-store.ts';
 import type { DockerRunner } from '../sandbox/docker-runner.ts';
 import { PROVEBENCH_IMAGE } from './provebench.ts';
-import { SolverRefused, solveBeams, solveFcc } from './solver.ts';
 import type { Buyer } from './buyer.ts';
 import { Need, type Item } from './opinions.ts';
 
@@ -28,6 +27,25 @@ except ImportError:
     print(json.dumps({"error": "${OLD_IMAGE}"}), file=sys.stderr)
     raise SystemExit(3)
 print(json.dumps(SPECS))
+`;
+
+const ITEMS_CODE = String.raw`
+import json, sys
+
+try:
+    from provebench.recipes import items_of
+except ImportError:
+    print(json.dumps({"error": "${OLD_IMAGE}"}), file=sys.stderr)
+    raise SystemExit(3)
+
+with open("/input/run.json", encoding="utf-8") as fh:
+    payload = json.load(fh)
+
+try:
+    print(json.dumps(items_of(payload)))
+except Exception as e:
+    print(json.dumps({"error": "%s" % e}), file=sys.stderr)
+    raise SystemExit(4)
 `;
 
 const RUN_CODE = String.raw`
@@ -103,25 +121,16 @@ export interface ExperimentRun {
 }
 
 interface Deps {
-  runner: Pick<DockerRunner, 'run' | 'imageExists'>;
+  runner: Pick<DockerRunner, 'run'>;
   dir: string;
-  /** Finds a second program for what a run is missing. Absent, a run has no second opinion. */
-  buyer?: Pick<Buyer, 'opinions' | 'needs' | 'list' | 'buying'>;
+  /** Finds the programs that compute what a run needs. Absent, only arithmetic can be run. */
+  buyer?: Pick<Buyer, 'voices' | 'needs' | 'list' | 'buying'>;
 }
 
-/** Recipes the bench cannot answer alone: a solver runs first and its numbers go in. */
-type Solver = 'gpaw' | 'fem';
-
-function solverOf(recipes: unknown, id: string): Solver | undefined {
-  const spec = (recipes as Record<string, { solver?: string } | undefined>)?.[id];
-  const named = spec?.solver;
-  return named === 'gpaw' || named === 'fem' ? named : undefined;
-}
-
-/** What the recipe would like to hear from a second program, with the exam it sets for it. */
+/** What the recipe needs computed before it can judge, with the exam it sets for whoever does it. */
 function needOf(recipes: unknown, id: string): Need | undefined {
-  const spec = (recipes as Record<string, { second_opinion_on?: unknown } | undefined>)?.[id];
-  const need = Need.safeParse(spec?.second_opinion_on);
+  const spec = (recipes as Record<string, { computes?: unknown } | undefined>)?.[id];
+  const need = Need.safeParse(spec?.computes);
   return need.success ? need.data : undefined;
 }
 
@@ -219,13 +228,7 @@ export function registerLabExperimentRoutes(app: FastifyInstance, deps: Deps) {
     try {
       recipes ??= askRecipes(deps);
       const spec = await specs();
-      const run = await start(
-        deps,
-        me,
-        body,
-        solverOf(spec, body.recipe),
-        needOf(spec, body.recipe),
-      );
+      const run = await start(deps, me, body, needOf(spec, body.recipe));
       pages.delete(me);
       return run.ok ? run.run : reply.code(422).send({ error: 'refused', message: run.error });
     } finally {
@@ -264,14 +267,6 @@ const EVERYONE = 'everyone';
 const who = (req: { user?: { id: string } | null }): string => req.user?.id ?? EVERYONE;
 /** The same person as the instruments know them: nobody in particular, when nobody signs in. */
 const ownerOf = (by: string): string | null => (by === EVERYONE ? null : by);
-
-/** One thing to compute, reduced to the inputs the need names. */
-function asItem(row: object, need: Need): Item {
-  const all = row as Record<string, string | number>;
-  return Object.fromEntries(
-    Object.keys(need.inputs).flatMap((k) => (all[k] === undefined ? [] : [[k, all[k]]])),
-  ) as Item;
-}
 
 interface Stored extends ExperimentRun {
   by: string;
@@ -379,54 +374,34 @@ async function start(
   deps: Deps,
   by: string,
   body: z.infer<typeof BODY>,
-  solver?: Solver,
   need?: Need,
 ): Promise<{ ok: true; run: ExperimentRun } | { ok: false; error: string }> {
   const id = randomUUID();
   const dir = join(deps.dir, id);
   await mkdir(dir, { recursive: true });
   let handed: unknown = body;
-  if (solver) {
-    // The physics is solved first, in the solver's own image; the bench then judges the numbers.
-    const keep = async (name: string, text: string) => {
-      const at = join(dir, name);
-      await writeFile(at, text, 'utf8');
-      return at;
+  if (need) {
+    // The physics is computed first, by whoever may; the bench then judges the numbers.
+    const refuse = async (error: string) => {
+      await rm(dir, { recursive: true, force: true });
+      return { ok: false as const, error };
     };
     try {
-      const names = body.variants.map((v) => String(v.name ?? '').trim());
-      // The physics first. Then the run says what it would like a second program on, and the
-      // buyer finds whoever may speak. No recipe names a program, and none is named here.
-      const solved: { variant: string }[] =
-        solver === 'gpaw'
-          ? await solveFcc(deps.runner, names, keep)
-          : await solveBeams(deps.runner, body.variants, keep);
-      // A second program is told what the first one was asked, and never what it answered.
-      const items = need ? solved.map((row) => asItem(row, need)) : [];
-      const { seconds, gate } =
-        need && deps.buyer
-          ? await deps.buyer.opinions(ownerOf(by), need, items)
-          : { seconds: [], gate: [] };
+      if (!deps.buyer) return await refuse('There is no program here that could compute this.');
+      // The recipe says what each variant is in numbers, and refuses one it could not judge,
+      // before anybody spends minutes on it.
+      const asked = await askItems(deps, dir, body);
+      if ('error' in asked) return await refuse(asked.error);
+      const { voices, gate, why } = await deps.buyer.voices(ownerOf(by), need, asked.items);
       // What happened at the gate travels with the run: a program that failed a known case is
       // the most interesting thing on the page, and it must not vanish because it was skipped.
-      if (gate.length) await keep('gate.json', JSON.stringify(gate, null, 2));
-      const second = new Map(solved.map((row, n) => [row.variant, seconds[n] ?? []]));
-      // The bench's own form takes no lists, so nobody can type a second opinion in.
-      handed = {
-        ...body,
-        variants: body.variants.map((v) => {
-          const name = String(v.name ?? '').trim();
-          const also = second.get(name) ?? [];
-          return {
-            ...v,
-            ...(solved.find((row) => row.variant === name) ?? {}),
-            ...(also.length ? { second: also } : {}),
-          };
-        }),
-      };
+      if (gate.length)
+        await writeFile(join(dir, 'gate.json'), JSON.stringify(gate, null, 2), 'utf8');
+      if (why) return await refuse(why);
+      // The bench's own form takes no lists, so nobody can type an answer in.
+      handed = { ...body, variants: body.variants.map((v, n) => ({ ...v, voices: voices[n] })) };
     } catch (e) {
       await rm(dir, { recursive: true, force: true });
-      if (e instanceof SolverRefused) return { ok: false, error: e.message };
       throw e;
     }
   }
@@ -464,6 +439,33 @@ async function start(
     };
     await writeFile(join(dir, 'run.json'), JSON.stringify({ ...run, by }), 'utf8');
     return { ok: true, run };
+  } finally {
+    await result.cleanup();
+  }
+}
+
+/** Every variant as the numbers a program is given, worked out and checked by the recipe itself. */
+async function askItems(
+  deps: Deps,
+  dir: string,
+  body: z.infer<typeof BODY>,
+): Promise<{ items: Item[] } | { error: string }> {
+  const hostPath = join(dir, 'asked.json');
+  await writeFile(hostPath, JSON.stringify(body), 'utf8');
+  const result = await deps.runner.run({
+    code: ITEMS_CODE,
+    inputs: [{ name: 'run.json', hostPath }],
+    image: PROVEBENCH_IMAGE,
+    limits: PAGE_LIMITS,
+  });
+  try {
+    if (result.status !== 'succeeded') return { error: reason(result.stderr, result.status) };
+    const items = z
+      .array(z.record(z.string(), z.union([z.string(), z.number()])))
+      .safeParse(parse(result.stdout));
+    if (!items.success || items.data.length !== body.variants.length)
+      return { error: 'The bench did not say what to compute.' };
+    return { items: items.data };
   } finally {
     await result.cleanup();
   }
