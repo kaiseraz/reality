@@ -3,6 +3,7 @@ import type pg from 'pg';
 import { z } from 'zod';
 import type { BotService } from '../bots/bots.ts';
 import type { ChatStore } from '../chat/store.ts';
+import { benchRunsOf } from '../lab/bench-runs.ts';
 import type { UsageLedger } from '../llm/usage.ts';
 import type { CheckResult, StepResult } from '../orchestrator/graph.ts';
 import { type CheckLessons, missedGoals } from '../lab/check-lessons.ts';
@@ -260,13 +261,36 @@ export class MissionService {
 
   /** Evidence from the mission's tasks whose independent checks all passed. */
   async evidence(chatId: string): Promise<{ evidence: Evidence[]; tasks: TaskLine[] }> {
-    const { rows } = await this.deps.pool.query<{ task_id: string }>(
-      'SELECT r.task_id FROM chat_runs r JOIN tasks t ON t.id = r.task_id WHERE r.chat_id = $1 ORDER BY t.created_at',
+    const { rows } = await this.deps.pool.query<{ task_id: string; created_at: Date }>(
+      'SELECT r.task_id, t.created_at FROM chat_runs r JOIN tasks t ON t.id = r.task_id WHERE r.chat_id = $1 ORDER BY t.created_at',
       [chatId],
     );
     const evidence: Evidence[] = [];
     const tasks: TaskLine[] = [];
-    for (const { task_id } of rows) {
+    // Bench experiments stand among the tasks in the order they were made: the newest value counts.
+    const bench = await benchRunsOf(this.deps.pool, chatId);
+    const benchUntil = (at: Date) => {
+      while (bench[0] && bench[0].createdAt <= at) {
+        const b = bench.shift();
+        if (!b) break;
+        tasks.push({
+          id: b.runId,
+          request: b.title,
+          status: 'completed',
+          passed: b.passed,
+          checks: b.checks,
+          trusted: b.trusted,
+        });
+        if (b.trusted && Object.keys(b.values).length)
+          evidence.push({
+            id: `B${evidence.length + 1}`,
+            stepId: `${b.runId.slice(0, 8)}/bench`,
+            values: b.values,
+          });
+      }
+    };
+    for (const { task_id, created_at } of rows) {
+      benchUntil(created_at);
       const task = await this.deps.tasks.get(task_id);
       if (!task) continue;
       const checks = (task.state?.verification ?? []) as CheckResult[];
@@ -290,6 +314,7 @@ export class MissionService {
         });
       }
     }
+    benchUntil(new Date(8.64e15));
     return { evidence, tasks };
   }
 
@@ -359,7 +384,8 @@ export class MissionService {
 
   async tasksUsed(chatId: string): Promise<number> {
     const { rows } = await this.deps.pool.query<{ n: string }>(
-      'SELECT COUNT(*) AS n FROM chat_runs WHERE chat_id = $1',
+      `SELECT (SELECT COUNT(*) FROM chat_runs WHERE chat_id = $1)
+            + (SELECT COUNT(*) FROM bench_runs WHERE chat_id = $1) AS n`,
       [chatId],
     );
     return Number(rows[0]?.n ?? 0);

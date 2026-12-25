@@ -30,7 +30,7 @@ import { SHELF, shelfSupplier, type ShelfItem } from './recorded.ts';
 /** A program with the script that drives it. */
 export const Proposal = InstrumentFetch.omit({ howto: true }).extend({
   /** How a person would call it: Elmer, LAMMPS. */
-  name: z.string().trim().min(2).max(60),
+  name: z.string().trim().min(1).max(60),
   /** What its physics rests on, in a phrase the bench can repeat. */
   basis: z.string().trim().min(5).max(200),
   /** What it was tuned on, empty if nothing. A fit agreeing with its own fit seconds nobody. */

@@ -948,6 +948,25 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
       CREATE INDEX bench_questions_owner ON bench_questions (owner_key, created_at DESC);
     `,
   },
+  {
+    // Bench experiments bots ran from a chat: checked ones count for missions and contracts.
+    id: '0043_bench_runs',
+    sql: `
+      CREATE TABLE bench_runs (
+        run_id     uuid PRIMARY KEY,
+        chat_id    text NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+        bot_id     text REFERENCES bots (id) ON DELETE SET NULL,
+        title      text NOT NULL,
+        trusted    boolean NOT NULL,
+        passed     integer NOT NULL,
+        checks     integer NOT NULL,
+        reported   jsonb NOT NULL DEFAULT '{}',
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX bench_runs_chat ON bench_runs (chat_id, created_at);
+      CREATE INDEX bench_runs_bot ON bench_runs (bot_id, created_at);
+    `,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {

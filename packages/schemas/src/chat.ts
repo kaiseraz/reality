@@ -363,6 +363,24 @@ export type ChatCard =
       artifacts: { id: string; name: string }[];
       verified: boolean | null;
     }
+  /** An experiment a bot ran on the bench: what was compared, who computed it, what counts. */
+  | {
+      kind: 'experiment';
+      runId: string;
+      title: string;
+      question: string;
+      measures: string;
+      unit: string;
+      leader: string | null;
+      clearLead: boolean;
+      variants: { name: string; value: number | null; err: number | null }[];
+      /** The programs that computed it, each past its exam. */
+      programs: string[];
+      passed: number;
+      checks: number;
+      /** Why it does not count as evidence; empty when it does. */
+      problem: string;
+    }
   /** Attached to a bot message: numbers in it that no tool result in this turn contains. */
   | { kind: 'unbacked'; numbers: string[] };
 

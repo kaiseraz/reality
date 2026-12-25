@@ -97,6 +97,7 @@ export function buildApp(
       dir: join(config.ARTIFACT_DIR, 'experiments'),
       ...(runtime.buyer ? { buyer: runtime.buyer } : {}),
       questions: runtime.questions,
+      bench: runtime.bench,
     });
     registerChatRoutes(app, {
       folders: runtime.folders,

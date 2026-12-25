@@ -8,7 +8,8 @@ import { ContractView, EquipmentRequest, TeamProposal } from './TeamCards.tsx';
 
 /**
  * Cards that wait for the person (approve a plan or install, hire a team, answer a
- * question, allow web access, accept reviewed work) stay in the chat. Everything
+ * question, allow web access, accept reviewed work) stay in the chat, and so does what the
+ * person asked for: files, documents and the answer of an experiment. Everything
  * else — results, lab views, sources, finished contracts — is a record, and records
  * live in the workbench notebook, not between the chat bubbles.
  */
@@ -17,6 +18,7 @@ export function isActionableCard(card: ChatCard): boolean {
     case 'file':
     case 'visual':
     case 'page':
+    case 'experiment':
       return true;
     case 'plan':
     case 'install':
@@ -288,6 +290,9 @@ export function Card({
           {card.stderr && <pre className="out bad">{card.stderr}</pre>}
         </details>
       );
+
+    case 'experiment':
+      return <ExperimentCard card={card} />;
 
     case 'mission': {
       const tone = card.verdict === 'verified' ? 'ok' : card.verdict === 'refuted' ? 'bad' : '';
@@ -634,6 +639,56 @@ function Question({
           />
         </div>
       )}
+    </div>
+  );
+}
+
+const short = (v: number) =>
+  Math.abs(v) >= 1e6 || (v !== 0 && Math.abs(v) < 1e-3)
+    ? v.toExponential(3)
+    : String(Number(v.toPrecision(5)));
+
+/** What an experiment on the bench came to: the values side by side, and who computed them. */
+export function ExperimentCard({ card }: { card: Extract<ChatCard, { kind: 'experiment' }> }) {
+  const most = Math.max(...card.variants.map((v) => Math.abs(v.value ?? 0)));
+  return (
+    <div className={`chat-card result ${card.problem ? '' : 'ok'}`}>
+      <div className="chat-card-head">
+        <Icon name="flask" size={15} />
+        <strong className="grow">{card.question || card.title}</strong>
+        <a className="muted" href="#/lab">
+          open in the Lab
+        </a>
+      </div>
+      <table className="exp-card">
+        <caption className="muted small">
+          {card.measures} in {card.unit}
+        </caption>
+        <tbody>
+          {card.variants.map((v) => (
+            <tr key={v.name} className={v.name === card.leader && card.clearLead ? 'lead' : ''}>
+              <th scope="row">{v.name}</th>
+              <td className="bar" aria-hidden="true">
+                <span style={{ width: `${most ? (Math.abs(v.value ?? 0) / most) * 100 : 0}%` }} />
+              </td>
+              <td className="num">
+                {v.value === null ? 'no number' : short(v.value)}
+                {v.value !== null && v.err ? (
+                  <span className="muted"> ± {Number(v.err.toPrecision(2))}</span>
+                ) : null}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {card.leader && !card.clearLead && (
+        <p className="small">{card.leader} is ahead, but by less than the error allows.</p>
+      )}
+      <small className="muted">
+        {card.programs.length ? `Computed by ${card.programs.join(' and ')} · ` : ''}
+        {card.passed} of {card.checks} checks passed
+        {card.problem ? ` · does not count yet: ${card.problem}` : ''}
+      </small>
     </div>
   );
 }

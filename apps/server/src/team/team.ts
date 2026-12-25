@@ -113,7 +113,7 @@ export function describeCheck(c: ContractCheck): string {
     case 'file':
       return `${c.path} exists on its computer${c.contains ? ` and contains "${c.contains}"` : ''}`;
     case 'task':
-      return 'a Reality task it started passes independent verification';
+      return 'a lab task or bench experiment it ran passes independent verification';
     case 'review':
       return c.command
         ? `\`${c.command}\` exits 0 in the project folder, and then you accept it`
@@ -593,6 +593,18 @@ export class TeamService {
             };
           }
         }
+        const bench = await this.pool.query<{ run_id: string; passed: number }>(
+          `SELECT run_id, passed FROM bench_runs WHERE bot_id = $1 AND chat_id = $3 AND trusted
+              AND created_at >= (SELECT created_at FROM bot_contracts WHERE id = $2)
+            ORDER BY created_at DESC LIMIT 1`,
+          [bot.id, c.id, c.chatId],
+        );
+        const b = bench.rows[0];
+        if (b)
+          return {
+            passed: true,
+            detail: `bench experiment ${b.run_id.slice(0, 8)} passed ${b.passed} checks, with two programs that agree`,
+          };
         return { passed: false, detail: 'no task of yours has passed verification yet' };
       }
       case 'review':

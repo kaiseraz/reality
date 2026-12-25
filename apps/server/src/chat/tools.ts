@@ -7,6 +7,8 @@ import {
   type Instruments,
 } from '../lab/instruments.ts';
 import { CONTRACT, Proposal, told, type Buyer } from '../lab/buyer.ts';
+import { reported, whyNot, type BenchRuns } from '../lab/bench-runs.ts';
+import type { Bench } from '../lab/experiment.ts';
 import { FORMULA_WORDS } from '../lab/formula.ts';
 import { Draft, type QuestionDesk } from '../lab/question.ts';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -582,7 +584,7 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'fetch_instrument',
     description:
-      "Fetches a program the lab does not have (a circuit simulator, a quantum chemistry or molecular dynamics code, a solver) from Debian's main archive into a lab image of its own: no network, read-only, under the lab's limits. Name its Debian packages (e.g. ngspice; quantum-espresso; psi4; gromacs; openmpi-bin as a helper). Takes a minute or a few. It counts for nothing yet: next, calibrate_instrument with at least three cases whose answers you know independently; then run it with run_simulation engine instrument. Only for a program the built-in engines do not cover (list_engines).",
+      "Fetches a program the lab does not have (a circuit simulator, a quantum chemistry or molecular dynamics code, a solver) from Debian's main archive into a lab image of its own: no network, read-only, under the lab's limits. Name its Debian packages (e.g. ngspice; quantum-espresso; psi4; gromacs; openmpi-bin as a helper). Takes a minute or a few. It counts for nothing yet. For a planned experiment: offer_instrument, then run_experiment. For work of another shape: calibrate_instrument with at least three cases whose answers you know independently, then run_simulation engine instrument. Only for a program the built-in engines do not cover (list_engines).",
     input_schema: obj(
       {
         id: { type: 'string', description: 'Short name, e.g. ngspice.' },
@@ -649,13 +651,41 @@ export const TOOLS: ToolSpec[] = [
   },
   {
     name: 'plan_experiment',
-    description: `Makes an experiment for the lab bench of a question it ships none for: the one quantity that answers it, its inputs, the variants, and at least three known cases that every program has to get right first. Known answers come from a published closed form, which the bench works out itself (${FORMULA_WORDS}), or from a measurement quoted word for word from a public page, which the bench opens to check. Then bring programs with fetch_instrument and offer_instrument; the person runs it on the Lab page.`,
+    description: `Makes an experiment for the lab bench of a question it ships none for: the one quantity that answers it, its inputs, the variants, and at least three known cases that every program has to get right first. Known answers come from a published closed form, which the bench works out itself (${FORMULA_WORDS}), or from a measurement quoted word for word from a public page, which the bench opens to check. Then bring programs with fetch_instrument and offer_instrument, and run it with run_experiment.`,
     input_schema: obj(
       {
         question: { type: 'string', description: 'The question, in the person’s words.' },
         draft: z.toJSONSchema(Draft) as Record<string, unknown>,
       },
       ['question', 'draft'],
+    ),
+  },
+  {
+    name: 'run_experiment',
+    description:
+      "Runs an experiment on the lab bench and returns what was measured: every variant's value computed by programs that passed the exam for that quantity, held against each other and against what is known. This is the first way to answer any question a number answers (which is stronger, louder, cheaper to run, how much, how far): plan_experiment makes the experiment, fetch_instrument and offer_instrument bring programs fitting that very question, this runs it. If nobody can compute it yet, it says what is missing. The result shows as a card in this chat and on the Lab page, and counts as a checked lab result when two programs agree.",
+    input_schema: obj(
+      {
+        experiment: {
+          type: 'string',
+          description: 'The id plan_experiment gave (q-…), or one that ships with the bench.',
+        },
+        variants: {
+          type: 'array',
+          items: { type: 'object' },
+          description:
+            'What to compare: {name, and a value for each input}. Omit to run the variants as planned.',
+        },
+        question: { type: 'string' },
+        hypothesis: { type: 'string', description: 'Your guess, before you know the answer.' },
+        expect: { type: 'string', description: 'The variant the guess names, if it names one.' },
+        report: {
+          type: 'object',
+          description:
+            'In a mission: {criterion field: variant name}, the variant whose value answers that criterion. The value itself is the one the bench measured.',
+        },
+      },
+      ['experiment'],
     ),
   },
   {
@@ -884,6 +914,13 @@ export interface ToolOutcome {
 
 export const TOOL_PRESENCE: Record<string, ['working' | 'searching' | 'reading', string]> = {
   run_simulation: ['working', 'sets up a simulation'],
+  plan_experiment: ['working', 'plans an experiment'],
+  run_experiment: ['working', 'runs an experiment on the bench'],
+  fetch_instrument: ['searching', 'fetches a program for this job'],
+  offer_instrument: ['working', 'puts a program through its exam'],
+  calibrate_instrument: ['working', 'tests a program on known cases'],
+  probe_instrument: ['reading', 'learns how a program works'],
+  list_instruments: ['reading', 'looks at the programs it has'],
   list_engines: ['reading', 'checks the lab'],
   analyze_data: ['working', 'starts an analysis'],
   search_literature: ['searching', 'searches the literature'],
@@ -1066,6 +1103,10 @@ export interface ToolDeps extends AttachDeps {
   buyer?: Buyer;
   /** Makes an experiment of a question the bench ships no recipe for. */
   questions?: QuestionDesk;
+  /** Runs experiments, for bots by the same rules as for people. */
+  bench?: Bench;
+  /** Which experiments were run from which chat, and whether they count. */
+  benchRuns?: BenchRuns;
   /** Tools a bot built and proved, for every bot of the same person. */
   sharedTools?: SharedTools;
 }
@@ -2132,7 +2173,7 @@ ${page.text.slice(0, 20_000)}${
       if (!out.ok) return { text: out.reason, isError: true };
       const i = out.instrument;
       return {
-        text: `Fetched ${i.id}: ${i.pins.join(', ')} from Debian main, ${(i.bytes / 1e6).toFixed(0)} MB, in a locked lab image. Status ${i.status}${i.status === 'calibrated' ? ' (the same build as before, still calibrated)' : ': it counts for nothing yet. Next: calibrate_instrument with at least three cases whose answers you know without it'}.`,
+        text: `Fetched ${i.id}: ${i.pins.join(', ')} from Debian main, ${(i.bytes / 1e6).toFixed(0)} MB, in a locked lab image. Status ${i.status}${i.status === 'calibrated' ? ' (the same build as before, still calibrated)' : ': it counts for nothing yet. Next: offer_instrument when it is for a planned experiment (its exam is set already), or calibrate_instrument with at least three cases whose answers you know without it'}.`,
       };
     }
 
@@ -2187,12 +2228,110 @@ ${page.text.slice(0, 20_000)}${
         return { text: 'The bench is not available here.', isError: true };
       const question = str(input.question, 1000).trim();
       if (question.length < 8) return { text: 'Write the question out.', isError: true };
-      const known = await deps.questions.needs(chat.ownerId);
+      const known = deps.bench
+        ? await deps.bench.known(chat.ownerId)
+        : await deps.questions.needs(chat.ownerId);
       const out = await deps.questions.keep(chat.ownerId, question, input.draft, known);
       if (!out.ok) return { text: `Not an experiment yet:\n${out.reason}`, isError: true };
       await deps.buyer.want(chat.ownerId, out.need);
+      const ready = (await deps.buyer.list(chat.ownerId))
+        .filter((o) => o.quantity === out.need.quantity && o.status === 'passed')
+        .map((o) => o.name);
+      const then = `run_experiment with experiment "${out.spec.id}"`;
       return {
-        text: `"${out.spec.title}" is on the Lab page. It needs two programs of different authors for ${told(out.need)}\nFetch them, then offer_instrument with quantity ${out.need.quantity}. ${CONTRACT}`,
+        text:
+          ready.length > 1
+            ? `"${out.spec.title}" is planned, and ${ready.join(' and ')} passed the exam for it before. Next: ${then}.`
+            : `"${out.spec.title}" is planned as ${out.spec.id}. It needs two programs of different authors${ready.length ? ` (${ready.join()} passed already, one more)` : ''} for ${told(out.need)}\nFetch them, then offer_instrument with quantity ${out.need.quantity}, then ${then}. ${CONTRACT}`,
+      };
+    }
+
+    case 'run_experiment': {
+      if (!deps.bench || !deps.benchRuns)
+        return { text: 'The bench is not available here.', isError: true };
+      const specs = await deps.bench.specs(chat.ownerId);
+      const id = str(input.experiment, 60).trim();
+      const spec = Object.hasOwn(specs, id) ? specs[id] : undefined;
+      if (!spec)
+        return {
+          text: `No experiment "${id}". Make one of the question with plan_experiment. There are:\n${Object.entries(
+            specs,
+          )
+            .slice(0, 30)
+            .map(([k, s]) => `- ${k}: ${s.question}`)
+            .join('\n')}`,
+          isError: true,
+        };
+      const planned = (spec.suggest ?? []).map((v) => (typeof v === 'string' ? { name: v } : v));
+      const variants =
+        Array.isArray(input.variants) && input.variants.length ? input.variants : planned;
+      const out = await deps.bench.runFor(chat.ownerId, {
+        recipe: id,
+        question: str(input.question, 400).trim() || spec.question,
+        hypothesis: str(input.hypothesis, 400).trim() || spec.hypothesis,
+        ...(str(input.expect, 120).trim() ? { expect: str(input.expect, 120).trim() } : {}),
+        variants,
+      });
+      if (!out.ok) {
+        const fields = spec.fields.map((f) => `${f.key}${f.unit ? ` (${f.unit})` : ''}`).join(', ');
+        const missing = spec.computes ? ((await deps.buyer?.brief(chat.ownerId)) ?? '') : '';
+        return {
+          text: [`It did not run: ${out.error}`, `A variant has: ${fields}.`, missing]
+            .filter(Boolean)
+            .join('\n'),
+          isError: true,
+        };
+      }
+      const s = out.run.summary;
+      const problem = whyNot(s);
+      const report = reported(input.report, out.run, spec.unit);
+      const values = 'values' in report ? report.values : {};
+      await deps.benchRuns.add(chat.id, bot.id, out.run, values);
+      const found = (s.variants ?? []) as {
+        name: string;
+        value: number | null;
+        err: number | null;
+        status: string;
+      }[];
+      const programs = out.gate.filter((g) => g.ok).map((g) => g.name);
+      const passed = Number(s.checks_passed ?? 0);
+      const checks = passed + Number(s.checks_failed ?? 0);
+      const leader = typeof s.leader === 'string' ? s.leader : null;
+      await card({
+        kind: 'experiment',
+        runId: out.run.id,
+        title: out.run.title,
+        question: out.run.question,
+        measures: spec.measures,
+        unit: spec.unit,
+        leader,
+        clearLead: s.clear_lead === true,
+        variants: found.map(({ name, value, err }) => ({ name, value, err })),
+        programs,
+        passed,
+        checks,
+        problem,
+      });
+      const failed = out.gate.filter((g) => !g.ok).map((g) => `${g.name}: ${g.why}`);
+      return {
+        text: [
+          `${out.run.title} — ${spec.measures} in ${spec.unit}, ${passed} of ${checks} checks passed${programs.length ? `, computed by ${programs.join(' and ')}` : ''}.`,
+          ...found.map(
+            (v) =>
+              `- ${v.name}: ${v.value ?? 'no number'}${v.err === null ? '' : ` ± ${Number(v.err.toPrecision(2))}`} (${v.status})`,
+          ),
+          leader
+            ? `${leader} leads${s.clear_lead ? '' : ', but by less than the error ranges: do not call it the winner'}.`
+            : '',
+          failed.length ? `Not heard: ${failed.join('; ')}` : '',
+          problem
+            ? `It does NOT count as a checked result: ${problem}.`
+            : `It counts as a checked result${Object.keys(values).length ? ` for ${Object.keys(values).join(', ')}` : ''}.`,
+          'error' in report ? `Not reported under your criteria: ${report.error}` : '',
+          'The card is in the chat already.',
+        ]
+          .filter(Boolean)
+          .join('\n'),
       };
     }
 

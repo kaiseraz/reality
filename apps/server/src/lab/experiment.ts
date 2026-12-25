@@ -3,11 +3,12 @@ import { createReadStream } from 'node:fs';
 import { copyFile, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import type { RecipeSpec } from '@reality/schemas';
 import { z } from 'zod';
 import { mediaTypeOf } from '../artifacts/file-store.ts';
 import type { DockerRunner } from '../sandbox/docker-runner.ts';
 import { PROVEBENCH_IMAGE } from './provebench.ts';
-import type { Buyer } from './buyer.ts';
+import type { Buyer, GateEntry } from './buyer.ts';
 import { Need, type Item } from './opinions.ts';
 import { itemsOf, type QuestionDesk } from './question.ts';
 
@@ -16,6 +17,8 @@ import { itemsOf, type QuestionDesk } from './question.ts';
  * compare. The form is drawn from the recipes the bench itself declares, and what comes back
  * here is values only — never code. The bench runs the recipe, judges it by its own rules, and
  * the bundle is kept on disk beside the other artifacts so the run opens again as it was.
+ *
+ * Bots run the same experiments from a chat, through the same Bench, by the same rules.
  *
  * What the bench ships are examples. A question none of them fits gets an experiment of its own
  * (question.ts), which is listed, filled in and run like the others.
@@ -158,26 +161,89 @@ const PAGE_TTL = 30_000;
 /** One run at a time per person: a bench run costs real seconds of the machine. */
 const busy = new Set<string>();
 
-export function registerLabExperimentRoutes(app: FastifyInstance, deps: Deps) {
-  let recipes: Promise<unknown> | undefined;
+/** How long a bot waits for the bench while the same person's other run is on it. */
+const BENCH_WAIT_MS = 10 * 60_000;
 
-  /** The recipes, as the bench declares them; undefined if the bench could not be asked. */
-  const specs = async (): Promise<unknown> => {
+export type BenchAnswer =
+  { ok: true; run: ExperimentRun; gate: GateEntry[] } | { ok: false; error: string };
+
+/** The bench as the lab page and the bots use it: what it can be asked, and one run at a time. */
+export class Bench {
+  private recipes: Promise<unknown> | undefined;
+  private readonly deps: Deps;
+  constructor(deps: Deps) {
+    this.deps = deps;
+  }
+
+  /** The recipes the bench ships, as it declares them. */
+  async shipped(): Promise<object> {
+    this.recipes ??= askRecipes(this.deps);
     try {
-      return await recipes;
-    } catch {
-      return undefined;
+      return (await this.recipes) as object;
+    } catch (e) {
+      this.recipes = undefined; // the image may come back; do not cache a failure
+      throw e;
     }
-  };
+  }
+
+  /** Everything this person can run: their own questions and what ships. */
+  async specs(ownerId: string | null): Promise<Record<string, RecipeSpec>> {
+    return {
+      ...(await this.deps.questions?.specs(ownerId)),
+      ...((await this.shipped()) as Record<string, RecipeSpec>),
+    };
+  }
+
+  /** Every quantity there is an exam for already, so none is planned twice. */
+  async known(ownerId: string | null): Promise<Need[]> {
+    const shipped = await this.shipped().catch(() => undefined);
+    return [...needsOf(shipped), ...((await this.deps.questions?.needs(ownerId)) ?? [])];
+  }
+
+  /** Runs one experiment now; undefined when another of this person's is on the bench. */
+  async run(ownerId: string | null, body: z.infer<typeof BODY>): Promise<BenchAnswer | undefined> {
+    const me = ownerId ?? EVERYONE;
+    if (busy.has(me)) return undefined;
+    busy.add(me);
+    try {
+      const need = needOf(await this.shipped().catch(() => undefined), body.recipe);
+      const run = await start(this.deps, me, body, need);
+      pages.delete(me);
+      return run;
+    } finally {
+      busy.delete(me);
+    }
+  }
+
+  /** The same, for a bot: it waits for its turn, and what it sends is checked like a form. */
+  async runFor(ownerId: string | null, raw: unknown, pauseMs = 2000): Promise<BenchAnswer> {
+    const body = BODY.safeParse(raw);
+    if (!body.success)
+      return {
+        ok: false,
+        error: body.error.issues
+          .slice(0, 5)
+          .map((i) => `${i.path.join('.') || 'input'}: ${i.message}`)
+          .join('; '),
+      };
+    for (const until = Date.now() + BENCH_WAIT_MS; ;) {
+      const got = await this.run(ownerId, body.data);
+      if (got) return got;
+      if (Date.now() > until)
+        return { ok: false, error: 'The bench is busy with another run. Try again later.' };
+      await new Promise((r) => setTimeout(r, pauseMs));
+    }
+  }
+}
+
+export function registerLabExperimentRoutes(app: FastifyInstance, deps: Deps & { bench?: Bench }) {
+  const bench = deps.bench ?? new Bench(deps);
 
   /** What the bench can be asked, as the bench itself declares it: the form is drawn from this. */
   app.get('/api/lab/experiments/recipes', async (req, reply) => {
-    recipes ??= askRecipes(deps);
     try {
-      const asked = await deps.questions?.specs(ownerOf(who(req)));
-      return { ...asked, ...((await recipes) as object) };
+      return await bench.specs(ownerOf(who(req)));
     } catch (e) {
-      recipes = undefined; // the image may come back; do not cache a failure
       return reply.code(503).send({ error: 'no_bench', message: String((e as Error).message) });
     }
   });
@@ -234,8 +300,7 @@ export function registerLabExperimentRoutes(app: FastifyInstance, deps: Deps) {
     if (busy.has(me)) return reply.code(429).send({ error: 'already_running' });
     busy.add(me);
     try {
-      recipes ??= askRecipes(deps);
-      const known = [...needsOf(await specs()), ...(await deps.questions.needs(ownerOf(me)))];
+      const known = await bench.known(ownerOf(me));
       const got = await deps.questions.ask(ownerOf(me), asked.data.question, known);
       return got.ok ? got.spec : reply.code(422).send({ error: 'refused', message: got.reason });
     } catch (e) {
@@ -267,19 +332,9 @@ export function registerLabExperimentRoutes(app: FastifyInstance, deps: Deps) {
         message: `${first?.path.join('.') || 'body'}: ${first?.message}`,
       });
     }
-    const body = asked.data;
-    const me = who(req);
-    if (busy.has(me)) return reply.code(429).send({ error: 'already_running' });
-    busy.add(me);
-    try {
-      recipes ??= askRecipes(deps);
-      const spec = await specs();
-      const run = await start(deps, me, body, needOf(spec, body.recipe));
-      pages.delete(me);
-      return run.ok ? run.run : reply.code(422).send({ error: 'refused', message: run.error });
-    } finally {
-      busy.delete(me);
-    }
+    const run = await bench.run(ownerOf(who(req)), asked.data);
+    if (!run) return reply.code(429).send({ error: 'already_running' });
+    return run.ok ? run.run : reply.code(422).send({ error: 'refused', message: run.error });
   });
 
   app.get('/api/lab/experiments/:id/:name', async (req, reply) => {
@@ -421,7 +476,8 @@ async function start(
   by: string,
   body: z.infer<typeof BODY>,
   need?: Need,
-): Promise<{ ok: true; run: ExperimentRun } | { ok: false; error: string }> {
+): Promise<BenchAnswer> {
+  let spoke: GateEntry[] = [];
   const id = randomUUID();
   const dir = join(deps.dir, id);
   await mkdir(dir, { recursive: true });
@@ -445,6 +501,7 @@ async function start(
         : await askItems(deps, dir, body);
       if ('error' in asked) return await refuse(asked.error);
       const { voices, gate, why } = await deps.buyer.voices(ownerOf(by), need, asked.items);
+      spoke = gate;
       // What happened at the gate travels with the run: a program that failed a known case is
       // the most interesting thing on the page, and it must not vanish because it was skipped.
       if (gate.length)
@@ -508,7 +565,7 @@ async function start(
       summary,
     };
     await writeFile(join(dir, 'run.json'), JSON.stringify({ ...run, by }), 'utf8');
-    return { ok: true, run };
+    return { ok: true, run, gate: spoke };
   } finally {
     await result.cleanup();
   }

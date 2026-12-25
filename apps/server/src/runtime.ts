@@ -30,8 +30,10 @@ import { SdkAgentModel, type AgentModel } from './chat/model.ts';
 import { ChatStore } from './chat/store.ts';
 import { CheckLessons } from './lab/check-lessons.ts';
 import { ChipPacks } from './lab/chip-packs.ts';
+import { BenchRuns } from './lab/bench-runs.ts';
 import { Buyer } from './lab/buyer.ts';
 import { ModelSupplier } from './lab/buyer-model.ts';
+import { Bench } from './lab/experiment.ts';
 import { QuestionDesk } from './lab/question.ts';
 import { QuestionModel } from './lab/question-model.ts';
 import { Instruments } from './lab/instruments.ts';
@@ -106,6 +108,8 @@ export interface Runtime {
   buyer: Buyer | null;
   /** Questions the bench ships no recipe for, made into experiments. */
   questions: QuestionDesk;
+  /** The bench itself, one for the lab page and the bots. */
+  bench: Bench;
   folders: ProjectFolders | null;
   /** Research missions worked on by a team in a chat, judged by code. */
   missions: MissionService;
@@ -258,6 +262,12 @@ export async function createRuntime(
     pool,
     readPage: async (url) => htmlToText(await fetchPage(url)),
     ...(buyingModel ? { planner: new QuestionModel(new StructuredModel(buyingModel)) } : {}),
+  });
+  const bench = new Bench({
+    runner,
+    dir: join(config.ARTIFACT_DIR, 'experiments'),
+    ...(buyer ? { buyer } : {}),
+    questions,
   });
   const capabilityStore = new CapabilityStore(pool);
   const parts: Parts = {
@@ -556,7 +566,8 @@ export async function createRuntime(
     presets: labPresets,
     chipPacks: new ChipPacks(pool),
     instruments,
-    ...(buyer ? { buyer } : {}),
+    ...(buyer ? { buyer, bench } : {}),
+    benchRuns: new BenchRuns(pool),
     questions,
     sharedTools,
     libraries: capabilityEngine,
@@ -600,6 +611,7 @@ export async function createRuntime(
     instruments,
     buyer,
     questions,
+    bench,
     folders,
     missions,
     sheet,
