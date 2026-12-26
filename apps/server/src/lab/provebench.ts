@@ -114,6 +114,35 @@ def lying(scene):
         return []
     from provebench.fit import on_bench
     return on_bench(scene, steps)
+# Did a number computed twice come out of the file, or was it typed in beside it? The script runs
+# again on the file made a little different: what was computed from it moves (provebench.probe).
+def probed(files, twice):
+    if not files or not twice:
+        return {}
+    import json, subprocess
+    job = {"script": script, "inputs": INPUTS, "files": files, "was": twice, "sheet": SHEET, "path": sys.path,
+           "keep": "/output", "out": "/tmp/probe.json"}
+    with open("/tmp/probe_job.json", "w", encoding="utf-8") as f:
+        json.dump(job, f)
+    failed = {n: {"moved": [], "still": sorted(twice), "tried": 0, "why": "the second run took too long or stopped"} for n in files}
+    try:
+        ran = subprocess.run([sys.executable, "-m", "provebench.probe", "/tmp/probe_job.json"], timeout=420,
+                             capture_output=True, text=True, errors="replace")
+        if ran.returncode:
+            print("probe:", ran.stderr[-1500:], file=sys.stderr)
+            for v in failed.values():
+                v["why"] = (ran.stderr.strip().splitlines() or ["it stopped"])[-1][:200]
+        with open(job["out"], encoding="utf-8") as f:
+            return json.load(f)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        # Stopped half way it could not put the first run's files back.
+        if os.path.isdir("/tmp/probe.json.keep"):
+            from provebench.probe import put_back
+            put_back("/tmp/probe.json.keep", "/output")
+        return failed
+LYING = lying(scene)
+TWICE = {n["id"]: n["values"] for n in bench.notes if n["ok"] and "values" in n}
+PROBED = probed(LYING, TWICE)
 rows_out = [[i.get("title", i["id"]), "passed" if i["ok"] else "failed", i.get("method", ""), i.get("detail", "")] for i in items]
 for r in sheet:
     rows_out.append(["Sheet: %s = %g %s" % (r["key"], r["value"], r["unit"]), "passed" if r["status"] == "matches" else "failed",
@@ -135,8 +164,9 @@ summary({
     "failed": ([i.get("title", i["id"]) for i in items if not i["ok"]] + ["sheet %s %s" % (r["key"], r["status"]) for r in sheet if r["status"] != "matches"])[:20],
     # What a proof about a part stands on: the files that lie here as they are, and every number
     # computed twice whose two methods agreed.
-    "on_bench": lying(scene),
-    "twice": {n["id"]: n["values"]["a"] for n in bench.notes if n["ok"] and "values" in n},
+    "on_bench": LYING,
+    "twice": {k: v["a"] for k, v in TWICE.items()},
+    "from_file": PROBED,
     "sheet": sheet,
     "sheet_matched": sum(r["status"] == "matches" for r in sheet),
     "sheet_off": [r["key"] for r in sheet if r["status"] != "matches"],

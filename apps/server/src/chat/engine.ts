@@ -644,8 +644,15 @@ export class ChatEngine {
         results.map((r) => r.summary),
       );
       for (const e of got.evidence)
-        if (e.stepId.startsWith(`${id}/`))
-          out.push({ ...e, values: { ...facts.values, ...e.values }, shapes: facts.shapes });
+        if (e.stepId.startsWith(`${id}/`)) out.push({ ...e, shapes: facts.shapes });
+      for (const m of facts.measured)
+        out.push({
+          id: `P${out.length + 1}`,
+          stepId: `${id}/part`,
+          values: m.values,
+          shapes: [m.shape],
+          typed: m.typed,
+        });
     }
     return out;
   }

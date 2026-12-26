@@ -296,14 +296,24 @@ from_sheet("bore_mm", "Bore", "diameter", [bore])
 
     const given = { files: ['~/p.step'], _files: [{ name: 'p.step', text }] };
     const flow =
-      'bench.twice("flow_kg_s", "Flow", 1.02, 1.02, method_a="orifice", method_b="integral")';
+      'v = bench.parts["p"].shape.volume if "p" in bench.parts else 1.0\n' +
+      'open("/output/note.txt", "w").write(str(v))\n' +
+      'bench.twice("vol", "Volume", v, v, method_a="a", method_b="b")\n' +
+      'bench.twice("typed", "Flow", 1.02, 1.02, method_a="orifice", method_b="integral")';
     const put =
       'from build123d import import_step\nbench.add("p", import_step(INPUTS + "/p.step"))\n';
     const ran = (title: string, script: string) => build({ title, script, ...given });
     const on = await ran('On the bench', put + flow);
+    expect(on.sim?.status, on.sim?.detail).toBe('done');
     expect(on.checks[0]?.status, on.checks[0]?.detail).toBe('passed');
-    expect(on.s).toMatchObject({ on_bench: ['p.step'], twice: { flow_kg_s: 1.02 } });
-    expect(await facts(on)).toMatchObject({ values: { flow_kg_s: 1.02 } });
+    expect(on.s).toMatchObject({ on_bench: ['p.step'], twice: { typed: 1.02 } });
+    const [m] = (await facts(on)).measured;
+    expect(m).toMatchObject({ shape: shapeKey(text), typed: { typed: '' } });
+    const vol = 60 * 40 * 8 - Math.PI * 81 * 8;
+    expect(m?.values).toEqual({ vol: expect.closeTo(vol, 1) });
+    // The run on the changed part leaves nothing behind.
+    const note = (await runtime.files.forTask(on.taskId)).find((f) => f.name === 'note.txt');
+    expect(Number(await readFile(runtime.files.filePath(note!), 'utf8'))).toBeCloseTo(vol, 1);
     expect((await facts(on)).shapes).toContain(shapeKey(text));
 
     // Given the file, but another part laid there: it says nothing about the file.

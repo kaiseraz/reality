@@ -69,7 +69,11 @@ export interface PartCheck {
 }
 
 /** What a checked run reports, and the parts it was made on (see run-shapes). */
-export type PartEvidence = Evidence & { shapes: string[] };
+export type PartEvidence = Evidence & {
+  shapes: string[];
+  /** Numbers that stayed the same when the part was changed, with what stopped the script if it did. */
+  typed?: Record<string, string>;
+};
 
 /**
  * The checklist against the runs the builder names. A run counts when Reality's own check of it
@@ -105,7 +109,17 @@ export function judgeProofs(
           ? `Run ${task} was made on another shape than the one handed in. Run it on this file.`
           : `Run ${task} never had a part in it, only numbers. Give the run this very file.`,
       };
-    const got = checkCriterion(c.data, p.id, runs);
+    const own = runs.filter((e) => e.shapes.includes(shape));
+    const got = checkCriterion(c.data, p.id, own);
+    const typed = own.find((e) => e.typed && p.field in e.typed)?.typed?.[p.field];
+    if (got.actual === null && typed !== undefined)
+      return {
+        ...base,
+        task,
+        detail: typed
+          ? `Reality ran ${task} again with the part a little changed, to see ${p.field} move, and the script stopped (${typed}). Let it take every dimension from the file.`
+          : `Reality changed the part a little and ${p.field} in run ${task} stayed the same: it, or its second method, was typed in. Compute both from the file.`,
+      };
     return {
       ...base,
       task,

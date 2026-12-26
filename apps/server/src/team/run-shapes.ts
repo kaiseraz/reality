@@ -28,8 +28,11 @@ function texts(v: unknown, out: string[] = []): string[] {
 export interface RunFacts {
   /** The parts it was made on, or made, by shapeKey. */
   shapes: string[];
-  /** What the bench computed twice with the part on it: values a proof may stand on. */
-  values: Record<string, number>;
+  /**
+   * What the bench computed twice with a given part on it, for each part: values that moved when
+   * the part was made a little different, and those that stayed, so were never computed from it.
+   */
+  measured: { shape: string; values: Record<string, number>; typed: Record<string, string> }[];
 }
 
 export async function runFacts(
@@ -49,18 +52,34 @@ export async function runFacts(
   await made(taskId);
   const preset = await deps.presets.get(taskId);
   const params = preset?.params ?? {};
-  const values: Record<string, number> = {};
+  const measured: RunFacts['measured'] = [];
   if (preset?.engine === 'provebench') {
     // A script may be given a file and never open it: only what lay on the bench counts.
     const said = summaries.flatMap((s) => (s && typeof s === 'object' ? [s] : [])) as {
       on_bench?: unknown;
-      twice?: unknown;
+      twice?: Record<string, unknown>;
+      from_file?: Record<string, { moved?: string[]; still?: string[]; why?: string }>;
     }[];
     const lay = new Set(said.flatMap((s) => (Array.isArray(s.on_bench) ? s.on_bench : [])));
-    for (const f of (params._files ?? []) as { name: string; text: string }[])
-      if (lay.has(f.name) && isStepText(f.text)) shapes.add(shapeKey(f.text));
-    for (const [k, v] of said.flatMap((s) => Object.entries((s.twice as object) ?? {})))
-      if (typeof v === 'number' && Number.isFinite(v)) values[k] = v;
+    for (const f of (params._files ?? []) as { name: string; text: string }[]) {
+      if (!lay.has(f.name) || !isStepText(f.text)) continue;
+      const shape = shapeKey(f.text);
+      shapes.add(shape);
+      const m = {
+        shape,
+        values: {} as Record<string, number>,
+        typed: {} as Record<string, string>,
+      };
+      for (const s of said) {
+        const by = s.from_file?.[f.name];
+        for (const k of by?.moved ?? []) {
+          const v = s.twice?.[k];
+          if (typeof v === 'number' && Number.isFinite(v)) m.values[k] = v;
+        }
+        for (const k of by?.still ?? []) m.typed[k] = by?.why ?? '';
+      }
+      measured.push(m);
+    }
   } else {
     const given = texts(params);
     for (const t of given) if (isStepText(t)) shapes.add(shapeKey(t));
@@ -71,5 +90,5 @@ export async function runFacts(
       for (const id of await deps.files.tasksOf(shas)) if (id !== taskId) await made(id);
     }
   }
-  return { shapes: [...shapes], values };
+  return { shapes: [...shapes], measured };
 }

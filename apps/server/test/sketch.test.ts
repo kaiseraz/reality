@@ -222,6 +222,25 @@ describe('a sketch and its changes (pure)', () => {
     expect(judge('aaaaaaaa', ' v2\r\n')?.ok).toBe(true);
     // The best number of all, but only typed in.
     expect(judge('eeeeeeee')?.detail).toContain('never had a part in it');
+    const typed = (why: string) =>
+      judgeProofs(
+        [BURST],
+        { burst: 'ffffffff' },
+        [
+          { id: 'E5', stepId: 'ffffffff/simulate', values: {}, shapes: [shapeKey('v2')] },
+          {
+            id: 'E6',
+            stepId: 'ffffffff/part',
+            values: {},
+            shapes: [shapeKey('v2')],
+            typed: { burst_margin: why },
+          },
+        ],
+        shapeKey('v2'),
+      )[0];
+    expect(typed('')).toMatchObject({ ok: false });
+    expect(typed('')?.detail).toContain('typed in');
+    expect(typed('ValueError: x')?.detail).toContain('ValueError: x');
   });
 
   it('refuses a proof computed in another material, or on one of several solids', () => {
