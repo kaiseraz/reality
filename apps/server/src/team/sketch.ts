@@ -8,15 +8,16 @@ import type { ToolSpec } from '../chat/model.ts';
 import type { ToolOutcome } from '../chat/tools.ts';
 import { PROVEBENCH_IMAGE } from '../lab/provebench.ts';
 import type { DockerRunner } from '../sandbox/docker-runner.ts';
-import type { Evidence } from '../verification/criteria.ts';
 import {
   hasList,
+  judgeMass,
   judgeProofs,
   proofsOf,
   reportText,
   type PartCheck,
-  type UsedRun,
+  type PartEvidence,
 } from './parts.ts';
+import { shapeKey } from './run-shapes.ts';
 
 /**
  * The sketch of a room: what the team is going to build, as named slots with a place, a space, a
@@ -596,7 +597,7 @@ export class SketchBoard {
     slotId: string,
     step: Buffer,
     claims: Record<string, string>,
-    evidence: Evidence[],
+    evidence: PartEvidence[],
   ): Promise<Submitted> {
     return this.inTurn(chatId, async () => {
       const s = await this.latest(chatId);
@@ -625,12 +626,7 @@ export class SketchBoard {
       );
       const inside = await this.fitted(chatId, slotId);
       if (inside?.sha === sha) return { error: 'This very part is in the sketch already.' };
-      const used: UsedRun[] = earlier.flatMap((p) =>
-        p.checks.flatMap((c) =>
-          c.task ? [{ proof: c.id.replace(/^proof_/, ''), task: c.task, sha: p.sha }] : [],
-        ),
-      );
-      const proven = judgeProofs(proofs, claims, evidence, used, sha);
+      const proven = judgeProofs(proofs, claims, evidence, shapeKey(step));
 
       const n = (earlier[0]?.n ?? 0) + 1;
       const path = this.partFile(chatId, slotId, n);
@@ -661,7 +657,7 @@ export class SketchBoard {
       }
       const tried = said.fits[slotId];
       const checks = [
-        ...proven,
+        ...judgeMass(proven, evidence, tried?.mass_g ?? 0),
         ...(tried?.checks ?? []),
         // The whole, with the part in it, is checked once more: real parts against each other.
         ...(said.summary?.failed ?? []).map((x, k) => ({ id: `whole_${k}`, ok: false, ...x })),
@@ -886,7 +882,7 @@ const WRITE: ToolSpec = {
           proofs: {
             type: 'array',
             description:
-              'The checklist: everything the finished part has to prove in the lab before it goes in, chosen for this very part (a tank: holds its pressure with margin, buckling; an injector: flow, heat, pressure; a board: rules met, temperature, timing). Put the margin into the number. The person sees and approves it. Each is one value that a checked lab run reports.',
+              'The checklist: everything the finished part has to prove in the lab before it goes in, chosen for this very part (a tank: holds its pressure with margin, buckling; an injector: flow, heat, pressure; a board: rules met, temperature, timing). Put the margin into the number. The person sees and approves it. Each is one value that a checked lab run made on the finished part reports: a field of structural_fem (safety_factor, max_displacement_mm …), of the task that made it (a board’s), or for anything else a name of your own, which the builder computes two ways on the bench from the part itself.',
             items: {
               type: 'object',
               properties: {
@@ -1001,7 +997,7 @@ const ASK: ToolSpec = {
 const SUBMIT: ToolSpec = {
   name: 'submit_part',
   description:
-    'Hands in the finished part for a slot. Name the STEP file (on your computer, or the lab task that made it) and, for every proof on the slot’s checklist, the lab run that proves it for THIS shape. Reality reads its own checked results, never your word, and then tries the part in its slot: inside its space, within its mass, a hole for every screw, touching what it joins. Everything passes: it replaces the slot. Anything fails: it comes back with the reasons and nothing changes. Draw the part like the slot’s shape: about the slot’s own Z axis, from z = 0 upwards, in mm, one part even when the slot has several copies. Change the shape and its proofs have to be run again. Hand in only what you would build into the real thing.',
+    'Hands in the finished part for a slot. Name the STEP file (on your computer, or the lab task that made it) and, for every proof on the slot’s checklist, the lab run that proves it for THIS shape. Reality reads its own checked results, never your word, and a run counts only when this very file was in it: structural_fem with shape "part" and its path, a provebench run with the file in files, imported and put on the bench as it is (bench.twice("flow_kg_s", …) then reports flow_kg_s), or the lab task that made the file. A run of typed numbers proves nothing. Then it tries the part in its slot: inside its space, within its mass, a hole for every screw, touching what it joins. Everything passes: it replaces the slot. Anything fails: it comes back with the reasons and nothing changes. Draw the part like the slot’s shape: about the slot’s own Z axis, from z = 0 upwards, in mm, one part even when the slot has several copies. Change the shape and its proofs have to be run again. Hand in only what you would build into the real thing.',
   input_schema: {
     type: 'object',
     properties: {
@@ -1127,7 +1123,7 @@ export interface SketchToolCtx {
   /** The bytes of a STEP file on the bot's computer or of a lab task of this room. */
   part: (from: { file?: string; task?: string }) => Promise<Buffer>;
   /** The room's checked lab results, the only thing a proof counts on. */
-  evidence: () => Promise<Evidence[]>;
+  evidence: (tasks: string[]) => Promise<PartEvidence[]>;
 }
 
 /** What the room hears when a changed sketch takes real parts out again. */
@@ -1315,7 +1311,14 @@ export async function sketchTool(
         ]),
       );
       const slot = String(input.slot ?? '');
-      const got = await board.submit(chatId, bot, slot, step, claims, await ctx.evidence());
+      const got = await board.submit(
+        chatId,
+        bot,
+        slot,
+        step,
+        claims,
+        await ctx.evidence(Object.values(claims)),
+      );
       if ('error' in got) return no(got.error);
       const lead = team.find((b) => b.isMain && b.id !== bot.id);
       if (got.fitted) {

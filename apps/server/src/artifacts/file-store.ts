@@ -102,6 +102,15 @@ export class FileStore {
     return rows.map(toFile);
   }
 
+  /** The tasks that made a file with one of these contents. */
+  async tasksOf(shas: string[]): Promise<string[]> {
+    const { rows } = await this.pool.query<{ task_id: string }>(
+      'SELECT DISTINCT task_id FROM task_files WHERE sha256 = ANY($1) AND task_id IS NOT NULL',
+      [shas],
+    );
+    return rows.map((r) => r.task_id);
+  }
+
   async forStep(taskId: string, stepId: string): Promise<StoredFile[]> {
     const { rows } = await this.pool.query<Row>(
       'SELECT * FROM task_files WHERE task_id = $1 AND step_id = $2 ORDER BY name',

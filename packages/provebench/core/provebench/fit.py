@@ -45,6 +45,32 @@ def read_part(path: str):
     return solids[0] if len(solids) == 1 else Compound(children=solids)
 
 
+def on_bench(scene: dict, files: list[dict]) -> list[str]:
+    """
+    Which of the STEP files handed to a bench lie on it as they are: a part of the scene has exactly
+    the volume of the file, wherever it was put and however it was turned.
+    """
+    import os
+    import tempfile
+
+    there = [p["volume_mm3"] for p in scene["parts"]]
+    out = []
+    for f in files:
+        if not f["name"].lower().endswith((".step", ".stp")):
+            continue
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "part.step")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(f["text"])
+            try:
+                v = kernel.volume(read_part(path))
+            except SketchError:
+                continue
+        if any(abs(v - x) <= 1e-3 + 1e-6 * v for x in there):
+            out.append(f["name"])
+    return out
+
+
 def _place(slot: dict, where: str) -> list[np.ndarray]:
     own = np.eye(4)
     own[:3, :3] = _frame(_vec(slot.get("axis", [0, 0, 1]), 3, f"{where}: axis"), float(slot.get("turn", 0))).T

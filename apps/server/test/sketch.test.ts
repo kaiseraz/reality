@@ -24,16 +24,33 @@ import {
   type SketchSummary,
   type SketchToolCtx,
 } from '../src/team/sketch.ts';
+import { shapeKey } from '../src/team/run-shapes.ts';
 import type { Contract } from '../src/team/team.ts';
-import { hasList, judgeProofs, proofsOf, type UsedRun } from '../src/team/parts.ts';
+import { hasList, judgeMass, judgeProofs, proofsOf } from '../src/team/parts.ts';
 import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
 
 const FIT = { fit_only: 'it carries nothing here' };
 const BURST = { id: 'burst', what: 'holds twice its pressure', field: 'burst_margin', min: 2 };
 const EVIDENCE = [
-  { id: 'E1', stepId: 'aaaaaaaa/simulate', values: { burst_margin: 2.4 } },
-  { id: 'E2', stepId: 'bbbbbbbb/simulate', values: { burst_margin: 1.4 } },
-  { id: 'E3', stepId: 'cccccccc/simulate', values: { burst_margin: 2.6 } },
+  {
+    id: 'E1',
+    stepId: 'aaaaaaaa/simulate',
+    values: { burst_margin: 2.4 },
+    shapes: [shapeKey('v2')],
+  },
+  {
+    id: 'E2',
+    stepId: 'bbbbbbbb/simulate',
+    values: { burst_margin: 1.4 },
+    shapes: [shapeKey('big v1')],
+  },
+  {
+    id: 'E3',
+    stepId: 'cccccccc/simulate',
+    values: { burst_margin: 2.6 },
+    shapes: [shapeKey('v4')],
+  },
+  { id: 'E4', stepId: 'eeeeeeee/simulate', values: { burst_margin: 9 }, shapes: [] },
 ];
 
 const DATA: SketchData = {
@@ -194,16 +211,25 @@ describe('a sketch and its changes (pure)', () => {
   });
 
   it('counts only a checked run, that reaches the value, and was made for this very shape', () => {
-    const judge = (task: string, used: UsedRun[] = []) =>
-      judgeProofs([BURST], { burst: task }, EVIDENCE, used, 'new')[0];
+    const judge = (task: string, part = 'v2') =>
+      judgeProofs([BURST], { burst: task }, EVIDENCE, shapeKey(part))[0];
     expect(judge('aaaaaaaa')).toMatchObject({ ok: true, task: 'aaaaaaaa' });
-    expect(judge('bbbbbbbb')).toMatchObject({ ok: false });
-    expect(judge('bbbbbbbb')?.detail).toContain('1.4');
+    expect(judge('bbbbbbbb', 'big v1')).toMatchObject({ ok: false });
+    expect(judge('bbbbbbbb', 'big v1')?.detail).toContain('1.4');
     expect(judge('dddddddd')?.detail).toContain('not a checked result');
     expect(judge('')?.detail).toContain('No run named');
-    const used = [{ proof: 'burst', task: 'aaaaaaaa', sha: 'old' }];
-    expect(judge('aaaaaaaa', used)?.detail).toContain('earlier shape');
-    expect(judge('aaaaaaaa', [{ ...used[0]!, sha: 'new' }])?.ok).toBe(true);
+    expect(judge('aaaaaaaa', 'v3')?.detail).toContain('another shape');
+    expect(judge('aaaaaaaa', ' v2\r\n')?.ok).toBe(true);
+    // The best number of all, but only typed in.
+    expect(judge('eeeeeeee')?.detail).toContain('never had a part in it');
+  });
+
+  it('refuses a proof computed in another material, or on one of several solids', () => {
+    const run = [{ id: 'B1', stepId: 'aaaaaaaa/simulate', values: { mass_kg: 0.27 }, shapes: [] }];
+    const ok = [{ id: 'proof_x', title: 'x', ok: true, detail: '', task: 'aaaaaaaa' }];
+    expect(judgeMass(ok, run, 268)[0]?.ok).toBe(true);
+    expect(judgeMass(ok, run, 780)[0]).toMatchObject({ ok: false });
+    expect(judgeMass(ok, [], 780)[0]?.ok).toBe(true);
   });
 
   it('gives a builder its slot with both ends of every interface', () => {
@@ -509,7 +535,7 @@ describe('the sketch of a room (database)', () => {
 
   it('keeps the good part when a new one fails, and does not take an old run for a new shape', async () => {
     const out = await hand('Ada', 'tank', 'v3', 'aaaaaaaa');
-    expect(out?.text).toContain('earlier shape');
+    expect(out?.text).toContain('another shape');
     expect((await slots()).tank?.state).toBe('real');
     expect((await state()).real).toBe(1);
   });
@@ -571,8 +597,8 @@ describe('the sketch of a room (database)', () => {
       evidence: [{ id: 'B1', stepId: 'dddddddd/simulate', values: { burst_margin: 3 } }],
       tasks: [{ id, request: 'tank', status: 'completed', passed: checks, checks, trusted: true }],
     }));
-    const part = (task: string) =>
-      use('submit_part', { slot: 'tank', task, proofs: [{ id: 'burst', task: 'dddddddd' }] });
+    const part = (task: string, run = 'dddddddd') =>
+      use('submit_part', { slot: 'tank', task, proofs: [{ id: 'burst', task: run }] });
     await say('Hand in the tank', part('eeeeeeee'), part('dddddddd'));
     expect(model.seen).toContain('there is no lab task \\"eeeeeeee\\"');
     expect(model.seen).toContain('Run dddddddd is not a checked result');

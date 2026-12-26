@@ -9,7 +9,8 @@ import {
 /**
  * What a part has to prove before it goes into the sketch. The list belongs to its slot: the lead
  * writes it before anybody builds, the person approves it with the sketch, and no fixed list of
- * tests stands behind it. A proof is met by a value a checked lab run reports, never by a word.
+ * tests stands behind it. A proof is met by a value a checked lab run of this very part reports,
+ * never by a word.
  */
 const FIELDS = ['min', 'max', 'target', 'tolerance', 'tolerancePercent', 'equals'] as const;
 const ProofShape = z
@@ -67,24 +68,19 @@ export interface PartCheck {
   task?: string;
 }
 
-/** A run a proof stood on once, and the shape it was made for. */
-export interface UsedRun {
-  proof: string;
-  task: string;
-  sha: string;
-}
+/** What a checked run reports, and the parts it was made on (see run-shapes). */
+export type PartEvidence = Evidence & { shapes: string[] };
 
 /**
  * The checklist against the runs the builder names. A run counts when Reality's own check of it
- * passed (only such runs are evidence) and when it was not already used for another shape: what
- * held for the last version says nothing about this one.
+ * passed (only such runs are evidence) and when this very part was in it: what a run says of
+ * another shape, or of numbers somebody typed, proves nothing about this one.
  */
 export function judgeProofs(
   proofs: Proof[],
   claims: Record<string, string>,
-  evidence: Evidence[],
-  used: UsedRun[],
-  sha: string,
+  evidence: PartEvidence[],
+  shape: string,
 ): PartCheck[] {
   return proofs.map((p) => {
     const c = criterionOf(p);
@@ -100,11 +96,14 @@ export function judgeProofs(
         task,
         detail: `Run ${task} is not a checked result of this chat. Needed: ${want}.`,
       };
-    if (used.some((u) => u.task === task && u.proof === p.id && u.sha !== sha))
+    const on = runs.flatMap((e) => e.shapes);
+    if (!on.includes(shape))
       return {
         ...base,
         task,
-        detail: `Run ${task} proved it for an earlier shape of this part. Run it again for this one.`,
+        detail: on.length
+          ? `Run ${task} was made on another shape than the one handed in. Run it on this file.`
+          : `Run ${task} never had a part in it, only numbers. Give the run this very file.`,
       };
     const got = checkCriterion(c.data, p.id, runs);
     return {
@@ -115,6 +114,29 @@ export function judgeProofs(
         got.actual === null
           ? `Run ${task} reports no ${p.field}. Needed: ${want}.`
           : `${p.field} is ${typeof got.actual === 'number' ? +got.actual.toPrecision(5) : String(got.actual)}, needed ${expectedText(c.data)} (run ${task}).`,
+    };
+  });
+}
+
+/** How far the mass a run computed may be from the part's: alloys of one metal differ by this. */
+const SAME_MASS = 0.07;
+
+/**
+ * The same file computed in steel is not the part in aluminium, nor is one of its solids all of it.
+ * A run that says what the part weighs has to say what the part weighs in its slot.
+ */
+export function judgeMass(checks: PartCheck[], evidence: PartEvidence[], massG: number) {
+  return checks.map((c): PartCheck => {
+    if (!c.ok || !c.task || !(massG > 0)) return c;
+    const kg = evidence
+      .filter((e) => e.stepId.toLowerCase().startsWith(`${c.task}/`))
+      .map((e) => e.values.mass_kg)
+      .find((v) => typeof v === 'number');
+    if (typeof kg !== 'number' || Math.abs(kg * 1000 - massG) <= SAME_MASS * massG) return c;
+    return {
+      ...c,
+      ok: false,
+      detail: `Run ${c.task} computed ${+(kg * 1000).toPrecision(4)} g, but the part weighs ${+massG.toPrecision(4)} g in the slot's material: another material, or only one of its solids. Run it as it will be built.`,
     };
   });
 }

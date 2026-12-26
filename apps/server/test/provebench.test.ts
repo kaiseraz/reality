@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
@@ -13,6 +13,7 @@ import { PROVEBENCH_IMAGE } from '../src/lab/provebench.ts';
 import type { CheckResult, StepResult } from '../src/orchestrator/graph.ts';
 import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
 import { createRuntime, type Runtime } from '../src/runtime.ts';
+import { runFacts, shapeKey } from '../src/team/run-shapes.ts';
 import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
 
 const hasImage = (() => {
@@ -282,4 +283,34 @@ from_sheet("bore_mm", "Bore", "diameter", [bore])
     expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
     expect(checks[0]?.detail).toMatch(/failed: .*Plate width/);
   }, 600_000);
+
+  it('knows which part a run was made on, from the file it was given and what lay there', async () => {
+    const facts = (b: { taskId: string; s: unknown }) =>
+      runFacts({ presets, files: runtime.files }, b.taskId, [b.s]);
+    const made = await build({ title: 'Plate', script: plate(18, 60) });
+    const [file] = (await runtime.files.forTask(made.taskId)).filter(
+      (f) => f.name === 'model.step',
+    );
+    const text = await readFile(runtime.files.filePath(file!), 'utf8');
+    expect((await facts(made)).shapes).toEqual([shapeKey(text)]);
+
+    const given = { files: ['~/p.step'], _files: [{ name: 'p.step', text }] };
+    const flow =
+      'bench.twice("flow_kg_s", "Flow", 1.02, 1.02, method_a="orifice", method_b="integral")';
+    const put =
+      'from build123d import import_step\nbench.add("p", import_step(INPUTS + "/p.step"))\n';
+    const ran = (title: string, script: string) => build({ title, script, ...given });
+    const on = await ran('On the bench', put + flow);
+    expect(on.checks[0]?.status, on.checks[0]?.detail).toBe('passed');
+    expect(on.s).toMatchObject({ on_bench: ['p.step'], twice: { flow_kg_s: 1.02 } });
+    expect(await facts(on)).toMatchObject({ values: { flow_kg_s: 1.02 } });
+    expect((await facts(on)).shapes).toContain(shapeKey(text));
+
+    // Given the file, but another part laid there: it says nothing about the file.
+    const off = await ran(
+      'Another part',
+      `from build123d import Box\nbench.add("q", Box(10, 10, 10))\n${flow}`,
+    );
+    expect((await facts(off)).shapes).not.toContain(shapeKey(text));
+  }, 900_000);
 });

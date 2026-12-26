@@ -108,6 +108,12 @@ for key, e in SHEET_ROWS.items():
     sheet.append({"key": key, "value": float(e["value"]), "unit": e["unit"], "checked": bool(e["checked"]), "version": e["version"],
                   "annotation": ann.id if ann else None, "label": ann.label if ann else None, "measured": measured,
                   "tolerance": ann.tolerance if ann else None, "status": status})
+def lying(scene):
+    steps = [f for f in P.get("_files") or [] if f["name"].lower().endswith((".step", ".stp"))]
+    if not steps:
+        return []
+    from provebench.fit import on_bench
+    return on_bench(scene, steps)
 rows_out = [[i.get("title", i["id"]), "passed" if i["ok"] else "failed", i.get("method", ""), i.get("detail", "")] for i in items]
 for r in sheet:
     rows_out.append(["Sheet: %s = %g %s" % (r["key"], r["value"], r["unit"]), "passed" if r["status"] == "matches" else "failed",
@@ -127,6 +133,10 @@ summary({
     "unconfirmed": s.get("unconfirmed", 0),
     "kinds": sorted(k for k in scene if k not in ("format", "title", "description", "parts", "annotations", "checks", "files", "groups", "explode", "units", "notes")),
     "failed": ([i.get("title", i["id"]) for i in items if not i["ok"]] + ["sheet %s %s" % (r["key"], r["status"]) for r in sheet if r["status"] != "matches"])[:20],
+    # What a proof about a part stands on: the files that lie here as they are, and every number
+    # computed twice whose two methods agreed.
+    "on_bench": lying(scene),
+    "twice": {n["id"]: n["values"]["a"] for n in bench.notes if n["ok"] and "values" in n},
     "sheet": sheet,
     "sheet_matched": sum(r["status"] == "matches" for r in sheet),
     "sheet_off": [r["key"] for r in sheet if r["status"] != "matches"],
@@ -214,6 +224,17 @@ else:
             mismatches.append({"problem": "drawn dimension is not the computed one", "key": e["key"], "sheet": e["value"], "drawn": got, "label": a.get("label")})
         elif r.get("status") != "matches":
             mismatches.append({"problem": "the step called a matching dimension off", "key": e["key"], "reported": r.get("status")})
+    # The files the step says lay on the bench, looked for again among the parts of the bundle.
+    if claim.get("on_bench"):
+        from provebench.fit import on_bench
+        lay = on_bench(scene, P.get("_files") or [])
+        if sorted(lay) != sorted(claim["on_bench"]):
+            mismatches.append({"problem": "files on the bench", "reported": claim["on_bench"], "recomputed": lay})
+    items = {i["id"]: i for i in scene["checks"]["items"]}
+    for key, value in (claim.get("twice") or {}).items():
+        v = (items.get(key) or {}).get("values")
+        if not v or not items[key]["ok"] or v.get("a") != value:
+            mismatches.append({"problem": "a number computed twice", "key": key, "reported": value, "recomputed": (v or {}).get("a")})
     failed = [i.get("title", i["id"]) for i in scene["checks"]["items"] if not i["ok"]]
     verdict(not mismatches, s["passed"] + s["failed"], 0.0, mismatches + [{"failed_check": f} for f in failed[:5]],
             "Bundle measured again from its files: %d checks passed, %d failed%s%s%s" % (

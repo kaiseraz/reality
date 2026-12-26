@@ -79,6 +79,8 @@ import {
   sheetTool,
   type TeamSheet,
 } from '../team/sheet.ts';
+import type { PartEvidence } from '../team/parts.ts';
+import { runFacts } from '../team/run-shapes.ts';
 import {
   SKETCH_PRESENCE,
   sentBackText,
@@ -622,6 +624,30 @@ export class ChatEngine {
     const one = steps.find((f) => f.name === 'model.step') ?? steps[0];
     if (!one) throw new Error(`lab task ${id} made no STEP file.`);
     return readFile(this.deps.files.filePath(one));
+  }
+
+  /** What the named runs report, and which parts they were made on; only checked runs count. */
+  private async partEvidence(chat: Chat, named: string[]): Promise<PartEvidence[]> {
+    const { missions, files, presets, tasks } = this.deps;
+    const got = await missions?.evidence(chat.id);
+    if (!got || !files) return [];
+    const wanted = new Set(named.map((t) => t.trim().slice(0, 8).toLowerCase()));
+    const out: PartEvidence[] = [];
+    for (const t of got.tasks) {
+      const id = t.id.slice(0, 8);
+      // A run nothing checked proves nothing.
+      if (!wanted.has(id) || !t.trusted || t.checks === 0) continue;
+      const results = ((await tasks.get(t.id))?.state?.stepResults ?? []) as StepResult[];
+      const facts = await runFacts(
+        { presets, files },
+        t.id,
+        results.map((r) => r.summary),
+      );
+      for (const e of got.evidence)
+        if (e.stepId.startsWith(`${id}/`))
+          out.push({ ...e, values: { ...facts.values, ...e.values }, shapes: facts.shapes });
+    }
+    return out;
   }
 
   /** Shows a version of the sketch as a card that waits; an older one still open is replaced. */
@@ -2098,18 +2124,7 @@ export class ChatEngine {
                           await this.deps.store.add(chat.id, { role: 'system', text });
                         },
                         part: (from) => this.partBytes(chat, bot, from),
-                        evidence: async () => {
-                          const got = await this.deps.missions?.evidence(chat.id);
-                          // A run nothing checked proves nothing.
-                          const sound = new Set(
-                            got?.tasks
-                              .filter((t) => t.trusted && t.checks > 0)
-                              .map((t) => t.id.slice(0, 8)),
-                          );
-                          return (got?.evidence ?? []).filter((e) =>
-                            sound.has(e.stepId.slice(0, 8)),
-                          );
-                        },
+                        evidence: (tasks) => this.partEvidence(chat, tasks),
                       },
                       b.name,
                       b.input,

@@ -304,6 +304,10 @@ def solve(size):
     an.addObject(solver)
     mesh = ObjectsFem.makeMeshGmsh(doc, "Mesh"); mesh.Part = part
     mesh.CharacteristicLengthMax = size; mesh.ElementOrder = "2nd"
+    if S == "part":
+        # Bent to a small radius in a thin wall, a second-order tetrahedron turns inside out, and
+        # CalculiX stops at the first one: the bent elements are straightened out again.
+        mesh.HighOrderOptimize = "Elastic+Optimization"
     an.addObject(mesh)
     if S == "plate_hole":
         reg = ObjectsFem.makeMeshRegion(doc, mesh, size / 4, "Hole")
@@ -322,6 +326,10 @@ def solve(size):
     if not res:
         raise RuntimeError("CalculiX gave no result")
     res = res[0]
+    if not res.vonMises:
+        said = (fea.ccx_stdout or "") + (fea.ccx_stderr or "")
+        why = "elements of the mesh are turned inside out" if "nonpositive jacobian" in said else next((l.strip() for l in said.splitlines() if "ERROR" in l), "no reason given")
+        raise RuntimeError("CalculiX could not solve the %.2f mm mesh: %s. Give a smaller mesh_mm, or simplify the shape where it is thin." % (size, why))
     fm = mesh.FemMesh
     # The nodes on the fixed faces: a clamp concentrates stress there that the part does not see.
     supports = set()

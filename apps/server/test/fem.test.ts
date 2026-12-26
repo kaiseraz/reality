@@ -12,6 +12,7 @@ import { LabPresets } from '../src/lab/plan.ts';
 import type { CheckResult, StepResult } from '../src/orchestrator/graph.ts';
 import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
 import { createRuntime, type Runtime } from '../src/runtime.ts';
+import { runFacts, shapeKey } from '../src/team/run-shapes.ts';
 import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
 
 const hasImage = (() => {
@@ -145,6 +146,7 @@ describe.skipIf(!hasImage)('structural FEM (database, FreeCAD image)', () => {
       (r) => r.stepId === 'simulate',
     );
     return {
+      taskId: task.id,
       s: (sim?.summary ?? {}) as Record<string, number | boolean | string>,
       sim,
       checks: (detail.state?.verification ?? []) as CheckResult[],
@@ -194,7 +196,7 @@ describe.skipIf(!hasImage)('structural FEM (database, FreeCAD image)', () => {
       encoding: 'utf8',
       maxBuffer: 50 * 1024 * 1024,
     });
-    const { s, sim, checks } = await solve({
+    const { taskId, s, sim, checks } = await solve({
       shape: 'part',
       geometry: {
         format: 'step',
@@ -211,5 +213,38 @@ describe.skipIf(!hasImage)('structural FEM (database, FreeCAD image)', () => {
     expect(Number(s.reaction_N)).toBeCloseTo(500, 0);
     expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
     expect(checks[0]?.detail).toMatch(/balance the forces 500\.0 N/);
+    const step = text.slice(text.indexOf('ISO-10303-21'));
+    const facts = await runFacts({ presets, files: runtime.files }, taskId, [s]);
+    expect(facts.shapes).toEqual([shapeKey(step)]);
+  }, 600_000);
+
+  it('computes a thin turned strut with a closed hollow, whose bent elements turned inside out', async () => {
+    const make = [
+      'import sys',
+      'sys.path[:0] = ["/usr/lib/freecad-python3/lib"]',
+      'import FreeCAD, Part',
+      'c = lambda r, h, z: Part.makeCylinder(r, h, FreeCAD.Vector(0, 0, z))',
+      'b = c(6, 98, 0).cut(c(2.5, 16, -1)).cut(c(2.5, 16, 83)).cut(c(3, 54, 22))',
+      'b.exportStep("/tmp/b.step")',
+      'sys.stdout.write(open("/tmp/b.step").read())',
+    ].join('\n');
+    const text = execFileSync('docker', ['run', '--rm', '-i', FEM_IMAGE, 'python3', '-'], {
+      input: make,
+      encoding: 'utf8',
+      maxBuffer: 50 * 1024 * 1024,
+    });
+    const { s, sim, checks } = await solve({
+      shape: 'part',
+      geometry: { format: 'step', text: text.slice(text.indexOf('ISO-10303-21')), source: 'strut' },
+      material: 'aluminium_6061_t6',
+      fixed: [{ axis: 'z', at: 'min' }],
+      loads: [{ on: { axis: 'z', at: 'max' }, force_N: 200, direction: [0, 0, -1] }],
+    });
+    expect(sim?.status, sim?.detail).toBe('done');
+    // Its ends and its middle, one behind the other: N L / (E A) of each length.
+    const area = (r: number) => Math.PI * (36 - r * r);
+    const mm = (200 / 68_900) * (30 / area(2.5) + 14 / area(0) + 54 / area(3));
+    expect(Math.abs(Number(s.max_displacement_mm) / mm - 1)).toBeLessThan(0.1);
+    expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
   }, 600_000);
 });

@@ -135,3 +135,18 @@ def test_a_part_of_solids_that_lie_on_each_other_goes_in(tmp_path):
     assert fit(s, "foot", two)["ok"], bad(fit(s, "foot", two))
     got = summary_of(build(s, {"foot": two}).save(str(tmp_path / "c")))
     assert got["checks_failed"] == 0, got["failed"]
+
+
+def test_a_file_counts_as_on_the_bench_only_when_its_part_lies_there(tmp_path):
+    from provebench.bench import Bench
+    from provebench.fit import on_bench
+
+    path = str(tmp_path / "f.step")
+    export_step(flange(), path)
+    files = [{"name": "f.step", "text": open(path, encoding="utf-8").read()}, {"name": "note.txt", "text": "x"}]
+    b = Bench("With it")
+    b.add("f", Pos(5, 0, 300) * read_part(path))
+    assert on_bench(b.save(str(tmp_path / "a")), files) == ["f.step"]
+    b = Bench("Another")
+    b.add("f", flange(holes=11))
+    assert on_bench(b.save(str(tmp_path / "b")), files) == []
