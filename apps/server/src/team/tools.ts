@@ -6,7 +6,7 @@ import type { Chat, ChatStore } from '../chat/store.ts';
 import { normalizeDomain, type BotComputers } from '../computer/computers.ts';
 import { describeCheck, TeamError, weakCheck, type TeamService } from './team.ts';
 import { expertByKey } from './experts.ts';
-import { withResearch } from './research.ts';
+import { MAX_RESEARCHERS, withResearch, type ResearchState } from './research.ts';
 import { briefLines, hiredBrief } from './brief.ts';
 import type { Evidence } from '../verification/criteria.ts';
 import type { ExpertForge } from './forge.ts';
@@ -151,10 +151,15 @@ export const LEAD_TOOLS: ToolSpec[] = [
   {
     name: 'propose_team',
     description:
-      'Proposes specialists for a job the user gave you, with the project brief: what it is for, when it is done (values a checked lab task reports, with their ranges), its limits and your assumptions. When the person is here, ask first (ask_user) what is theirs to decide, then write the brief from their answers. The user hires the team and confirms the brief once with a card; then every specialist works under a contract that code checks. One specialist per part of the job that stands on its own: one when one is enough, ten when the job has ten parts; each with one clear deliverable on its own computer. Reality forges each specialist for its job: name the job precisely (mission, deliverable, check); a sketch of its expertise is welcome but not needed. Reuse resting bots with a good record (see team_status) via reuseBotId. A team that builds something researches first: a researcher writes the dossier (real designs of this kind with their figures, requirements, key numbers with sources, risks, safety and permits) and every engineer builds on it; Reality adds one when you leave it out.',
+      'Proposes specialists for a job the user gave you, with the project brief: what it is for, when it is done (values a checked lab task reports, with their ranges), its limits and your assumptions. When the person is here, ask first (ask_user) what is theirs to decide, then write the brief from their answers. The user hires the team and confirms the brief once with a card; then every specialist works under a contract that code checks. One specialist per part of the job that stands on its own: one when one is enough, ten when the job has ten parts; each with one clear deliverable on its own computer. Reality forges each specialist for its job: name the job precisely (mission, deliverable, check); a sketch of its expertise is welcome but not needed. Reuse resting bots with a good record (see team_status) via reuseBotId. A team that builds something researches first: a researcher writes the dossier (real designs of this kind with their figures, requirements, key numbers with sources, risks, safety and permits) and every engineer builds on it. For a thing that starts as a sketch that is a team of its own, before the sketch: before_sketch true, researchers only.',
     input_schema: obj(
       {
         goal: { type: 'string', description: 'The job in one sentence' },
+        before_sketch: {
+          type: 'boolean',
+          description:
+            'True for the researchers who find out what is known before you draw the sketch, as many as the thing has fields that have little to do with each other: one for a sensor in a case, about two for a drone, about four for a rocket. Each looks into one field (real things of this kind with their figures; what drives the design; what can hurt someone and what the law asks); the last, after the others, confirms their numbers in other sources and writes the dossier. Reality sets their checks.',
+        },
         members: {
           type: 'array',
           items: obj(
@@ -318,6 +323,8 @@ export interface TeamToolDeps {
   lessons?: (ownerId: string | null) => Promise<string[]>;
   /** The room's checked lab results, against which the brief is judged. */
   evidence?: (chatId: string) => Promise<Evidence[]>;
+  /** Where the room's research before the sketch stands. */
+  research?: (chatId: string) => Promise<ResearchState>;
   /** The room's sketch, if it has one: nobody builds to one the person has not approved. */
   sketch?: (chatId: string) => Promise<{ version: number; status: string } | null>;
 }
@@ -397,8 +404,28 @@ export async function teamTool(
         if (!parsed.success) {
           return { text: `Invalid team: ${parsed.error.message}`, isError: true };
         }
+        const beforeSketch = input.before_sketch === true && !!deps.computers;
+        if (beforeSketch && parsed.data.members.some((m) => m.role !== 'researcher')) {
+          return {
+            text: 'Before the sketch only researchers work: who builds and who reviews is hired once the person has approved the sketch. Propose the researchers alone.',
+            isError: true,
+          };
+        }
+        if (beforeSketch && parsed.data.members.length > MAX_RESEARCHERS) {
+          return {
+            text: `At most ${MAX_RESEARCHERS} researchers: put fields that belong together into one.`,
+            isError: true,
+          };
+        }
+        const research = (await deps.research?.(chat.id)) ?? 'none';
+        if (research === 'open') {
+          return {
+            text: 'The research is still under way. Wait for the dossier: you are woken when it is there.',
+            isError: true,
+          };
+        }
         const sketch = await deps.sketch?.(chat.id);
-        if (sketch && sketch.status !== 'approved') {
+        if (!beforeSketch && sketch && sketch.status !== 'approved') {
           return {
             text: `Nobody builds before the sketch is approved, and version ${sketch.version} is not: ${sketch.status === 'waiting' ? 'the person has it before them, wait for their answer.' : 'finish it and propose_sketch.'}`,
             isError: true,
@@ -406,7 +433,18 @@ export async function teamTool(
         }
         // The person is here: nobody builds before the brief says what it is for and when it is
         // done. In a mission the person is away and its criteria are the brief.
-        const brief = input.brief === undefined ? undefined : ProjectBrief.safeParse(input.brief);
+        // The one the person confirmed with the researchers holds for those who build as well.
+        const hired = (await deps.store.messages(chat.id)).findLast(
+          (m) => m.card?.kind === 'team' && m.card.status === 'hired',
+        )?.card;
+        const agreed =
+          hired?.kind === 'team' && hired.members.every((m) => m.role === 'researcher')
+            ? hired.brief
+            : undefined;
+        const brief =
+          input.brief === undefined && !agreed
+            ? undefined
+            : ProjectBrief.safeParse(input.brief ?? agreed);
         if (brief && !brief.success) {
           return {
             text: `The brief is not complete: ${brief.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}. Each "done" item is a value a checked lab task reports, with min, max or target.`,
@@ -423,7 +461,10 @@ export async function teamTool(
         // and the engineers start on it instead of on what the model half remembers.
         // Research happens on a computer (its browser, its library); without one there is none.
         if (deps.computers) {
-          parsed.data.members = withResearch(parsed.data.goal, parsed.data.members);
+          parsed.data.members = withResearch(parsed.data.goal, parsed.data.members, {
+            beforeSketch,
+            state: research,
+          });
         }
         if (parsed.data.members.length > MAX_TEAM) {
           return { text: `A team has at most ${MAX_TEAM} members.`, isError: true };

@@ -17,6 +17,7 @@ import {
   type PartCheck,
   type PartEvidence,
 } from './parts.ts';
+import type { ResearchState } from './research.ts';
 import { shapeKey } from './run-shapes.ts';
 
 /**
@@ -1211,6 +1212,8 @@ export interface SketchToolCtx {
   tell: (text: string) => Promise<void>;
   /** The bytes of a STEP file on the bot's computer or of a lab task of this room. */
   part: (from: { file?: string; task?: string }) => Promise<Buffer>;
+  /** Where the research before the sketch stands; left out where nobody can do any. */
+  research?: () => Promise<ResearchState>;
   /** The room's checked lab results, the only thing a proof counts on. */
   evidence: (tasks: string[]) => Promise<PartEvidence[]>;
 }
@@ -1250,6 +1253,14 @@ export async function sketchTool(
     case 'write_sketch': {
       if (!bot.isMain)
         return no('Only the lead changes the sketch. Ask for it with ask_sketch_change.');
+      // A sketch from memory looks as good as one from real designs, and the whole team builds to it.
+      const research = ctx.research && !(await board.latest(chatId)) ? await ctx.research() : null;
+      if (research === 'none')
+        return no(
+          'Research first, then draw: propose_team with before_sketch true and researchers only (one for a small thing, about four for a rocket). You are woken with the dossier and size the sketch from it.',
+        );
+      if (research === 'open')
+        return no('The research is still under way. Wait: you are woken with the dossier.');
       const slots = items(input.slots, 'slots');
       const joints = items(input.interfaces, 'interfaces');
       if (typeof slots === 'string') return no(slots);
@@ -1297,6 +1308,11 @@ export async function sketchTool(
       return {
         text: [
           head,
+          ...(research === 'failed'
+            ? [
+                'The research before it ended without a dossier: tell the person that the numbers of this sketch are not looked up.',
+              ]
+            : []),
           ...failed,
           ...(open.length
             ? [

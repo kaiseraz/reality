@@ -13,6 +13,7 @@ import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
 import { createRuntime, type Runtime } from '../src/runtime.ts';
 import type { RunRequest, RunResult } from '../src/sandbox/docker-runner.ts';
 import type { SketchBoard } from '../src/team/sketch.ts';
+import type { ResearchState } from '../src/team/research.ts';
 import {
   affected,
   bigChange,
@@ -484,6 +485,25 @@ describe('the sketch of a room (database)', () => {
     });
     expect(none?.text).toContain('Slot "Fin" needs a shape.');
     expect((await state()).version).toBe(version);
+  });
+
+  it('is drawn first when the research is there, and changed any time', async () => {
+    const other = '00000000-0000-4000-8000-000000000001';
+    const draw = async (chat: string, state: ResearchState) =>
+      (
+        await sketchTool(
+          board,
+          { ...ctx('Reality'), chatId: chat, research: async () => state },
+          'write_sketch',
+          { slots: [], why: 'x' },
+        )
+      )?.text ?? '';
+    expect(await draw(other, 'none')).toContain('Research first');
+    expect(await draw(other, 'open')).toContain('still under way');
+    // It got past the research, and failed on what it drew.
+    for (const s of ['done', 'failed', 'declined'] as const)
+      expect(await draw(other, s)).toContain('Not drawn');
+    expect(await draw(chatId, 'none')).not.toContain('Research first');
   });
 
   it('tells the 3D view when to load again, at an address that stays', async () => {

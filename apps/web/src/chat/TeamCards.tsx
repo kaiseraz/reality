@@ -18,6 +18,8 @@ function checkText(c: ContractCheck): string {
       return 'a Reality task passes independent verification';
     case 'part':
       return 'its parts are proven and in the sketch';
+    case 'research':
+      return 'sources linked, numbers confirmed by a second source';
     case 'review':
       return 'you accept it';
   }

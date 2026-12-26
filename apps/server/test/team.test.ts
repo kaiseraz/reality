@@ -7,6 +7,7 @@ import type { AgentMessage, AgentModel, Block, TurnResult } from '../src/chat/mo
 import { loadConfig } from '../src/config.ts';
 import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
 import { createRuntime, type Runtime } from '../src/runtime.ts';
+import { withResearch } from '../src/team/research.ts';
 import { fileCheckCommand } from '../src/team/team.ts';
 import { choose } from './choose.ts';
 import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
@@ -412,6 +413,42 @@ describe('the lead hires a team under contracts judged by code (database)', () =
       (x) => x.card?.kind === 'contract' && x.card.botId === sam.bot.id,
     )?.card;
     expect(samCard).toMatchObject({ after: [lukas.bot.name] });
+  });
+
+  it('the research before the sketch goes from the fields to the dossier, and then to the lead', async () => {
+    const chat = await rt.chats.store.create(null, 'group', 'Research', [lead.id]);
+    expect(await rt.team.research(chat.id)).toBe('none');
+    const who = (name: string) =>
+      TeamMember.parse({
+        name,
+        role: 'researcher',
+        mission: 'Finds out what is known.',
+        deliverable: 'What is known',
+        check: { type: 'review' },
+        budgetMinutes: 30,
+      });
+    const team = withResearch('A rocket', [who('Nia'), who('Pio')], { beforeSketch: true });
+    const [nia, pio] = await rt.team.hire(chat, lead, team, 'A rocket');
+    if (!nia || !pio) throw new Error('missing');
+    expect(await rt.team.research(chat.id)).toBe('open');
+    const pool = new pg.Pool({ connectionString: TEST_DATABASE_URL });
+    const end = async (c: { id: string }, status: string) => {
+      await pool.query("UPDATE bot_contracts SET status = $2, evidence = 'ok' WHERE id = $1", [
+        c.id,
+        status,
+      ]);
+      return (await rt.team.contract(c.id))!;
+    };
+    const notes = await rt.team.handovers(await end(nia.contract, 'met'), nia.bot);
+    expect(notes.map((h) => h.botId)).toEqual([pio.bot.id]);
+    expect(notes[0]?.text).toContain('sources they did not use');
+    const found = await rt.team.handovers(await end(pio.contract, 'met'), pio.bot);
+    expect(found.map((h) => h.botId)).toEqual([lead.id]);
+    expect(found[0]?.text).toContain('size the thing from its reference designs');
+    expect(await rt.team.research(chat.id)).toBe('done');
+    await end(pio.contract, 'failed');
+    expect(await rt.team.research(chat.id)).toBe('failed');
+    await pool.end();
   });
 
   it('a ready expert starts equipped; one that equips itself in a turn may hand in right after', async () => {

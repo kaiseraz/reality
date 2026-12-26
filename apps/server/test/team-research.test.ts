@@ -8,9 +8,12 @@ import type { Chat } from '../src/chat/store.ts';
 import type { BotComputers } from '../src/computer/computers.ts';
 import {
   DOSSIER_PATH,
-  dossierCheckCommand,
+  researchCheckCommand,
   researcherFor,
+  researchOf,
+  researchTask,
   withResearch,
+  type ResearchState,
 } from '../src/team/research.ts';
 import { dependencyProblem, teamTool, type TeamToolDeps } from '../src/team/tools.ts';
 
@@ -41,8 +44,8 @@ describe('a team that builds researches first', () => {
     const r = team[0]!;
     expect(r.role).toBe('researcher');
     expect(r.mission).toContain('15 t to LEO');
-    expect(r.mission).toContain(DOSSIER_PATH);
-    expect(r.check).toEqual({ type: 'command', command: dossierCheckCommand() });
+    expect(r.deliverable).toContain(DOSSIER_PATH);
+    expect(r.check).toEqual({ type: 'research' });
     expect(team.find((m) => m.name === 'Ada')?.after).toEqual([r.name]);
     // Otto already waits for Ada, who waits for the research: nothing to add.
     expect(team.find((m) => m.name === 'Otto')?.after).toEqual(['Ada']);
@@ -55,7 +58,7 @@ describe('a team that builds researches first', () => {
     expect(team.find((m) => m.name === 'Ada')?.after).toEqual(['Kim']);
     const kim = team.find((m) => m.name === 'Kim')!;
     expect(kim.deliverable).toContain(DOSSIER_PATH);
-    expect(kim.check).toEqual({ type: 'command', command: dossierCheckCommand() });
+    expect(kim.check).toEqual({ type: 'research' });
   });
 
   it('leaves a researcher that reads the engineers’ result where it is', () => {
@@ -65,9 +68,50 @@ describe('a team that builds researches first', () => {
       job('Kim', 'researcher', ['Ada']),
     ]);
     expect(team.find((m) => m.name === 'Kim')?.check.type).toBe('command');
-    expect(team.find((m) => m.name === 'Kim')?.mission).not.toContain(DOSSIER_PATH);
+    expect(team.find((m) => m.name === 'Kim')?.deliverable).not.toContain(DOSSIER_PATH);
     expect(team.find((m) => m.name === 'Ada')?.after).toEqual([]);
     expect(dependencyProblem(team)).toBeNull();
+  });
+
+  it('gives each researcher before the sketch its field, and the last one the dossier', () => {
+    const team = withResearch(
+      'A rocket',
+      [job('Kim', 'researcher'), job('Zoë', 'researcher'), job('Max', 'researcher', ['Kim'])],
+      { beforeSketch: true },
+    );
+    expect(team.map((m) => researchOf(m.deliverable))).toEqual([
+      { path: 'research/kim.md', kind: 'field' },
+      { path: 'research/zoe.md', kind: 'field' },
+      { path: DOSSIER_PATH, kind: 'dossier' },
+    ]);
+    // It checks all of them, also the one the lead forgot to name.
+    expect(team[2]?.after).toEqual(['Kim', 'Zoë']);
+    expect(dependencyProblem(team)).toBeNull();
+    // Without any order the last brings it together; alone, one does all of it.
+    const [a, b] = withResearch('x', [job('Kim', 'researcher'), job('Max', 'researcher')], {
+      beforeSketch: true,
+    });
+    expect([a?.after, b?.after]).toEqual([[], ['Kim']]);
+    const [one] = withResearch('x', [job('Kim', 'researcher')], { beforeSketch: true });
+    expect(researchOf(one?.deliverable ?? '')?.kind).toBe('dossier');
+  });
+
+  it('lets engineers look into their own part, and adds nobody once the dossier is there', () => {
+    const long = { ...job('Ada', 'engineer'), deliverable: 'x'.repeat(500) };
+    const team = withResearch('A rocket', [long, job('Rex', 'reviewer')], { state: 'done' });
+    expect(team.map((m) => m.name)).toEqual(['Ada', 'Rex']);
+    expect(team[0]?.after).toEqual([]);
+    expect(TeamMember.parse(team[0]).deliverable.length).toBeLessThanOrEqual(500);
+    expect(researchOf(team[0]!.deliverable)).toEqual({
+      path: 'research/parts/ada.md',
+      kind: 'part',
+    });
+    expect(researchOf(team[1]!.deliverable)).toBeNull();
+    // Each is told its own, whole: a mission has no room for it.
+    expect(researchTask(team[0]!.deliverable, false)).toContain('research/parts/ada.md');
+    expect(researchTask(`Dossier (${DOSSIER_PATH})`, true)).toContain('## Sources');
+    expect(researchTask(`Dossier (${DOSSIER_PATH})`, true)).toContain('contradicts');
+    expect(researchTask(team[1]!.deliverable, false)).toBe('');
   });
 
   it('leaves a team that builds nothing as it is', () => {
@@ -81,15 +125,20 @@ describe('a team that builds researches first', () => {
     expect(researcherFor('x', all).name).toBe('Ines 2');
   });
 
-  it('puts the researcher on the card when the lead proposes engineers only', async () => {
-    const cards: { members?: TeamMember[] }[] = [];
+  const propose = async (
+    input: Record<string, unknown>,
+    state: ResearchState = 'none',
+    messages: unknown[] = [],
+  ) => {
+    const cards: { members?: TeamMember[]; brief?: unknown }[] = [];
     const deps = {
       team: { roster: async () => [] },
       store: {
         add: async (_c: string, m: { card: { members?: TeamMember[] } }) => void cards.push(m.card),
-        messages: async () => [],
+        messages: async () => messages,
       },
       computers: {} as BotComputers,
+      research: async () => state,
     } as unknown as TeamToolDeps;
     const out = await teamTool(
       deps,
@@ -99,8 +148,38 @@ describe('a team that builds researches first', () => {
         team: [],
       },
       'propose_team',
-      { goal: 'Build me a rocket', members: [job('Ada', 'engineer')], brief: BRIEF },
+      { goal: 'Build me a rocket', ...input },
     );
+    return { out, cards };
+  };
+
+  it('hires researchers alone before the sketch, and nobody while they work', async () => {
+    const mixed = await propose({
+      before_sketch: true,
+      members: [job('Kim', 'researcher'), job('Ada', 'engineer')],
+      brief: BRIEF,
+    });
+    expect(mixed.out?.text).toContain('only researchers work');
+    const kim = { before_sketch: true, members: [job('Kim', 'researcher')], brief: BRIEF };
+    expect((await propose(kim)).cards).toHaveLength(1);
+    expect((await propose(kim, 'open')).out?.text).toContain('still under way');
+  });
+
+  it('keeps the brief the person confirmed with the researchers for those who build', async () => {
+    const build = { members: [job('Ada', 'engineer')] };
+    const hired = (role: string) => [
+      { card: { kind: 'team', status: 'hired', members: [job('Kim', role)], brief: BRIEF } },
+    ];
+    const { cards } = await propose(build, 'done', hired('researcher'));
+    expect(cards[0]?.brief).toMatchObject(BRIEF);
+    expect(cards[0]?.members).toHaveLength(1);
+    // A team that built something before is another job, with a brief of its own.
+    const other = await propose(build, 'done', hired('engineer'));
+    expect(other.out?.text).toContain('First the project brief');
+  });
+
+  it('puts the researcher on the card when the lead proposes engineers only', async () => {
+    const { out, cards } = await propose({ members: [job('Ada', 'engineer')], brief: BRIEF });
     expect(out?.isError, out?.text).toBeFalsy();
     const members = cards[0]?.members ?? [];
     expect(members.map((m) => m.role)).toEqual(['researcher', 'engineer']);
@@ -125,11 +204,11 @@ const GOOD = `# Research dossier: small orbital launcher
 - 500 kg to a 500 km orbit
 
 ## Key numbers
-- Rutherford vacuum Isp: 343 s [1]
-- Merlin 1D sea-level Isp: 282 s [2]
-- Second-stage dry mass fraction: 0.08 [3]
-- Tank pressure kerosene: 2.5 bar [4]
-- Al 2195 yield strength: 560 MPa [5]
+- Rutherford vacuum Isp: 343 s [1] [3]
+- Merlin 1D sea-level Isp: 282 s [2] [4]
+- Second-stage dry mass fraction: 0.08 [3] [4]
+- Tank pressure kerosene: 2.5 bar [4], single source
+- Al 2195 yield strength: 560 MPa [5], single source
 
 ## Risks
 - Pogo oscillation on long burns [3]
@@ -150,13 +229,16 @@ Stop if: no licensed range or no range safety officer
 `;
 
 describe.skipIf(!python || !bash)('the dossier check', () => {
-  const run = (dossier: string | null) => {
+  const run = (dossier: string | null, kind: 'dossier' | 'part' | 'field' = 'dossier') => {
     const dir = mkdtempSync(join(tmpdir(), 'dossier-'));
     if (dossier !== null) {
       mkdirSync(join(dir, 'research'));
       writeFileSync(join(dir, DOSSIER_PATH), dossier);
     }
-    const cmd = dossierCheckCommand().replace(/^python3 /, `${python} `);
+    const cmd = researchCheckCommand({ path: DOSSIER_PATH, kind }).replace(
+      /^python3 /,
+      `${python} `,
+    );
     try {
       return { ok: true, out: execFileSync('bash', ['-c', cmd], { cwd: dir, encoding: 'utf8' }) };
     } catch (err) {
@@ -168,9 +250,49 @@ describe.skipIf(!python || !bash)('the dossier check', () => {
   it('passes a dossier with real designs, cited numbers and linked sources', () => {
     const r = run(GOOD);
     expect(r.ok, r.out).toBe(true);
-    expect(r.out).toContain(
-      '5 sources, 5 cited key numbers, 2 reference designs, 3 hazards, permits named',
+    expect(r.out).toContain('5 sources, 5 cited key numbers, 3 of them confirmed by two sources');
+    expect(r.out).toContain('2 reference designs, 3 hazards, permits named');
+  });
+
+  it('counts a number as confirmed only by two sources of different origin', () => {
+    const isp = 'Isp: 343 s [1] [3]';
+    // One source, not marked as such.
+    expect(run(GOOD.replace(isp, 'Isp: 343 s [1]')).out).toContain(
+      '1 key numbers without a second source of another origin',
     );
+    // The same one twice; a source that is not in the list; two pages of one site.
+    expect(run(GOOD.replace(isp, 'Isp: 343 s [1] [1]')).ok).toBe(false);
+    expect(run(GOOD.replace(isp, 'Isp: 343 s [1] [9]')).ok).toBe(false);
+    const site = GOOD.replace(
+      /^3\. .*$/m,
+      '3. Rocket Lab https://rocketlabusa.com/launch/electron',
+    );
+    expect(run(site).out).toContain('Rutherford');
+    // Marked as single it stands, as long as half of them are confirmed.
+    const lazy = GOOD.replace(isp, 'Isp: 343 s [1], single source');
+    expect(run(lazy).out).toContain('only 2 of 5 key numbers confirmed');
+  });
+
+  it('asks an engineer for its part, and a field’s researcher for one source each', () => {
+    const notes = (second: string) => `## Key numbers
+- Wall: 2 mm [1]${second}
+- Weld factor: 0.85 [2]${second && ' [L3]'}
+- Proof pressure: 1.5 times [L3.2]${second && ', single source'}
+
+## Pitfalls
+- Thin ends buckle
+
+## Sources
+[1] https://www.nist.gov/a
+[2] https://www.tuv.co.uk/b
+[L3] doi 10.1000/xyz
+`;
+    expect(run(notes(''), 'field').ok).toBe(true);
+    expect(run(notes(''), 'part').out).toContain('3 key numbers without a second source');
+    const r = run(notes(' [2]'), 'part');
+    expect(r.ok, r.out).toBe(true);
+    expect(r.out).toContain('2 of them confirmed');
+    expect(run('', 'field').ok).toBe(false);
   });
 
   it('fails one that skips safety: no section, too few hazards, no permits or no stop rule', () => {
@@ -192,7 +314,7 @@ describe.skipIf(!python || !bash)('the dossier check', () => {
   it('fails one that is missing, empty, or numbers without sources', () => {
     expect(run(null).out).toContain('no dossier');
     expect(run('').ok).toBe(false);
-    const uncited = GOOD.replace(/ \[\d\]$/gm, '');
+    const uncited = GOOD.replace(/ \[\d\]/g, '');
     const r = run(uncited);
     expect(r.ok).toBe(false);
     expect(r.out).toContain('0 key numbers with a citation');

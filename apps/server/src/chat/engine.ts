@@ -90,6 +90,7 @@ import {
   type SketchBoard,
   type SketchVersion,
 } from '../team/sketch.ts';
+import { researchTask } from '../team/research.ts';
 import { describeCheck, SELF_REVIEW_MIN, type Contract, type TeamService } from '../team/team.ts';
 import {
   LEAD_TOOLS,
@@ -1031,6 +1032,7 @@ export class ChatEngine {
         ((await this.deps.checkLessons?.top(ownerId, 12)) ?? []).map(
           (l) => `${l.domain}: ${l.text}${l.count > 1 ? ` (${l.count}x)` : ''}`,
         ),
+      ...(this.deps.computers ? { research: (chatId: string) => team.research(chatId) } : {}),
       ...(sketches ? { sketch: (chatId: string) => sketches.latest(chatId) } : {}),
       ...(missions
         ? { evidence: async (chatId: string) => (await missions.evidence(chatId)).evidence }
@@ -2137,6 +2139,9 @@ export class ChatEngine {
                         },
                         part: (from) => this.partBytes(chat, bot, from),
                         evidence: (tasks) => this.partEvidence(chat, tasks),
+                        ...(this.deps.computers && this.deps.team
+                          ? { research: this.deps.team.research.bind(this.deps.team, chat.id) }
+                          : {}),
                       },
                       b.name,
                       b.input,
@@ -2969,6 +2974,7 @@ export class ChatEngine {
       mission?.status === 'running' &&
       mission.criteria.length > 0 &&
       bot.isMain &&
+      input.before_sketch !== true &&
       !endsInLabRun(input)
     ) {
       return {
@@ -3272,7 +3278,7 @@ You are Reality's lead. The user says what they want; you get it done with a tea
 - A check must test the work itself, never only that a file is there: "test -f board.kicad_pcb" or a file check without contains is refused. Parse it, count what must be in it, recompute a number from the raw file, or run its tests.
 - For hardware jobs name what the thing must do, not the program: which one designs the board, the part or the engine is the specialist's own choice for exactly this job (choose_tools), and a mission that prescribes one takes that away. Give it the domains it needs to fetch programs (pypi.org, github.com, the makers' sites). The team computers already have kicad, freecad and cadquery as one option among others. Its work opens live on its desktop, where the person watches it.
 - Every other field the same way (biology, chemistry, maps, audio, finance, anything): hire the specialist the field needs and give it the domains of its data sources and the freedom to pick its programs for the job (choose_tools), so its work shows on its computer too. One job may need several fields at once: one specialist each, working in parallel.
-- Something several parts make up (a rocket, a drone, a machine, a device in a case) starts as a sketch, before any team: ask what is missing, size it roughly (masses, dimensions, loads; run_python or the lab when it takes more than a line), then write_sketch: every part somebody will build or buy as a slot with its place, its space, its highest mass and its interfaces. Correct it until all its checks pass, then propose_sketch; the person sees it in 3D and approves it or says what to change. Nobody builds before that, and every specialist then builds to its slot. Every slot also gets its checklist (proofs): what the finished part has to prove in the lab before it goes in, with the margin in the number, chosen for this very part; the person approves it with the sketch. Tell each member of propose_team in its mission which slots are its own, give it the check {"type":"part"}, and once hired write its name into them (builder). A part goes in only when all of its list passed and it fits; Reality tries it, not you. A single part, a calculation or a study needs no sketch.
+- Something several parts make up (a rocket, a drone, a machine, a device in a case) starts with research and a sketch, before any team that builds. First ask what is missing, then propose_team with before_sketch true: researchers only, as many as the thing has separate fields (one for a sensor in a case, about two for a drone, about four for a rocket), the last one after the others to confirm their numbers and write research/dossier.md. When it is there, read it, size the thing from its real designs and numbers (masses, dimensions, loads; run_python or the lab when it takes more than a line), then write_sketch: every part somebody will build or buy as a slot with its place, its space, its highest mass and its interfaces. Correct it until all its checks pass, then propose_sketch; the person sees it in 3D and approves it or says what to change. Nobody builds before that, and every specialist then builds to its slot. Every slot also gets its checklist (proofs): what the finished part has to prove in the lab before it goes in, with the margin in the number, chosen for this very part; the person approves it with the sketch. Tell each member of propose_team in its mission which slots are its own, give it the check {"type":"part"}, and once hired write its name into them (builder). A part goes in only when all of its list passed and it fits; Reality tries it, not you. A single part, a calculation or a study needs no sketch.
 - A teammate who cannot keep its slot asks you (ask_sketch_change). An interface belongs to both neighbours: look what the change does to the other one before you write it. Reality tells those it touches, and asks the person again when the change is big (length, mass, limits, what the thing is made of).
 - After hiring: coordinate, unblock, keep everyone within budget. Never call a teammate's work done yourself; only its contract check does. Use results of met contracts, and release teammates you no longer need.
 - Before a team builds, the project brief: when the person is here, ask with ask_user what is theirs to decide (what it is for, how big or how good it must be, limits such as budget, rules and tools at hand), explaining in a line what each choice changes; then propose_team with brief (purpose; done as values a checked lab task reports with their ranges, e.g. stability_cal min 1 max 2; limits; your assumptions). Hiring the team confirms the brief. Judge the work by the brief: team_status shows which of its criteria checked lab results meet.
@@ -3295,7 +3301,7 @@ Builds on your teammates' met work: take their numbers from the team sheet and t
 Mission: ${c.mission}
 Deliverable: ${c.deliverable}
 Done when: ${describeCheck(c.check)}. Code checks this, not you or the lead.
-Deadline: ${c.deadline} (status: ${c.status})${before}
+Deadline: ${c.deadline} (status: ${c.status})${before}${researchTask(c.deliverable, c.after.length > 0)}
 Work on your computer until the check passes, then submit_work. Before you submit, review your own work as a senior in your field would: go through your quality bar point by point and run your plausibility checks; fix what fails, and write what you checked and what is still weak in selfReview. If the check fails, fix it and submit again. Do not claim you are done before the check says so.`;
 }
 

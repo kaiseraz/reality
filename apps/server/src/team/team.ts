@@ -15,7 +15,7 @@ import type { CheckResult } from '../orchestrator/graph.ts';
 import type { TaskService } from '../tasks/task-service.ts';
 import type { Experience } from './forge.ts';
 import type { Library } from '../bots/library.ts';
-import { DOSSIER_PATH } from './research.ts';
+import { DOSSIER_PATH, researchCheckCommand, researchOf, type ResearchState } from './research.ts';
 
 /**
  * The team behind the lead. The lead proposes specialists for a job; once the person hires
@@ -81,7 +81,7 @@ const PRESENCE_ONLY =
  * circuit's nets was "met" that way.
  */
 export function weakCheck(c: ContractCheck): string | null {
-  if (c.type === 'task' || c.type === 'part') return null;
+  if (c.type === 'task' || c.type === 'part' || c.type === 'research') return null;
   if (c.type === 'file') {
     return c.contains && c.contains.trim().length >= 3
       ? null
@@ -116,6 +116,8 @@ export function describeCheck(c: ContractCheck): string {
       return 'a lab task or bench experiment it ran passes independent verification';
     case 'part':
       return 'its parts are in the sketch: every proof passed in the lab, and they fit';
+    case 'research':
+      return 'its research holds: linked sources, and where each number comes from (two sources of different origin, or marked as single source)';
     case 'review':
       return c.command
         ? `\`${c.command}\` exits 0 in the project folder, and then you accept it`
@@ -280,6 +282,7 @@ export class TeamService {
       ];
       const contract = await this.open(chat, bot, m, after);
       hired.push({ bot: { ...bot, resting: false }, contract });
+      await this.shareResearch(chat.id, bot.id);
       if (this.deps.computers) {
         for (const d of m.domains) {
           await this.deps.computers.allow(bot.id, d, chat.ownerId).catch(() => undefined);
@@ -398,6 +401,28 @@ export class TeamService {
     return rows.map(toContract);
   }
 
+  /** Where the research before the sketch stands in this room. */
+  async research(chatId: string): Promise<ResearchState> {
+    const c = (await this.forChat(chatId)).findLast(
+      (x) => researchOf(x.deliverable)?.kind === 'dossier',
+    );
+    if (c?.status === 'met') return 'done';
+    if (c?.status === 'active' || c?.status === 'review') return 'open';
+    // Asked for and turned down: the person's word stands.
+    const card = (await this.deps.store.messages(chatId)).findLast((m) => m.card?.kind === 'team');
+    if (card?.card?.kind === 'team' && card.card.status === 'declined')
+      if (card.card.members.every((m) => m.role === 'researcher')) return 'declined';
+    return c ? 'failed' : 'none';
+  }
+
+  /** What the research before the sketch found goes into the library of who is hired after it. */
+  private async shareResearch(chatId: string, to: string): Promise<void> {
+    const found = (await this.forChat(chatId)).findLast(
+      (x) => researchOf(x.deliverable)?.kind === 'dossier' && x.status === 'met',
+    );
+    if (found && found.botId !== to) await this.deps.library?.share(found.botId, to).catch(() => 0);
+  }
+
   /**
    * A specialist hands in its work. Code runs the contract's check; the bot's own claim
    * counts for nothing. Returns what the bot is told.
@@ -500,13 +525,21 @@ export class TeamService {
       const bot = await this.deps.bots.get(x.botId);
       if (!bot) continue;
       if (x.after.includes(c.botId)) {
-        if ((await this.waitingOn(x)).length) continue;
-        if (author.role === 'researcher') {
-          // What the researcher found is the team's: its sources go into the library of each
-          // teammate who builds on it, so consult finds them there and they are cited.
-          const shared = this.deps.library
+        // What a researcher found is the team's: its sources go into the library of each
+        // teammate who builds on it, so consult finds them there and they are cited.
+        const shared =
+          author.role === 'researcher' && this.deps.library
             ? await this.deps.library.share(c.botId, x.botId).catch(() => 0)
             : 0;
+        if ((await this.waitingOn(x)).length) continue;
+        if (author.role === 'researcher') {
+          if (researchOf(x.deliverable)?.kind === 'dossier') {
+            out.push({
+              botId: x.botId,
+              text: `@${bot.name}: the notes of every field are in research/ in the project folder. Confirm their important numbers in sources they did not use, look for contradictions, and write ${DOSSIER_PATH}.`,
+            });
+            continue;
+          }
           out.push({
             botId: x.botId,
             text: `@${bot.name}: ${author.name}'s research is done (${c.evidence}). Read ${DOSSIER_PATH} in the project folder before you design anything${shared ? `; its ${shared} sources are in your library now, look things up with consult` : ''}. Start from the reference designs and take every design value from the dossier or from a source you cite ([n] or [L…]); where you depart from it, say why. Its Safety and permits section binds the design: design out each hazard it names, and build nothing its Stop if line rules out. Then do your part: ${x.deliverable}. Ask @${author.name} what the dossier does not answer.`,
@@ -524,16 +557,29 @@ export class TeamService {
         });
       }
     }
+    // Nobody is hired yet who builds on it: the lead goes on, with the sketch.
+    if (researchOf(c.deliverable)?.kind === 'dossier' && !out.length) {
+      const chat = await this.deps.store.get(c.chatId);
+      const all = await Promise.all((chat?.botIds ?? []).map((id) => this.deps.bots.get(id)));
+      const lead = all.find((b) => b?.isMain);
+      if (lead) {
+        await this.deps.library?.share(c.botId, lead.id).catch(() => 0);
+        out.push({
+          botId: lead.id,
+          text: `@${lead.name}: the research is done (${c.evidence}). Read ${DOSSIER_PATH} in the project folder before you go on: size the thing from its reference designs and key numbers, say in the sketch which you took, and be careful with every number it marks as single source. What its Stop if line rules out is not built.`,
+        });
+      }
+    }
     return out;
   }
 
   private async runCheck(c: Contract, bot: BotView): Promise<{ passed: boolean; detail: string }> {
     const pc = this.deps.computers;
-    const command = async (cmd: string) => {
+    const command = async (cmd: string, called = `\`${cmd}\``) => {
       if (!pc) return { passed: false, detail: 'no computer available to run the check' };
       const out = await pc.exec(bot.id, inProjectFolder(c.chatId, cmd), 300);
       const tail = out.output.trim().split('\n').slice(-3).join(' ').slice(0, 300);
-      const detail = `\`${cmd}\` exited ${out.exitCode}${tail ? ` (${tail})` : ''}`;
+      const detail = `${called} exited ${out.exitCode}${tail ? ` (${tail})` : ''}`;
       if (out.exitCode !== 0) return { passed: false, detail };
       // Passing is not enough: it must fail when the work is empty, or it never looked at it.
       const { rows } = await this.pool.query<{ created_at: Date }>(
@@ -551,12 +597,18 @@ export class TeamService {
         if (blank.exitCode === 0) {
           return {
             passed: false,
-            detail: `\`${cmd}\` passes, but it also passes when every file you wrote for this job is empty, so it does not test your work. Make it read the result and compare it with what it must be (count the parts, recompute a number, run the tests against a known answer)`,
+            detail: `${called} passes, but it also passes when every file you wrote for this job is empty, so it does not test your work. Make it read the result and compare it with what it must be (count the parts, recompute a number, run the tests against a known answer)`,
           };
         }
       }
       return { passed: true, detail };
     };
+    // Who builds a part shows what it is built on: its own research, looked up by code first.
+    const own = researchOf(c.deliverable);
+    if (own && (c.check.type === 'research' || own.kind === 'part') && pc) {
+      const notes = await command(researchCheckCommand(own), `the check of ${own.path}`);
+      if (!notes.passed || c.check.type === 'research') return notes;
+    }
     switch (c.check.type) {
       case 'command':
         return command(c.check.command);
@@ -631,6 +683,8 @@ export class TeamService {
             : `in the sketch, all checks passed: ${rows.map((r) => r.name).join(', ')}`,
         };
       }
+      case 'research':
+        return { passed: false, detail: 'no file of research is named in this contract' };
       case 'review':
         return c.check.command
           ? command(c.check.command)

@@ -88,6 +88,8 @@ export const ContractCheck = z.discriminatedUnion('type', [
   z.object({ type: z.literal('task') }),
   // Every slot of the sketch that names this bot as its builder holds its real part.
   z.object({ type: z.literal('part') }),
+  // The file of research its deliverable names: sections, linked sources, two behind a number.
+  z.object({ type: z.literal('research') }),
   // A person decides, after code: the command runs first, and only work that passes it is shown.
   z.object({ type: z.literal('review'), command: z.string().min(1).max(2000).optional() }),
 ]);
