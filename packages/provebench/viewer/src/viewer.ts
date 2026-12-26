@@ -5,7 +5,7 @@ import { bendGeometry, foldState } from './flex.ts';
 import { Look, edgeLight, partPalette, smoothNormals, surface } from './look.ts';
 import { CROWD, Crowd, HANDFUL, coarse, shadowOnly, triangles } from './crowd.ts';
 import { PartsTree } from './parts.ts';
-import { PICKED, disposeMarks, jointMarks, typicalEdge, sketchColors, sketchGeometry, sketchLines, slotCard } from './sketch.ts';
+import { Ghosts, PICKED, disposeMarks, jointMarks, typicalEdge, sketchColors, sketchGeometry, sketchLines, slotCard } from './sketch.ts';
 import { Tour } from './studio.ts';
 import { DrawingPanel } from './drawing.ts';
 import { addArtwork, copperKeys } from './pcb.ts';
@@ -72,6 +72,10 @@ interface PartView {
 }
 
 const ARRIVE_MS = 1100;
+/** So long after the person moved the view, a live change does not move it. */
+const HANDS_OFF_MS = 15_000;
+/** More than this between two frames does not count for what moves. */
+const LONG_FRAME_MS = 200;
 
 /** 1 → 0 with a little give at the end: what is left of the way down at k (0..1). */
 function settle(k: number): number {
@@ -225,6 +229,14 @@ export class ProvebenchViewer {
   private kindObjects = new Map<string, number>();
   private mounting: { key: string; n: number; live: boolean; t0: number } | null = null;
   private appearing: { o: THREE.Object3D; t0: number; base: THREE.Vector3 }[] = [];
+  /** The white bodies that fade where real parts come in. */
+  private ghosts = new Ghosts();
+  private lastFrame = 0;
+  /** When the person last moved the view: a live change leaves the camera alone for a while after. */
+  private touched = -1e9;
+  /** Where the camera goes back to after it showed a part that came in. */
+  private goBack = 0;
+  private shownTab = 'checks';
   private live: { timer: number; rev: number; src: string; state: string } | null = null;
 
   constructor(
@@ -248,7 +260,11 @@ export class ProvebenchViewer {
     this.camera.up.set(0, 0, 1);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
-    this.controls.addEventListener('start', () => (this.fitted = false));
+    this.controls.addEventListener('start', () => {
+      this.fitted = false;
+      this.touched = this.now();
+      clearTimeout(this.goBack);
+    });
     this.controls.dampingFactor = 0.12;
     this.controls.autoRotateSpeed = 1.2;
 
@@ -288,18 +304,34 @@ export class ProvebenchViewer {
       const real = scene.sketch?.slots.some((x) => x.state === 'real') ?? true;
       const gltf = scene.files.glb && real ? (await new GLTFLoader().loadAsync(this.base + scene.files.glb)).scene : new THREE.Group();
       const keep = keepView && this.scene ? { pos: this.camera.position.clone(), target: this.controls.target.clone() } : null;
+      const old = keepView ? this.scene?.sketch : undefined;
+      const wasReal = new Set(old?.slots.filter((x) => x.state === 'real').flatMap((x) => x.parts));
+      const nowReal = old ? (scene.sketch?.slots.filter((x) => x.state === 'real').flatMap((x) => x.parts) ?? []).filter((id) => !wasReal.has(id)) : [];
       const before = keepView && this.scene
-        ? { vol: new Map(this.scene.parts.map((p) => [p.id, p.volume_mm3])), preview: !!this.scene.checks.summary.preview }
+        ? { vol: new Map(this.scene.parts.map((p) => [p.id, p.volume_mm3])), preview: !!this.scene.checks.summary.preview, nowReal }
+        : null;
+      const ui = old
+        ? { selected: this.selected, tab: this.shownTab, opened: this.opened, tree: this.tree?.openKeys(), hidden: [...this.parts.values()].filter((p) => !p.visible).map((p) => p.json.id) }
         : null;
       const copperBefore = keepView && this.scene?.pcb ? copperKeys(this.scene.pcb) : undefined;
       this.clear();
       this.scene = scene;
       this.build(scene, gltf);
+      // The parts tree says who builds what and how it stands: beside a sketch it is open.
+      if (!keepView && scene.sketch && this.focusOn) this.setFocus(false, false, false);
       if (!keepView) this.kindObjects.clear();
       this.mountKinds(scene, !!before);
       this.applyTheme();
       if (scene.pcb) void addArtwork(this, scene.pcb, copperBefore);
-      this.renderUi();
+      this.renderUi(ui?.tree);
+      if (ui && old) {
+        // The person goes on where they were: only the parts under their eyes changed.
+        this.setOpened(ui.opened && this.shells.size > 0);
+        if (ui.hidden.length) this.setVisible(ui.hidden, false);
+        if (ui.selected !== null && this.parts.has(ui.selected)) this.select(ui.selected);
+        this.tab(ui.tab);
+        this.ghosts.add(this.model, old, nowReal, this.theme === 'light', [this.clip, this.shellClip], this.now());
+      }
       if (keep) this.setCamera(keep.pos, keep.target);
       else this.fit('iso', false);
       if (before) this.showChanges(before);
@@ -391,7 +423,7 @@ export class ProvebenchViewer {
           if (changed && !this.tour) await this.load(src, true);
         }
       }
-      if (this.live) this.live.timer = window.setTimeout(poll, this.live.state === 'working' ? 700 : 4000);
+      if (this.live) this.live.timer = window.setTimeout(poll, this.live.state !== 'working' ? 4000 : this.scene?.sketch ? 2000 : 700); // a sketch grows over hours
     };
     this.live.timer = window.setTimeout(poll, 700);
     return true;
@@ -407,6 +439,14 @@ export class ProvebenchViewer {
   private renderLive(j: LiveJson): void {
     this.root.classList.add('pb-live-on');
     const state = j.state === 'working' ? 'LIVE' : j.state === 'done' ? 'FINISHED' : 'STOPPED';
+    if (j.sketch) {
+      const { real, of, version } = j.sketch;
+      const all = real === of && of > 0;
+      this.els.live.innerHTML = `<div class="pb-live-head${all ? ' pb-live-done' : ''}"><i></i>${all ? 'ALL REAL' : 'LIVE'}<span>${real} of ${of} parts real</span><em>version ${version}</em></div>
+        <div class="pb-slot-bar${all ? ' pb-slot-full' : ''}"><i style="width:${of ? (100 * real) / of : 0}%"></i></div>
+        <ol>${j.events.slice(-5).map((e) => `<li class="pb-ev-${escK(e.kind)}"><b>${ago(e.at)}</b>${escK(e.text)}</li>`).join('')}</ol>`;
+      return;
+    }
     const ev = j.events.slice(-6);
     this.els.live.innerHTML = `<div class="pb-live-head pb-live-${escK(j.state)}"><i></i>${state}<span>${escK(j.who)}</span>${j.checking ? '<s>checking…</s>' : ''}<em>rev ${j.rev}</em></div>
       <ol>${ev.map((e, i) => `<li class="pb-ev-${escK(e.kind)}" style="opacity:${0.45 + (0.55 * (i + 1)) / ev.length}"><b>${fmtT(e.t)}</b>${escK(e.text)}</li>`).join('')}</ol>
@@ -427,6 +467,7 @@ export class ProvebenchViewer {
 
   private clear(): void {
     this.clearHighlight();
+    this.ghosts.clear();
     for (const k of this.kinds) k.view.dispose();
     this.kinds = [];
     this.els.kpanels.innerHTML = '';
@@ -710,15 +751,16 @@ export class ProvebenchViewer {
    * Live: what changed since the last revision. New parts fly in and glow, changed ones glow,
    * the camera pulls back to take in what grew, and checks that just came in flash.
    */
-  private showChanges(before: { vol: Map<string, number>; preview: boolean }): void {
+  private showChanges(before: { vol: Map<string, number>; preview: boolean; nowReal: string[] }): void {
+    const came = new Set(before.nowReal);
     const t0 = this.now();
     const center = this.center.clone();
     const fresh: PartView[] = [];
-    const n = [...this.parts.values()].filter((p) => !before.vol.has(p.json.id)).length;
+    const n = [...this.parts.values()].filter((p) => !before.vol.has(p.json.id) || came.has(p.json.id)).length;
     const stagger = n > 1 ? Math.min(220, 4000 / n) : 0; // several at once: one after another, in the order they were made
     for (const p of this.parts.values()) {
       const was = before.vol.get(p.json.id);
-      if (was === undefined) {
+      if (was === undefined || came.has(p.json.id)) {
         // Set in place like a part placed by hand: down onto its spot from above (from below
         // for what sits underneath), a little to the side it lies on.
         const box = this.partBox(p);
@@ -737,7 +779,8 @@ export class ProvebenchViewer {
         fresh.push(p);
       } else if (Math.abs(was - p.json.volume_mm3) > 1e-6 * Math.max(1, Math.abs(was))) p.glow = t0;
     }
-    if (fresh.length) this.fit('current', true);
+    if (this.scene!.sketch) this.showArrival(before.nowReal, fresh.length > before.nowReal.length);
+    else if (fresh.length) this.fit('current', true);
     const sum = this.scene!.checks.summary;
     if (before.preview && !sum.preview) {
       this.els.badge.classList.add('pb-flash');
@@ -749,10 +792,39 @@ export class ProvebenchViewer {
     }
   }
 
+  /**
+   * The camera goes to a part that came into the sketch and back again, unless the person is
+   * looking around themself.
+   */
+  private showArrival(parts: string[], grown: boolean): void {
+    if (this.now() - this.touched < HANDS_OFF_MS) return;
+    clearTimeout(this.goBack);
+    const slots = this.scene!.sketch!.slots.filter((x) => !x.divided && x.parts.some((id) => parts.includes(id)));
+    if (slots.length === 1 && this.parts.has(parts[0])) {
+      this.flyTo(parts[0]);
+      this.goBack = window.setTimeout(() => {
+        if (!this.disposed && this.now() - this.touched >= HANDS_OFF_MS) this.fit('current', true);
+      }, ARRIVE_MS + 4500);
+    } else if (parts.length || grown) this.fit('current', true);
+  }
+
   /** Arrivals and glows of live changes, frame by frame. */
   private animateChanges(): void {
     let moving = false;
     const now = this.now();
+    // A machine that needs long for a frame (the first with a new part most of all) does not
+    // skip the arrival: the time it lost is given back.
+    const lost = now - this.lastFrame - LONG_FRAME_MS;
+    this.lastFrame = now;
+    if (lost > 0) {
+      const later = (t0: number) => Math.max(t0, Math.min(now, t0 + lost));
+      for (const p of this.parts.values()) {
+        if (p.arrive) p.arrive.t0 = later(p.arrive.t0);
+        if (p.glow !== undefined) p.glow = later(p.glow);
+      }
+      for (const a of this.appearing) a.t0 = later(a.t0);
+      this.ghosts.shift(later);
+    }
     for (const p of this.parts.values()) {
       if (p.arrive) {
         const k = (now - p.arrive.t0) / ARRIVE_MS;
@@ -773,6 +845,7 @@ export class ProvebenchViewer {
         } else p.material.emissive.setRGB(0.25, 0.42, 0.9).multiplyScalar(0.55 * (1 - k) * (1 - k));
       }
     }
+    this.ghosts.fade(now);
     if (this.appearing.length) {
       for (const a of this.appearing) a.o.scale.copy(a.base).multiplyScalar(Math.max(1e-3, 1 - settle(Math.min(1, Math.max(0, (now - a.t0) / ARRIVE_MS)))));
       this.appearing = this.appearing.filter((a) => now - a.t0 < ARRIVE_MS);
@@ -1598,6 +1671,7 @@ export class ProvebenchViewer {
   }
 
   private tab(name: string): void {
+    this.shownTab = name;
     for (const t of this.root.querySelectorAll<HTMLElement>('[data-tab]'))
       t.classList.toggle('pb-on', t.dataset.tab === name);
     for (const p of this.root.querySelectorAll<HTMLElement>('[data-pane]'))
@@ -1613,7 +1687,7 @@ export class ProvebenchViewer {
     setTimeout(() => row.classList.remove('pb-flash'), 900);
   }
 
-  private renderUi(): void {
+  private renderUi(open?: Set<string>): void {
     const s = this.scene!;
     const sum = s.checks.summary;
     const total = sum.passed + sum.failed;
@@ -1716,14 +1790,15 @@ export class ProvebenchViewer {
       shown: (id) => this.parts.get(id)?.visible ?? true,
       open: (id) => {
         this.select(id);
+        this.touched = this.now();
         this.flyTo(id);
       },
-    });
+    }, open);
     this.renderInfo();
     this.showSlot();
     (this.els.sectionAxis as HTMLSelectElement).querySelector<HTMLOptionElement>('[value=open]')!.hidden = !s.sketch;
     this.els.colorBtn.style.display = s.sketch ? 'none' : '';
-    this.tab('checks');
+    this.tab(s.sketch ? 'parts' : 'checks');
     const hasExplode = s.parts.length > 1;
     this.els.explodeWrap.style.display = hasExplode ? '' : 'none';
     this.els.foldWrap.style.display = s.flex ? '' : 'none';
@@ -1870,6 +1945,7 @@ export class ProvebenchViewer {
   };
 
   dispose(): void {
+    clearTimeout(this.goBack);
     this.disposed = true;
     cancelAnimationFrame(this.frame);
     this.resize.disconnect();
@@ -1887,7 +1963,15 @@ interface LiveJson {
   state: 'working' | 'done' | 'failed';
   rev: number;
   checking?: boolean;
-  events: { t: number; text: string; kind: string }[];
+  events: { t: number; text: string; kind: string; at?: string }[];
+  /** The sketch of a team, and how much of it is real. */
+  sketch?: { version: number; real: number; of: number };
+}
+
+function ago(at?: string): string {
+  const s = (Date.now() - Date.parse(at ?? '')) / 1000;
+  if (!(s >= 60)) return 'now';
+  return s < 3600 ? `${Math.floor(s / 60)} min` : s < 86400 ? `${Math.floor(s / 3600)} h` : `${Math.floor(s / 86400)} d`;
 }
 
 function fmtT(t: number): string {

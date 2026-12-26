@@ -110,10 +110,19 @@ export function registerMissionRoutes(
 
   /** What the bench drew of a version, file by file, for the 3D view. */
   app.get('/api/chats/:id/sketch/:version/:name', async (req, reply) => {
-    const { id, version, name } = z
-      .object({ id: z.uuid(), version: z.coerce.number().int().min(1), name: z.string().max(80) })
+    const { id, name, ...at } = z
+      .object({
+        id: z.uuid(),
+        // "latest" stays the same address while versions and parts come: the view follows live.json.
+        version: z.union([z.literal('latest'), z.coerce.number().int().min(1)]),
+        name: z.string().max(80),
+      })
       .parse(req.params);
     const chat = await deps.store.get(id, owner(req));
+    const newest = chat && at.version === 'latest' ? await deps.sketches?.live(chat.id) : null;
+    if (newest && name === 'live.json')
+      return reply.header('cache-control', 'private, no-cache').send(newest);
+    const version = at.version === 'latest' ? (newest?.sketch.version ?? 0) : at.version;
     const file = chat ? await deps.sketches?.file(chat.id, version, name) : null;
     if (!file) return reply.code(404).send({ error: 'not_found' });
     void reply

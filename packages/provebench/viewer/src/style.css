@@ -2640,3 +2640,70 @@
     margin-top: 4px;
   }
 }
+
+/* Where each part of a sketch stands, at the end of its row in the tree. */
+.pb-stand {
+  flex: none;
+  max-width: 55%;
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--pb-muted);
+  font-variant-numeric: tabular-nums;
+}
+.pb-stand-real {
+  color: var(--pb-ok);
+}
+.pb-stand-working {
+  color: #ba7517;
+}
+.pb-stand-back {
+  color: var(--pb-bad);
+}
+.pb-root:not(.pb-light) .pb-stand-working {
+  color: #ef9f27;
+}
+.pb-live .pb-slot-bar {
+  margin: 0 0 8px;
+}
+.pb-live .pb-ev-real {
+  color: var(--pb-ok);
+}
+.pb-live .pb-ev-back {
+  color: var(--pb-bad);
+}
+/* The build of a team stays in view, also when all of it is real. */
+.pb-focus.pb-sketch .pb-live:has(.pb-live-done) {
+  display: block;
+}
+.pb-sketch .pb-live li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* In a small window: how far it is and the last thing that happened, above the model. */
+@container pb-stage (max-width: 760px) {
+  .pb-sketch .pb-live {
+    left: 16px;
+    top: 74px;
+    bottom: auto;
+    width: min(300px, calc(100cqw - 32px));
+  }
+  .pb-sketch .pb-live ol {
+    padding: 5px 10px;
+  }
+  .pb-sketch .pb-live li:not(:last-child),
+  .pb-sketch .pb-slot:has(.pb-slot-sum) {
+    display: none;
+  }
+  .pb-sketch .pb-slot {
+    top: 160px;
+    right: auto;
+    bottom: auto;
+    width: 250px;
+    max-height: 38cqh;
+  }
+}

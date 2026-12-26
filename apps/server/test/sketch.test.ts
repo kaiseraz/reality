@@ -21,6 +21,7 @@ import {
   sketchTool,
   sketchTools,
   type SketchData,
+  type SketchLive,
   type SketchSummary,
   type SketchToolCtx,
 } from '../src/team/sketch.ts';
@@ -483,6 +484,29 @@ describe('the sketch of a room (database)', () => {
     });
     expect(none?.text).toContain('Slot "Fin" needs a shape.');
     expect((await state()).version).toBe(version);
+  });
+
+  it('tells the 3D view when to load again, at an address that stays', async () => {
+    const get = () => app.inject({ url: `/api/chats/${chatId}/sketch/latest/live.json` });
+    const news: string[] = [];
+    const heard = board.onChange;
+    board.onChange = (_, n) => void news.push(n);
+    const before = (await get()).json<SketchLive>();
+    expect(before).toMatchObject({ format: 'provebench.live/1', sketch: { real: 0, of: 3 } });
+    expect(before.events.map((e) => e.text)).toContain('Version 2 is approved');
+    await sketchTool(board, ctx('Reality'), 'write_sketch', {
+      slots: [{ id: 'fin', job: 'keeps it straight' }],
+      why: 'said what it is for',
+    });
+    board.onChange = heard;
+    const after = (await get()).json<SketchLive>();
+    expect(news).toEqual(['drawn']);
+    expect(after.rev).toBeGreaterThan(before.rev);
+    expect(after.sketch.version).toBe(before.sketch.version + 1);
+    expect(after.events.at(-1)?.text).toContain('said what it is for');
+    const scene = await app.inject({ url: `/api/chats/${chatId}/sketch/latest/scene.json` });
+    expect(scene.statusCode).toBe(200);
+    expect((await board.bundle(chatId))?.title).toBe('Rocket');
   });
 
   it('lets a specialist ask, not write', async () => {

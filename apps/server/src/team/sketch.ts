@@ -364,7 +364,22 @@ function asksAnew(old: SketchData, now: SketchData, slot: string): string {
   return '';
 }
 
+/** What happened to a sketch: drawn anew, a real part in it, or only where things stand. */
+export type SketchNews = 'drawn' | 'real' | 'stands';
+
+/** The sketch as it grows, for the 3D view: it loads the scene again when `rev` moves. */
+export interface SketchLive {
+  format: 'provebench.live/1';
+  who: string;
+  state: 'working';
+  rev: number;
+  events: { t: number; at: string; text: string; kind: 'say' | 'real' | 'back' }[];
+  sketch: { version: number; real: number; of: number };
+}
+
 export class SketchBoard {
+  /** Hears of every change once its files are written. */
+  onChange: ((chatId: string, news: SketchNews) => void) | undefined;
   private readonly busy = new Map<string, Promise<unknown>>();
   constructor(
     private readonly deps: { pool: pg.Pool; runner: Pick<DockerRunner, 'run'> | null; dir: string },
@@ -570,7 +585,7 @@ export class SketchBoard {
       const [row] = rows;
       if (!row) throw new Error('The sketch was not kept.');
       const back = status === 'approved' ? await this.settle(chatId) : [];
-      await this.paint(chatId);
+      await this.paint(chatId, 'drawn');
       return { sketch: ofRow(row), big, back, ...affected(before, data) };
     } finally {
       if (!kept) await rm(dir, { recursive: true, force: true });
@@ -681,7 +696,7 @@ export class SketchBoard {
           sha,
         ],
       );
-      await this.paint(chatId);
+      await this.paint(chatId, fitted ? 'real' : 'stands');
       const back = earlier.findIndex((p) => p.status !== 'rejected');
       return {
         fitted,
@@ -722,7 +737,7 @@ export class SketchBoard {
   }
 
   /** Writes onto the drawn sketch where every slot stands: nothing is drawn again for it. */
-  private async paint(chatId: string): Promise<void> {
+  private async paint(chatId: string, news: SketchNews = 'stands'): Promise<void> {
     const s = await this.latest(chatId);
     if (!s) return;
     const path = join(this.deps.dir, chatId, String(s.version), 'scene.json');
@@ -748,6 +763,80 @@ export class SketchBoard {
     }
     await writeFile(`${path}.new`, JSON.stringify(scene), 'utf8');
     await rename(`${path}.new`, path);
+    this.onChange?.(chatId, news);
+  }
+
+  /** Where the newest version lies, whose it is, and how it came to be. */
+  async bundle(
+    chatId: string,
+  ): Promise<{ dir: string; botId: string; title: string; live: SketchLive } | null> {
+    const { rows } = await this.deps.pool.query<{ bot_id: string | null; title: string }>(
+      `SELECT bot_id, (SELECT f.data->>'title' FROM sketches f WHERE f.chat_id = $1 ORDER BY f.version LIMIT 1) AS title
+         FROM sketches WHERE chat_id = $1 ORDER BY version DESC LIMIT 1`,
+      [chatId],
+    );
+    const live = await this.live(chatId);
+    const [r] = rows;
+    if (!r?.bot_id || !live) return null;
+    const dir = join(this.deps.dir, chatId, String(live.sketch.version));
+    return { dir, botId: r.bot_id, title: r.title, live };
+  }
+
+  /** The rooms whose sketch this bot drew and that are not all real yet. */
+  async openOf(botId: string): Promise<string[]> {
+    const { rows } = await this.deps.pool.query<Row & Counts>(
+      `SELECT * FROM (SELECT DISTINCT ON (s.chat_id) s.*, ${COUNTS} FROM sketches s
+         ORDER BY s.chat_id, s.version DESC) x WHERE bot_id = $1 ORDER BY touched_at`,
+      [botId],
+    );
+    return rows.filter((r) => r.real < builtSlots(r.data).length).map((r) => r.chat_id);
+  }
+
+  /** What the 3D view reads again and again: a new `rev` for every change, and the last things that happened. */
+  async live(chatId: string): Promise<SketchLive | null> {
+    const s = await this.state(chatId);
+    if (!s) return null;
+    const { rows: events } = await this.deps.pool.query<{ at: Date; kind: string; text: string }>(
+      `SELECT * FROM (
+         SELECT created_at AS at, 'say' AS kind,
+                CASE WHEN version = 1 THEN 'The sketch is drawn'
+                     ELSE 'Version ' || version || ': ' || left(why, 120) END AS text
+           FROM sketches WHERE chat_id = $1
+         UNION ALL
+         SELECT decided_at, 'say', 'Version ' || version || ' is approved'
+           FROM sketches WHERE chat_id = $1 AND by_person AND decided_at IS NOT NULL
+         UNION ALL
+         SELECT p.changed_at,
+                CASE p.status WHEN 'fitted' THEN 'real' ELSE 'back' END,
+                COALESCE((SELECT x->>'name' FROM sketches k, jsonb_array_elements(k.data->'slots') x
+                           WHERE k.chat_id = p.chat_id AND k.version = p.sketch_version AND x->>'id' = p.slot LIMIT 1), p.slot)
+                || CASE p.status
+                     WHEN 'fitted' THEN ' is in' || COALESCE(', built by ' || b.name, '')
+                     WHEN 'outdated' THEN ' came out again'
+                     ELSE ' went back' || COALESCE(' to ' || b.name, '') END
+                || CASE WHEN p.status = 'outdated' THEN '' ELSE ': '
+                     || (SELECT count(*) FROM jsonb_array_elements(p.checks) c WHERE (c->>'ok')::boolean)
+                     || ' of ' || jsonb_array_length(p.checks) || ' checks' END
+           FROM sketch_parts p LEFT JOIN bots b ON b.id::text = p.bot_id WHERE p.chat_id = $1
+       ) e ORDER BY at DESC LIMIT 8`,
+      [chatId],
+    );
+    const scene = await stat(join(this.deps.dir, chatId, String(s.version), 'scene.json')).catch(
+      () => null,
+    );
+    return {
+      format: 'provebench.live/1',
+      who: '',
+      state: 'working',
+      rev: Math.round(scene?.mtimeMs ?? 0),
+      events: events.reverse().map((e) => ({
+        t: 0,
+        at: e.at.toISOString(),
+        text: e.text,
+        kind: e.kind as 'say' | 'real' | 'back',
+      })),
+      sketch: { version: s.version, real: s.real, of: s.toBuild },
+    };
   }
 
   private async prune(chatId: string, newest: number, approved?: number): Promise<void> {

@@ -1,6 +1,7 @@
 import type { PartJson, SceneJson } from './types.ts';
 import { esc } from './kinds/kit.ts';
 import { shown } from './kinds/theme.ts';
+import { slotStand, slotsOfParts } from './sketch.ts';
 
 /**
  * The parts of a model as the tree they are put together in: sub-assemblies inside each other,
@@ -27,6 +28,7 @@ interface Node {
   up?: Node;
   el?: HTMLElement;
   filled?: boolean;
+  wanted?: boolean;
 }
 
 /** Up to this many parts, everything is open from the start. */
@@ -39,12 +41,17 @@ export class PartsTree {
   private byKey = new Map<string, Node>();
   private roots: Node[];
   private selected?: HTMLElement;
+  /** In a sketch: whose slot a part stands in. */
+  private slots: ReturnType<typeof slotsOfParts>;
 
+  /** `open`: what was open in the tree this one takes the place of. */
   constructor(
     root: HTMLElement,
     private scene: SceneJson,
     private host: PartsHost,
+    was?: Set<string>,
   ) {
+    this.slots = slotsOfParts(scene.sketch);
     this.roots = this.build();
     root.innerHTML = '';
     for (const n of this.roots) root.append(this.row(n));
@@ -55,7 +62,13 @@ export class PartsTree {
       this.toggle(n, true);
       for (const k of n.kids) open(k, depth + 1);
     };
-    for (const n of this.roots) open(n, 0);
+    if (was) for (const n of this.byKey.values()) n.wanted = was.has(n.key);
+    const again = (n: Node) => {
+      if (!n.wanted) return;
+      this.toggle(n, true);
+      n.kids.forEach(again);
+    };
+    for (const n of this.roots) if (was) again(n); else open(n, 0);
     root.onclick = (e) => this.click(e);
     root.onchange = (e) => this.check(e);
     root.onmouseover = (e) => {
@@ -63,6 +76,11 @@ export class PartsTree {
       host.highlight(n ? n.ids : null);
     };
     root.onmouseleave = () => host.highlight(null);
+  }
+
+  /** What is open now, for the tree that comes after a live change. */
+  openKeys(): Set<string> {
+    return new Set([...this.byKey.values()].filter((n) => n.el?.classList.contains('pb-open')).map((n) => n.key));
   }
 
   private build(): Node[] {
@@ -98,7 +116,8 @@ export class PartsTree {
   private rows(parts: PartJson[]): Node[] {
     const kinds = new Map<string, PartJson[]>();
     for (const p of parts) {
-      const key = `${p.like ?? p.id} ${p.name}`;
+      const slot = this.slots.get(p.id);
+      const key = slot ? `slot ${slot.id}` : `${p.like ?? p.id} ${p.name}`;
       const list = kinds.get(key);
       if (list) list.push(p);
       else kinds.set(key, [p]);
@@ -107,6 +126,13 @@ export class PartsTree {
       const one = (p: PartJson, name: string) =>
         this.keep({ key: p.id, name, note: `${p.material}${p.mass_g != null ? ` · ${grams(p.mass_g)}` : ''}`, ids: [p.id], kids: [], part: p.id });
       if (same.length === 1) return one(same[0], same[0].name);
+      // The copies of a slot are one part to build: one row for all of them.
+      const slot = this.slots.get(same[0].id);
+      if (slot) {
+        const n = this.keep({ key: `=${same[0].id}`, name: `${same.length} × ${slot.name}`, note: '', ids: same.map((p) => p.id), kids: [], part: same[0].id });
+        for (const p of same) this.byPart.set(p.id, n);
+        return n;
+      }
       const mass = same.reduce((s, p) => s + (p.mass_g ?? 0), 0);
       return this.keep({
         key: `=${same[0].id}`,
@@ -135,7 +161,9 @@ export class PartsTree {
     if (n.part) head.dataset.part = n.part;
     head.innerHTML = `<button type="button" class="pb-fold${n.kids.length ? '' : ' pb-leaf'}" aria-label="Open or close" aria-expanded="false"></button><input type="checkbox" aria-label="Show ${esc(n.name)}">${
       n.color ? `<span class="pb-swatch" style="background:${esc(n.color)}"></span>` : ''
-    }<span class="pb-nname">${esc(n.name)}</span><span class="pb-muted">${group ? n.ids.length.toLocaleString('en') : esc(n.note)}</span>`;
+    }<span class="pb-nname">${esc(n.name)}</span>${
+      this.slots.size ? slotStand(n.ids.flatMap((id) => this.slots.get(id) ?? []), group) : `<span class="pb-muted">${group ? n.ids.length.toLocaleString('en') : esc(n.note)}</span>`
+    }`;
     el.append(head);
     n.el = el;
     this.mark(n);

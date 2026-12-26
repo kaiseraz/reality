@@ -10,6 +10,11 @@ if ! curl -s -o /dev/null --noproxy '*' http://127.0.0.1:7070/; then
     sleep 0.2
   done
 fi
+# A window that is on this bench and follows it live only comes to the front, as it was left.
+if [ -n "$1" ] && [ -f "${PROVEBENCH_LAB:-$HOME/workspace/lab}/$1/live.json" ]; then
+  open=$(xdotool search --name "^$(printf %s "$1" | tr '_-' '  ') · provebench" 2>/dev/null | tail -1)
+  [ -n "$open" ] && xdotool windowactivate "$open" 2>/dev/null && exit 0
+fi
 url="http://127.0.0.1:7070/"
 [ -n "$1" ] && url="${url}?bundle=$1"
 # A bench of its own: the window reopens on it (its page picks the bench once, when it loads).

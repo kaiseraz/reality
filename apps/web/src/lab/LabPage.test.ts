@@ -113,7 +113,7 @@ describe('the lab list', () => {
     expect(groups[0]?.own[0]).toMatchObject({
       title: 'Liquid rocket',
       stateLabel: 'version 3 · waits for your yes',
-      src: '/api/chats/c1/sketch/3/',
+      src: '/api/chats/c1/sketch/latest/',
     });
     expect(groups[0]?.own[0]?.detail).toContain('46 slots · 57 interfaces · at most 35.1 kg');
     expect(groups[0]?.own[0]?.detail).toContain('2 of 40 parts real');

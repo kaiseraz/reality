@@ -177,7 +177,8 @@ const ofSketch = (s: LabSketch): LabItem => ({
   state: SKETCH_STATE[s.status][0],
   stateLabel: `version ${s.version} · ${SKETCH_STATE[s.status][1]}`,
   sketch: s,
-  src: `/api/chats/${s.chatId}/sketch/${s.version}/`,
+  // Follows the build by itself: versions and real parts come in without a new view.
+  src: `/api/chats/${s.chatId}/sketch/latest/`,
 });
 
 /** Work of the person's own, not an example. */
@@ -530,7 +531,7 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
                     Is this right? Nobody builds before you say so. Click a part to see what it is.
                   </span>
                   <SketchDecision
-                    key={item.src}
+                    key={`${item.src} ${item.sketch.version}`}
                     busy={deciding}
                     onApprove={() => item.sketch && decide(item.sketch, true)}
                     onChange={(what) => item.sketch && decide(item.sketch, false, what)}
@@ -541,12 +542,7 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
                 {item.bench?.card ? (
                   <AdoptedBench key={item.key} taskId={item.bench.taskId} card={item.bench.card} />
                 ) : (
-                  <BenchView
-                    key={`${item.src} ${item.sketch?.updatedAt ?? ''}`}
-                    src={item.src}
-                    panel
-                    look="light"
-                  />
+                  <BenchView key={item.src} src={item.src} panel look="light" />
                 )}
               </div>
               <Downloads files={downloadsOf(item)} />

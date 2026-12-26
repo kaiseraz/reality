@@ -42,6 +42,7 @@ import { LabAwarePlanner, LabPresets } from './lab/plan.ts';
 import { MissionService } from './missions/missions.ts';
 import { TeamSheet } from './team/sheet.ts';
 import { SketchBoard } from './team/sketch.ts';
+import { SketchDesk } from './team/sketch-desk.ts';
 import { ModelSynthesizer, type Synthesizer } from './research/research-step.ts';
 import { findSample, readSample } from './samples.ts';
 import { BotComputers } from './computer/computers.ts';
@@ -608,6 +609,18 @@ export async function createRuntime(
     usage,
     ...(overrides.log ? { log: overrides.log } : {}),
   });
+  const sketchDesk = computers
+    ? new SketchDesk({
+        board: sketches,
+        screen: computers,
+        dir: join(config.ARTIFACT_DIR, 'sketches', 'desk'),
+        busy: (botId) => chatEngine.busy(botId),
+      })
+    : null;
+  if (computers && sketchDesk) {
+    sketches.onChange = (chatId, news) => void sketchDesk.changed(chatId, news);
+    computers.onStarted = (botId) => void sketchDesk.started(botId).catch(() => undefined);
+  }
   return {
     planner,
     events,
@@ -646,6 +659,7 @@ export async function createRuntime(
     presets: labPresets,
     team,
     async close() {
+      sketchDesk?.close();
       projects.stop();
       routines.stop();
       chatEngine.stopTimer();

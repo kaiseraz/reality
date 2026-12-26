@@ -296,6 +296,9 @@ export class BotComputers {
     this.learned = new LearnedTools(pool);
   }
 
+  /** Hears of every computer that came on. */
+  onStarted?: (botId: string) => void;
+
   /** What bots installed and used with success, per person. */
   readonly learned: LearnedTools;
 
@@ -839,6 +842,7 @@ export class BotComputers {
     void this.showDesk(botId, live);
     await this.restoreTools(botId, live);
     await this.log(botId, 'power', 'Computer started', {});
+    this.onStarted?.(botId);
     return live;
   }
 

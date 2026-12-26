@@ -88,6 +88,27 @@ export function disposeMarks(g: THREE.Group): void {
   g.removeFromParent();
 }
 
+/** Which slot each part of a sketch stands in; nothing for any other scene. */
+export function slotsOfParts(sketch: SketchJson | undefined): Map<string, SketchSlotJson> {
+  const out = new Map<string, SketchSlotJson>();
+  for (const s of sketch?.slots ?? []) if (!s.divided) for (const p of s.parts) out.set(p, s);
+  return out;
+}
+
+/** Where a slot stands, at the end of its row in the tree; for a sub-assembly, how many are real. */
+export function slotStand(of: SketchSlotJson[], group: boolean): string {
+  const slots = [...new Set(of)];
+  const real = slots.filter((s) => s.state === 'real').length;
+  if (group) return `<span class="pb-stand${real === slots.length ? ' pb-stand-real' : ''}">${real} of ${slots.length}</span>`;
+  const [s] = slots;
+  if (!s) return '';
+  if (s.state === 'real') return '<span class="pb-stand pb-stand-real" title="The real part is in place">✓ real</span>';
+  if (s.progress?.status === 'rejected')
+    return `<span class="pb-stand pb-stand-back" title="${esc(count(s.progress))}">✗ back${s.builder ? ` to ${esc(s.builder)}` : ''}</span>`;
+  if (s.state === 'working') return `<span class="pb-stand pb-stand-working">${esc(s.builder)} builds</span>`;
+  return `<span class="pb-stand">${s.builder ? esc(s.builder) : 'sketch'}</span>`;
+}
+
 const STATE: Record<SlotState, string> = { sketch: 'Sketch', working: 'Being built', real: 'Real part' };
 const mass = (g: number) => (g >= 1000 ? `${+(g / 1000).toPrecision(3)} kg` : `${+g.toFixed(1)} g`);
 const chip = (s: SlotState) => `<span class="pb-slot-state pb-slot-${s}"><i></i>${STATE[s]}</span>`;
@@ -154,4 +175,55 @@ export function slotCard(sketch: SketchJson, slot: SketchSlotJson | undefined): 
         return `<li><button data-slot="${esc(other)}"><b>${esc(name.get(other) ?? other)}</b><span>${esc(j.text)}${j.carries ? ` · ${esc(j.carries)}` : ''}</span></button>${j.ok ? '' : '<i title="The two sides do not meet">✗</i>'}</li>`;
       })
       .join('')}</ul>`;
+}
+
+/** The white bodies of slots whose real parts are on their way in: they fade while those arrive. */
+export class Ghosts {
+  private all: { o: THREE.Mesh; t0: number }[] = [];
+  private static readonly MS = 1700;
+
+  add(to: THREE.Object3D, old: SketchJson, parts: string[], light: boolean, clips: THREE.Plane[], t0: number): void {
+    const c = sketchColors(light);
+    for (const id of parts) {
+      const g = sketchGeometry(old, id);
+      if (!g) continue;
+      const own = old.shells.includes(id) ? clips : clips.slice(0, 1);
+      const o = new THREE.Mesh(g.body, new THREE.MeshStandardMaterial({ color: c.body, roughness: 0.82, transparent: true, depthWrite: false, clippingPlanes: own }));
+      o.raycast = () => {};
+      const lines = sketchLines(g.lines, own);
+      (lines.material as THREE.LineBasicMaterial).color.set(c.working);
+      o.add(lines);
+      to.add(o);
+      this.all.push({ o, t0 });
+    }
+    this.fade(t0);
+  }
+
+  /** Moves their start, where frames came late. */
+  shift(later: (t0: number) => number): void {
+    for (const g of this.all) g.t0 = later(g.t0);
+  }
+
+  fade(now: number): void {
+    for (const g of this.all) {
+      const k = Math.min(1, Math.max(0, (now - g.t0) / Ghosts.MS));
+      (g.o.material as THREE.MeshStandardMaterial).opacity = 0.75 * (1 - k);
+      ((g.o.children[0] as THREE.LineSegments).material as THREE.LineBasicMaterial).opacity = 1 - k;
+      if (k >= 1) this.drop(g.o);
+    }
+    this.all = this.all.filter((g) => now - g.t0 < Ghosts.MS);
+  }
+
+  clear(): void {
+    for (const g of this.all) this.drop(g.o);
+    this.all = [];
+  }
+
+  private drop(o: THREE.Mesh): void {
+    for (const x of [o, o.children[0] as THREE.LineSegments]) {
+      x.geometry.dispose();
+      (x.material as THREE.Material).dispose();
+    }
+    o.removeFromParent();
+  }
 }

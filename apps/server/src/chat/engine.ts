@@ -775,6 +775,11 @@ export class ChatEngine {
    * The person takes control of the desktop in the big screen view: the bot's running
    * turn freezes before its next step or tool call and waits there for the hand-back.
    */
+  /** Whether a bot is at work, or the person has its desktop: nothing comes to the front there then. */
+  busy(botId: string): boolean {
+    return this.holds.has(botId) || (this.presence.get(botId)?.state ?? 'idle') !== 'idle';
+  }
+
   takeOver(chatId: string, botId: string): void {
     if (this.holds.has(botId)) return;
     let release!: () => void;
