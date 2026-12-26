@@ -540,6 +540,9 @@ export class ProvebenchViewer {
       const geometry = together ? src.geometry : src.geometry.clone();
       if (!together) geometry.applyMatrix4(src.matrixWorld);
       const material = surface(part, new THREE.Color(part.color ?? '#b4bcc8'), geometry, this.clip, this.look.lite);
+      // A real housing opens like the drawn one did: what it was built for lies inside it.
+      const clips = this.clipsOf(part.id);
+      material.clippingPlanes = clips;
       const mesh = new THREE.Mesh(geometry, material);
       mesh.name = part.id;
       mesh.userData.part = part.id;
@@ -566,11 +569,12 @@ export class ProvebenchViewer {
       }
       const cap = (view.cap = new THREE.Mesh(
         geometry,
-        new THREE.MeshBasicMaterial({ color: 0xe8b45a, side: THREE.BackSide, clippingPlanes: [this.clip] }),
+        new THREE.MeshBasicMaterial({ color: 0xe8b45a, side: THREE.BackSide, clippingPlanes: clips }),
       ));
       cap.visible = false;
       cap.raycast = () => {};
       const edges = (view.edges = edgeLight(geometry, material.color, this.clip));
+      (edges.material as THREE.Material).clippingPlanes = clips;
       mesh.add(cap, edges);
       const plain = shade(geometry);
       if (plain) {
@@ -605,11 +609,15 @@ export class ProvebenchViewer {
     this.applySection();
   }
 
+  private clipsOf(id: string): THREE.Plane[] {
+    return this.shells.has(id) ? [this.clip, this.shellClip] : [this.clip];
+  }
+
   /** A slot of a sketch: a plain white body, its triangles drawn on it. */
   private addSlot(scene: SceneJson, part: PartJson, slot: SketchSlotJson): void {
     const g = sketchGeometry(scene.sketch!, part.id);
     if (!g) return;
-    const clips = this.shells.has(part.id) ? [this.clip, this.shellClip] : [this.clip];
+    const clips = this.clipsOf(part.id);
     const material = new THREE.MeshStandardMaterial({
       roughness: 0.82,
       metalness: 0,

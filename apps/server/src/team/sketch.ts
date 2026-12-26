@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type pg from 'pg';
+import { z } from 'zod';
 import type { LabSketch, SketchState, SketchStatus } from '@reality/schemas';
 import type { ToolSpec } from '../chat/model.ts';
 import type { ToolOutcome } from '../chat/tools.ts';
@@ -83,6 +84,8 @@ export interface SketchVersion {
 
 /** What the bench writes of a sketch and the app may ask for; nothing else is ever served. */
 export const SKETCH_FILES = ['scene.json', 'checks.json', 'model.glb', 'model.step'];
+/** A part that was handed in from elsewhere, moved to where it belongs in its slot. */
+const PLACED = 'placed.step';
 /** How many drawn versions stay on disk; what the older ones said stays in the database. */
 const KEEP = 12;
 const LIMITS = { timeoutMs: 280_000, memoryMb: 3072, cpus: 2 };
@@ -94,7 +97,7 @@ import json, sys
 
 try:
     from provebench.sketch import SketchError, build, summary_of
-    from provebench.fit import fit, read_part
+    from provebench.fit import fit, placed, read_part
 except ImportError:
     print(json.dumps({"error": "The bench image is older than the bench itself. Build it again: npm run bench:build"}))
     raise SystemExit(3)
@@ -109,6 +112,12 @@ try:
     for slot, name in job["real"].items():
         try:
             shape = read_part("/input/" + name)
+            if slot in job.get("place", {}):
+                # From here on the part is where it belongs: this is the file that is kept.
+                from build123d import export_step
+                shape = placed(shape, job["place"][slot])
+                export_step(shape, "/output/placed.step")
+                shape = read_part("/output/placed.step")
             if slot in job["fit"]:
                 fits[slot] = fit(data, slot, shape)
             if fits.get(slot, {}).get("ok", True):
@@ -139,6 +148,17 @@ export interface SketchChange {
 }
 
 const EMPTY: SketchData = { title: '', description: '', limits: {}, slots: [], interfaces: [] };
+
+/** Where the origin of a part's file goes in the frame of its slot, and how it is turned there. */
+export interface Place {
+  at?: number[] | undefined;
+  axis?: number[] | undefined;
+  turn?: number | undefined;
+}
+const VEC3 = z.array(z.number().finite().min(-1e5).max(1e5)).length(3);
+const PlaceShape = z
+  .object({ at: VEC3.optional(), axis: VEC3.optional(), turn: z.number().finite().optional() })
+  .strict();
 
 const without = (item: SketchItem, ...keys: string[]): Json =>
   Object.fromEntries(Object.entries(item).filter(([k]) => !keys.includes(k)));
@@ -176,7 +196,19 @@ export function changed(old: SketchData, c: SketchChange): SketchData {
   };
 }
 
-const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+/** The database hands an object back with its keys in another order: that is not a change. */
+const ordered = (v: unknown): unknown =>
+  Array.isArray(v)
+    ? v.map(ordered)
+    : v && typeof v === 'object'
+      ? Object.fromEntries(
+          Object.entries(v)
+            .sort(([a], [b]) => (a < b ? -1 : 1))
+            .map(([k, x]) => [k, ordered(x)]),
+        )
+      : v;
+const same = (a: unknown, b: unknown): boolean =>
+  JSON.stringify(ordered(a)) === JSON.stringify(ordered(b));
 const pairOf = (i: SketchItem) => (Array.isArray(i.between) ? i.between.map(String) : []);
 
 /** The slots a change touches, and those that share an interface with one: they have to know. */
@@ -437,7 +469,12 @@ export class SketchBoard {
     chatId: string,
     version: number,
     data: SketchData,
-    job: { real: Record<string, string>; fit: string[]; draw: 'always' | 'fitting' | 'never' },
+    job: {
+      real: Record<string, string>;
+      fit: string[];
+      draw: 'always' | 'fitting' | 'never';
+      place?: Record<string, Place>;
+    },
     keep: (from: string, name: string) => Promise<void>,
   ): Promise<BenchAnswer | { error: string }> {
     if (!this.deps.runner) return { error: 'There is no bench here to draw a sketch on.' };
@@ -467,7 +504,7 @@ export class SketchBoard {
             ),
           };
         for (const o of result.outputs)
-          if (SKETCH_FILES.includes(o.name)) await keep(o.path, o.name);
+          if (SKETCH_FILES.includes(o.name) || o.name === PLACED) await keep(o.path, o.name);
         return said as unknown as BenchAnswer;
       } finally {
         await result.cleanup();
@@ -614,6 +651,7 @@ export class SketchBoard {
     step: Buffer,
     claims: Record<string, string>,
     evidence: PartEvidence[],
+    place?: Place,
   ): Promise<Submitted> {
     return this.inTurn(chatId, async () => {
       const s = await this.latest(chatId);
@@ -660,8 +698,14 @@ export class SketchBoard {
         s.version,
         s.data,
         // Unproven, it is still tried, so that the builder hears everything at once.
-        { real, fit: [slotId], draw: proven.every((c) => c.ok) ? 'fitting' : 'never' },
+        {
+          real,
+          fit: [slotId],
+          draw: proven.every((c) => c.ok) ? 'fitting' : 'never',
+          ...(place ? { place: { [slotId]: place } } : {}),
+        },
         async (from, name) => {
+          if (name === PLACED) return copyFile(from, path);
           await copyFile(from, join(dir, `new-${name}`));
           drawn.set(name, join(dir, `new-${name}`));
         },
@@ -950,7 +994,7 @@ const WRITE: ToolSpec = {
           shape: {
             type: 'object',
             description:
-              'The space, drawn from z = 0 upwards about its own Z axis, by type: cylinder {d, h, bore?}; cone {d1 bottom, d2 top, h, wall?}; nose {d, h, wall?, tip? ogive|round}; tank {d, h, wall, dome?} closed with domed ends; bell {d_in, d_throat, d_exit, h, wall} a nozzle, exit at z = 0; box {size [x,y,z], wall?} with a wall open at the top; plate {outline [[x,y],…] or d, h, holes? [[x,y,d],…]}; pipe {path [[x,y,z],…], d, bore?}; profile {points [[r,z],…]} any turned shape',
+              'The space, drawn from z = 0 upwards about its own Z axis, by type: cylinder {d, h, bore?}; cone {d1 bottom, d2 top, h, wall?}; nose {d, h, wall?, tip? ogive|round}; tank {d, h, wall, dome?} closed with domed ends; bell {d_in, d_throat, d_exit, h, wall} a nozzle, exit at z = 0; box {size [x,y,z], wall?} with a wall open at the top; plate {outline [[x,y],…] or d, h, holes? [[x,y,d],…]}; pipe {path [[x,y,z],…], d, bore?}; profile {points [[r,z],…]} any turned shape. Any of them takes add and cut, lists of further shapes, each with its own at (and axis, turn) in the same frame: a case is a box with a wall, add a cylinder per screw post, cut a box where the plug goes in. A board is a plate, add a box over it for its parts',
             properties: { type: { type: 'string' } },
             required: ['type'],
           },
@@ -1003,7 +1047,7 @@ const WRITE: ToolSpec = {
         ['id'],
       ),
       interfaces: item(
-        'Interfaces to add or change',
+        'Interfaces to add or change. A part may be smaller than its space, so where it has to reach (a lid to the rim it closes, a board to its rail) put a fit or seal with points there',
         {
           id: { type: 'string' },
           name: { type: 'string' },
@@ -1093,7 +1137,22 @@ const SUBMIT: ToolSpec = {
     properties: {
       slot: { type: 'string' },
       file: { type: 'string', description: 'Path of the STEP file on your computer' },
-      task: { type: 'string', description: 'Or the id of the lab task whose model.step it is' },
+      task: {
+        type: 'string',
+        description:
+          'Or the id of the lab task that made it: a bench (its model.step), a board checked with recheck_board or designed in the lab (its board.step)',
+      },
+      place: {
+        type: 'object',
+        description:
+          'Only when the file is drawn about another origin than the slot (a board, a bought part): where its origin goes in the slot’s own frame. The file stays as it is, so its proofs still hold.',
+        properties: {
+          at: VEC,
+          axis: { ...VEC, description: 'Where its Z axis points; up when left out' },
+          turn: { type: 'number', description: 'Degrees about its own Z axis' },
+        },
+        additionalProperties: false,
+      },
       proofs: {
         type: 'array',
         items: {
@@ -1416,6 +1475,11 @@ export async function sketchTool(
         ]),
       );
       const slot = String(input.slot ?? '');
+      const place = input.place == null ? null : PlaceShape.safeParse(input.place);
+      if (place && !place.success)
+        return no(
+          'place is {at: [x, y, z], axis: [x, y, z], turn: degrees}, each may be left out.',
+        );
       const got = await board.submit(
         chatId,
         bot,
@@ -1423,13 +1487,18 @@ export async function sketchTool(
         step,
         claims,
         await ctx.evidence(Object.values(claims)),
+        place?.data,
       );
       if ('error' in got) return no(got.error);
       const lead = team.find((b) => b.isMain && b.id !== bot.id);
       if (got.fitted) {
         const all = got.real === got.of;
+        // It passes, but whoever sees the whole has to know: a lid too short closes nothing.
+        const smaller = /It is smaller than its space: .*$/.exec(
+          got.checks.find((c) => c.id === 'inside')?.detail ?? '',
+        )?.[0];
         await ctx.tell(
-          `${bot.name} built the real ${got.name} (version ${got.n}, ${kg(got.massG)}): all ${got.checks.length} checks passed, it is in the sketch. ${got.real} of ${got.of} parts are real now.${all && lead ? ` @${lead.name}: all of it is real.` : ''}`,
+          `${bot.name} built the real ${got.name} (version ${got.n}, ${kg(got.massG)}): all ${got.checks.length} checks passed, it is in the sketch. ${got.real} of ${got.of} parts are real now.${smaller ? ` ${smaller}` : ''}${all && lead ? ` @${lead.name}: all of it is real.` : ''}`,
         );
         return {
           text: `It is in. All ${got.checks.length} checks passed; ${got.real} of ${got.of} parts are real. If this was your last slot, hand in your contract with submit_work.`,

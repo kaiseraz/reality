@@ -4,7 +4,8 @@ Trying a finished part in its slot of a sketch, before it replaces the slot.
     from provebench.fit import fit, read_part
     checks = fit(sketch, "injector", read_part("injector.step"))
 
-The part is drawn like the slot's shape: about the slot's own Z axis, from z = 0 upwards, in mm.
+The part is drawn like the slot's shape: about the slot's own Z axis, from z = 0 upwards, in mm. One
+drawn elsewhere (a board where its program put it) is `placed` first, turned and moved as it is.
 Four questions, each answered on the exact solids and, where a point or a hole is meant, again on
 their mesh: is it one sound part; does it stay inside its space; does it weigh no more than it may;
 and is every interface there, with a hole for every screw and material where two parts meet. Slots
@@ -20,8 +21,8 @@ import numpy as np
 import trimesh
 
 from . import kernel
-from .sketch import (MESH_SLACK, REACH, SketchError, _copies, _frame, _interface, _location, _mesh_distance, _solid,
-                     _solid_distance, _vec, density_of, mass_of)
+from .sketch import (MESH_SLACK, REACH, SketchError, _copies, _interface, _location, _mesh_distance, _solid,
+                     _solid_distance, density_of, mass_of, placement)
 from .verify import _closed
 
 OFF_CENTRE = 0.25  # mm a hole may sit beside its place: a screw still goes through its clearance
@@ -43,6 +44,13 @@ def read_part(path: str):
     if len(solids) > MAX_SOLIDS:
         raise SketchError(f"The file has {len(solids)} solids; a part of a slot has at most {MAX_SOLIDS}.")
     return solids[0] if len(solids) == 1 else Compound(children=solids)
+
+
+def placed(shape, place: dict):
+    """The same part put where it belongs in its slot: `at` is where the origin of its file goes."""
+    if not isinstance(place, dict) or set(place) - {"at", "axis", "turn"}:
+        raise SketchError("place takes at [x, y, z], axis [x, y, z] and turn (degrees).")
+    return shape.moved(_location(placement(place, "place")))
 
 
 def on_bench(scene: dict, files: list[dict]) -> list[str]:
@@ -72,9 +80,7 @@ def on_bench(scene: dict, files: list[dict]) -> list[str]:
 
 
 def _place(slot: dict, where: str) -> list[np.ndarray]:
-    own = np.eye(4)
-    own[:3, :3] = _frame(_vec(slot.get("axis", [0, 0, 1]), 3, f"{where}: axis"), float(slot.get("turn", 0))).T
-    own[:3, 3] = _vec(slot.get("at", [0, 0, 0]), 3, f"{where}: at")
+    own = placement(slot, where)
     return [m @ own for m in _copies(slot, where)]
 
 
@@ -82,16 +88,29 @@ def _outside(part, space) -> float:
     return kernel.volume(part) - sum(kernel.common_volume(x, space) for x in part.solids())
 
 
+def _sticking(part, space) -> str:
+    """The biggest piece of a part that lies outside its space: how big, and where."""
+    try:
+        out = [x for s in part.solids() for x in (s - space).solids()]
+        a, b = kernel.Kind(max(out, key=kernel.volume)).box(np.eye(4))
+    except Exception:  # noqa: BLE001 — a boolean the kernel gives up on: the volume was said already
+        return ""
+    return f' {"The biggest piece" if len(out) > 1 else "It"} is {" × ".join(f"{x:.1f}" for x in b - a)} mm, from {_spot(a)} to {_spot(b)} in the slot\'s own frame.'
+
+
 def _spot(p) -> str:
     return "[" + ", ".join(f"{round(float(x), 1) + 0.0:.1f}" for x in p) + "]"
 
 
-def _gap(solid) -> np.ndarray | None:
-    """Where the surface of a solid does not close: a point there, or None."""
+def _gap(solid, touching: bool = False) -> np.ndarray | None:
+    """
+    Where the surface of a solid does not close: a point there, or None. Where two of its faces only
+    just touch it does close, but such a wall cannot be made: that counts too unless `touching`.
+    """
     v, t, _ = kernel.tessellate(solid, linear=0.05)
     m = _closed(trimesh.Trimesh(vertices=v, faces=t, process=False))
     edges, n = np.unique(m.edges_sorted, axis=0, return_counts=True)
-    odd = edges[n != 2]
+    odd = edges[n % 2 == 1] if touching else edges[n != 2]
     return None if not len(odd) else m.vertices[odd[0]].mean(axis=0)
 
 
@@ -152,7 +171,10 @@ def fit(sketch: dict, slot_id: str, shape) -> dict:
     broken = sum(not kernel.is_valid(x) for x in solids)
     volume, by_mesh = kernel.volume(shape), kernel._mesh_props(part.v, part.t)[0]
     apart = abs(volume - by_mesh) > 0.02 * volume + 1
-    gap = next((g for g in map(_gap, solids) if g is not None), None)
+    # The small things on a part of several solids are bought (a plug on a board): their models only
+    # have to be closed. The biggest one is what somebody makes.
+    big = max(solids, key=kernel.volume)
+    gap = next((g for g in (_gap(x, x is not big) for x in solids) if g is not None), None)
     say("sound", "It is a sound solid", not broken and not apart and gap is None,
         f"{broken} of {len(solids)} solids are broken." if broken else
         f"Its volume is {volume / 1000:.3f} cm³ on the solid but {by_mesh / 1000:.3f} on its mesh." if apart else
@@ -160,20 +182,31 @@ def fit(sketch: dict, slot_id: str, shape) -> dict:
         f"{len(solids)} solid{'s' * (len(solids) != 1)}, {volume / 1000:.3f} cm³.")
 
     left = _outside(shape, space)
-    far, spot = 0.0, None
+    far = 0.0
     for p in part.v[np.unique(part.t)] if len(part.v) <= 4000 else part.v[:: len(part.v) // 4000 + 1]:
         if left <= 1e-6 * volume:
             break
         d = _solid_distance(space, p)
-        if d > far:
-            far, spot = d, p
+        far = max(far, d)
     inside = left <= max(1.0, 1e-4 * volume) and far <= 0.05
-    detail = "Nothing sticks out."
+    own, room = kernel.Kind(shape).box(np.eye(4)), kernel.Kind(space).box(np.eye(4))
+    short = [f"{a:.1f} of {b:.1f} mm along {n}" for n, a, b in zip("xyz", own[1] - own[0], room[1] - room[0]) if b - a > max(1.0, 0.05 * b)]
+    detail = "Nothing sticks out." + (f' It is smaller than its space: {", ".join(short)}.' if short else "")
     if not inside:
-        detail = f"{left / 1000:.3f} cm³ is outside its space" + (f", by up to {far:.1f} mm at {_spot(spot)} (in the slot's own frame)." if spot is not None else ".")
+        detail = f"{left / 1000:.3f} cm³ is outside its space" + (f", by up to {far:.1f} mm." if far > 0.05 else ", where something was cut out of it.")
+        detail += _sticking(shape, space)
         back = shape.moved(_location(np.linalg.inv(places[0])))
         if _outside(back, space) <= max(1.0, 1e-4 * volume):
             detail += " It is drawn at its place in the whole: draw it about its own axis from z = 0, as the slot's shape is."
+        else:
+            # Drawn somewhere else altogether: would it belong here if it were only moved?
+            a, b = own, room
+            mid = (b[0] + b[1] - a[0] - a[1]) / 2
+            for z in (b[0][2] - a[0][2], mid[2], b[1][2] - a[1][2], 0.0):
+                by = [round(float(x), 3) + 0.0 for x in (mid[0], mid[1], z)]
+                if _outside(placed(shape, {"at": by}), space) <= max(1.0, 1e-4 * volume):
+                    detail += f" The part itself has room: hand it in with place {{\"at\": {by}}} if that is where it belongs."
+                    break
     say("inside", "It stays in its space", inside, detail)
 
     most, rho = slot.get("max_mass_g"), density_of(slot)

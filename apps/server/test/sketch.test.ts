@@ -99,13 +99,16 @@ const runner = {
       real: Record<string, string>;
       fit: string[];
       draw: string;
+      place?: Record<string, object>;
     };
     const fits = Object.fromEntries(
       job.fit.map((slot) => {
         const h = Number(data.slots.find((s) => s.id === slot)?.h);
         const ok = !read(job.real[slot] ?? '').includes('big') && h >= 100;
         const inside = { id: 'inside', title: 'It stays in its space', ok };
-        const detail = ok ? 'Nothing sticks out.' : 'It sticks out by 3.0 mm.';
+        const detail = ok
+          ? 'Nothing sticks out. It is smaller than its space: 9 of 10 mm along x.'
+          : 'It sticks out by 3.0 mm.';
         return [slot, { ok, mass_g: 90, checks: [{ ...inside, detail }] }];
       }),
     );
@@ -118,20 +121,23 @@ const runner = {
     const refused = data.slots.find((s) => s.refuse);
     const names =
       refused || !draw ? [] : ['scene.json', 'checks.json', 'model.glb', 'model.step', 'x.txt'];
+    if (job.place) names.push('placed.step');
     for (const n of names)
       await writeFile(
         join(dir, n),
-        n === 'scene.json'
-          ? JSON.stringify({
-              sketch: {
-                slots: data.slots.map((s) => ({
-                  id: s.id,
-                  builder: s.builder,
-                  state: s.id in job.real ? 'real' : 'sketch',
-                })),
-              },
-            })
-          : `{"${n}": ${data.slots.length}}`,
+        n === 'placed.step'
+          ? `moved by ${JSON.stringify(job.place)}`
+          : n === 'scene.json'
+            ? JSON.stringify({
+                sketch: {
+                  slots: data.slots.map((s) => ({
+                    id: s.id,
+                    builder: s.builder,
+                    state: s.id in job.real ? 'real' : 'sketch',
+                  })),
+                },
+              })
+            : `{"${n}": ${data.slots.length}}`,
       );
     return {
       status: refused ? 'failed' : 'succeeded',
@@ -561,10 +567,18 @@ describe('the sketch of a room (database)', () => {
     }>().sketch.slots;
     return Object.fromEntries(all.map((s) => [s.id, s]));
   };
-  const hand = (bot: string, slot: string, file: string, task = '', told: string[] = []) =>
+  const hand = (
+    bot: string,
+    slot: string,
+    file: string,
+    task = '',
+    told: string[] = [],
+    place?: object,
+  ) =>
     sketchTool(board, ctx(bot, told), 'submit_part', {
       slot,
       file,
+      place,
       proofs: task ? [{ id: 'burst', task }] : [],
     });
 
@@ -587,7 +601,7 @@ describe('the sketch of a room (database)', () => {
     const told: string[] = [];
     const out = await hand('Ada', 'tank', 'v2', 'aaaaaaaa', told);
     expect(out?.isError).toBeUndefined();
-    expect(told[0]).toContain('1 of 3 parts are real now');
+    expect(told[0]).toContain('1 of 3 parts are real now. It is smaller than its space: 9 of 10');
     expect((await slots()).tank).toMatchObject({
       state: 'real',
       progress: { passed: 2, total: 2 },
@@ -612,6 +626,17 @@ describe('the sketch of a room (database)', () => {
     expect(third?.handoff).toEqual(['reality']);
     expect(told[0]).toContain('went back 3 times in a row. @Reality');
     expect((await slots()).engine?.state).toBe('working');
+  });
+
+  it('leaves a real part in when the lead sends its slot again as it was', async () => {
+    await sketchTool(board, ctx('Reality'), 'write_sketch', {
+      slots: [
+        { id: 'tank', proofs: [Object.fromEntries(Object.entries(BURST).reverse())] },
+        { id: 'fin', max_mass_g: 445 },
+      ],
+      why: 'the fin only',
+    });
+    expect(await state()).toMatchObject({ status: 'approved', real: 1 });
   });
 
   it('takes a real part out when its slot changes, once that change is approved', async () => {
@@ -639,7 +664,15 @@ describe('the sketch of a room (database)', () => {
       progress: { status: 'outdated' },
     });
     expect((await state()).real).toBe(0);
-    expect((await hand('Ada', 'tank', 'v4', 'cccccccc'))?.isError).toBeUndefined();
+    // Drawn about another origin: judged as it was handed in, kept where it belongs.
+    expect((await hand('Ada', 'tank', 'v4', 'cccccccc', [], { by: 1 }))?.text).toContain(
+      'place is',
+    );
+    const at = { at: [-125, 115, 0] };
+    expect((await hand('Ada', 'tank', 'v4', 'cccccccc', [], at))?.isError).toBeUndefined();
+    const { n } = (await board.parts(chatId)).get('tank')!;
+    const kept = join((board as never as { deps: { dir: string } }).deps.dir, chatId, 'parts/tank');
+    expect(readFileSync(join(kept, `${n}.step`), 'utf8')).toContain('[-125,115,0]');
     expect((await state()).real).toBe(1);
   });
 

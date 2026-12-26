@@ -1122,7 +1122,9 @@ except Exception as e:
     say("The schematic could not be drawn: %s" % e)
 say("Schematic drawn")
 if P.get("step_model", True):
-    cli("pcb", "export", "step", "--subst-models", "--output", "/output/board.step", BOARD_FILE, timeout=300)
+    # About the middle of the outline, on the underside of the board, as a slot of a sketch is drawn.
+    _mid = pcbnew.LoadBoard(BOARD_FILE).GetBoardEdgesBoundingBox().GetCenter()
+    cli("pcb", "export", "step", "--subst-models", "--user-origin", "%.4fx%.4fmm" % (pcbnew.ToMM(_mid.x), pcbnew.ToMM(_mid.y)), "--output", "/output/board.step", BOARD_FILE, timeout=300)
 
 say("STEP model written")
 rows = []

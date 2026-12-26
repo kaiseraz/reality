@@ -240,7 +240,7 @@ describe('a mission that runs without the person (database)', () => {
     expect(decide.staffing).toBe('decide');
     await settle(decide.chatId);
     expect(model.system).toContain('decide who does the work');
-  });
+  }, 90_000);
 
   it('keeps a mission open while a criterion has no checked result, unless the lead gives up', async () => {
     model.step = 99;

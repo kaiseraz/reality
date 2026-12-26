@@ -28,6 +28,10 @@ z = 0 upwards, put with that point on `at` and Z along `axis`:
     pipe      path [[x, y, z], …], d, bore?
     profile   points [[r, z], …]          any turned shape
 
+Any of them takes `add` and `cut`, lists of further shapes with a place of their own (at, axis, turn)
+in the same frame: a case with posts for its board and an opening for a plug is a box with a wall,
+four cylinders added and a box cut out. What is cut out is not the part's to fill.
+
 `ring` {n, start?, center?} makes n copies turned about the assembly's Z axis, `row` {n, step} n
 copies in a line. `in` puts a slot inside another: that one is then divided, its own shape is the
 space all of them must stay in, and only the slots inside it are built.
@@ -58,6 +62,7 @@ KINDS = {"bolts": "screws", "thread": "thread", "fit": "fit", "glue": "glued", "
          "pipe": "pipe", "cable": "cable", "bearing": "bearing"}
 STATES = ("sketch", "working", "real")
 MAX_SLOTS, MAX_SOLIDS, MAX_INTERFACES = 300, 600, 600
+MAX_PIECES = 60  # added to or cut out of one shape
 REACH = 0.5  # mm a slot may miss its interface by
 MESH_SLACK = 0.5  # mm more on the mesh, whose triangles cut the corners of round walls
 HEAVIEST = 22.6  # g/cm³, osmium: nothing that fits a space weighs more
@@ -181,7 +186,36 @@ def _tidy(pts) -> list[tuple]:
 
 
 def _solid(s: dict, where: str):
-    """The exact solid of a shape, about its own Z axis, and its outline if it is turned."""
+    """The exact solid of a shape with what is added to it and cut out of it; its outline if it is only turned."""
+    solid, outline = _basic(s, where)
+    more = [(op, k, x) for op in ("add", "cut") for k, x in enumerate(s.get(op) or [], 1)]
+    if not more:
+        return solid, outline
+    if len(more) > MAX_PIECES:
+        raise SketchError(f"{where}: a shape takes at most {MAX_PIECES} pieces to add and cut.")
+    for op, k, x in more:
+        here = f"{where}: {op} {k}"
+        if not isinstance(x, dict) or x.get("add") or x.get("cut"):
+            raise SketchError(f"{here} is a plain shape with a place, not one made of others.")
+        piece = _basic(x, here)[0].moved(_location(placement(x, here)))
+        solid = solid + piece if op == "add" else solid - piece
+    left = list(solid.solids())
+    if len(left) != 1:
+        raise SketchError(f"{where}: the shape falls into {len(left)} pieces; what is added has to overlap the rest." if left
+                          else f"{where}: nothing is left of the shape.")
+    return left[0], None
+
+
+def placement(s: dict, where: str) -> np.ndarray:
+    """Where `at`, `axis` and `turn` put a thing drawn about its own Z axis from z = 0."""
+    m = np.eye(4)
+    m[:3, :3] = _frame(_vec(s.get("axis", [0, 0, 1]), 3, f"{where}: axis"), float(s.get("turn", 0))).T
+    m[:3, 3] = _vec(s.get("at", [0, 0, 0]), 3, f"{where}: at")
+    return m
+
+
+def _basic(s: dict, where: str):
+    """One plain shape, about its own Z axis, and its outline if it is turned."""
     from build123d import Axis, Box, Cylinder, Plane, Polygon, Pos, extrude, revolve
 
     if not isinstance(s, dict) or s.get("type") not in SHAPES:
@@ -383,7 +417,7 @@ def _drawn(solid, outline, shape: dict, whole: float) -> dict:
     """The mesh a slot is shown with: even triangles, coarse enough to read, points in its own place."""
     if outline is not None:
         v, t = _turned_mesh(outline, whole)
-    elif shape["type"] == "pipe":
+    elif shape["type"] == "pipe" and not (shape.get("add") or shape.get("cut")):
         d = float(shape["d"])
         path = [tuple(map(float, x)) for x in shape["path"]]
         v, t = _piped_mesh(path, d, float(shape.get("bore", 0.75 * d)), _bend(path, d, ""), whole)
@@ -592,9 +626,7 @@ def build(sketch: dict, real: dict | None = None) -> Bench:
             raise
         except Exception as e:  # noqa: BLE001 — the kernel's own words help nobody here
             raise SketchError(f"{where}: this shape cannot be drawn ({type(e).__name__}); check its numbers.") from e
-        own = np.eye(4)
-        own[:3, :3] = _frame(_vec(s.get("axis", [0, 0, 1]), 3, f"{where}: axis"), float(s.get("turn", 0))).T
-        own[:3, 3] = _vec(s.get("at", [0, 0, 0]), 3, f"{where}: at")
+        own = placement(s, where)
         places = [m @ own for m in _copies(s, where)]
         if sid in divided:
             if len(places) > 1:

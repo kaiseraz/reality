@@ -88,6 +88,8 @@ describe.skipIf(!hasImage)('a board file from any program (database, KiCad)', ()
       pins_compared: 6,
       board_width_mm: 25,
       board_height_mm: 13,
+      // What goes into a housing comes with it.
+      step_model: true,
     });
     expect(check?.status, check?.detail).toBe('passed');
   }, 300_000);

@@ -1545,7 +1545,7 @@ export async function runTool(
           await deps.store.addRun(chat.id, task.id, bot.id);
           await deps.tasks.start(task.id);
           return {
-            text: `Started check ${task.id} of ${path}. The checked result will appear in this chat. Do not state results before it does.`,
+            text: `Started check ${task.id} of ${path}. The checked result will appear in this chat. Do not state results before it does. If the board goes into a slot of the sketch, hand it in with submit_part and this task's id.`,
           };
         } catch (err) {
           if (err instanceof ComputerError) return { text: err.message, isError: true };

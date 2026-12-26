@@ -9,7 +9,7 @@ import jsonschema
 import pytest
 from build123d import Box, Compound, Cylinder, Pos, export_step
 
-from provebench.fit import fit, read_part
+from provebench.fit import fit, placed, read_part
 from provebench.sketch import SketchError, build, summary_of
 from provebench.standard import circle_points
 
@@ -150,3 +150,73 @@ def test_a_file_counts_as_on_the_bench_only_when_its_part_lies_there(tmp_path):
     b = Bench("Another")
     b.add("f", flange(holes=11))
     assert on_bench(b.save(str(tmp_path / "b")), files) == []
+
+
+# A printed case with four posts for its board and an opening for the plug; the board with a header through it.
+POSTS = [(21, 11), (-21, 11), (21, -11), (-21, -11)]
+BOX = {
+    "title": "Box",
+    "slots": [
+        {"id": "case", "name": "Case", "material": "abs", "max_mass_g": 40,
+         "shape": {"type": "box", "size": [56, 36, 18], "wall": 2,
+                   "add": [{"type": "cylinder", "d": 6, "h": 5, "at": [x, y, 1]} for x, y in POSTS],
+                   "cut": [{"type": "box", "size": [4, 12, 7], "at": [-27, 0, 6]}]}},
+        {"id": "board", "name": "Board", "density_g_cm3": 2, "max_mass_g": 20, "at": [0, 0, 6],
+         "shape": {"type": "plate", "outline": [[-25, -15], [25, -15], [25, 15], [-25, 15]], "h": 1.6,
+                   "add": [{"type": "box", "size": [50, 14, 9], "at": [0, 0, 1.6]}, {"type": "box", "size": [4, 10, 3], "at": [10, 0, -3]}]}},
+    ],
+    "interfaces": [{"id": "screws", "kind": "bolts", "between": ["case", "board"], "at": [0, 0, 6], "points": [list(p) for p in POSTS], "size": "M2.5"}],
+}
+
+
+def case(opening=True, bore=1.05):
+    body = Pos(0, 0, 9) * Box(56, 36, 18) - Pos(0, 0, 11) * Box(52, 32, 18)
+    for x, y in POSTS:
+        body = body + Pos(x, y, 3.5) * Cylinder(3, 5) - Pos(x, y, 4.5) * Cylinder(bore, 3)
+    return body - Pos(-27, 0, 9.5) * Box(4, 12, 7) if opening else body
+
+
+def board(shift=0.0):
+    """As a layout program leaves it: about a corner of its page, y downwards, a header through it."""
+    body = Pos(0, 0, 0.8) * Box(50, 30, 1.6)
+    for k, (x, y) in enumerate(POSTS):
+        body -= Pos(x + shift * (k == 0), y, 0.8) * Cylinder(1.35, 3)
+    # The model of a bought plug, two of whose blocks meet in one edge.
+    plug = Pos(-20, 0, 3) * Box(4, 4, 2) + Pos(-16, 4, 3) * Box(4, 4, 2)
+    return Pos(125, -115, 0) * Compound(children=[*body.solids(), *plug.solids(), *(Pos(10, 0, 3) * Box(2, 8, 11)).solids()])
+
+
+def test_a_space_with_posts_and_an_opening_is_drawn_and_kept():
+    got = summary_of(_scene(BOX))
+    assert got["checks_failed"] == 0, got["failed"]
+    assert fit(BOX, "case", case())["ok"], bad(fit(BOX, "case", case()))
+    shut = bad(fit(BOX, "case", case(opening=False)))["inside"]
+    assert "cut out of it" in shut and "2.0 × 12.0 × 7.0 mm" in shut, shut
+    assert "short" not in shut and "44.0 of 56.0 mm along x" in fit(BOX, "case", case() & Pos(0, 0, 9) * Box(44, 40, 20))["checks"][1]["detail"]
+    s = copy.deepcopy(BOX)
+    s["slots"][0]["shape"]["add"][0]["at"] = [100, 0, 0]
+    with pytest.raises(SketchError, match="2 pieces"):
+        build(s)
+    s["slots"][0]["shape"]["add"] = [{"type": "box", "size": [5, 5, 5], "add": [{"type": "box", "size": [1, 1, 1]}]}]
+    with pytest.raises(SketchError, match="plain shape"):
+        build(s)
+
+
+def _scene(sketch, real=None):
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        return build(sketch, real).save(d)
+
+
+def test_a_board_goes_in_as_its_program_drew_it():
+    lost = bad(fit(BOX, "board", board()))
+    assert '"at": [-125.0, 115.0' in lost["inside"], lost
+    there = placed(board(), {"at": [-125, 115, 0]})
+    assert fit(BOX, "board", there)["ok"], bad(fit(BOX, "board", there))
+    off = bad(fit(BOX, "board", placed(board(1), {"at": [-125, 115, 0]})))
+    assert list(off) == ["joint_screws"] and "1.0 mm off" in off["joint_screws"]
+    after = summary_of(_scene(BOX, {"board": there, "case": case()}))
+    assert after["checks_failed"] == 0, after["failed"]
+    with pytest.raises(SketchError):
+        placed(board(), {"by": 3})

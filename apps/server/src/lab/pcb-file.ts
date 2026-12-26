@@ -84,6 +84,18 @@ shutil.copy("/tmp/in/board.kicad_pcb", "/output/board.kicad_pcb")
 json.dump(report, open("/output/kicad_drc.json", "w"))
 jobs = [(n, subprocess.Popen(["kicad-cli", "pcb", "render", "--side", side, "--quality", "basic", "--width", "1600", "--height", "1200", "--background", "transparent", "--output", "/output/" + n, path],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)) for n, side in (("render_top.png", "top"), ("render_bottom.png", "bottom"))]
+# The board as a solid with its parts on it, made from the very file that is judged here: what goes
+# into a housing. Its origin is the middle of the outline, on the underside of the board.
+box = b.GetBoardEdgesBoundingBox(); mid = box.GetCenter()
+subprocess.run(["kicad-cli", "pcb", "export", "step", "--force", "--subst-models", "--user-origin", "%.4fx%.4fmm" % (pcbnew.ToMM(mid.x), pcbnew.ToMM(mid.y)),
+                "--output", "/output/board.step", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
+def modelled(f):
+    # Only a model that is there takes up room in the STEP; what has none would seem to be flat.
+    for m in f.Models():
+        name = re.sub(r"\$\{KICAD\d*_3DMODEL_DIR\}|\$\{KISYS3DMOD\}", os.environ.get("KICAD9_3DMODEL_DIR", "/usr/share/kicad/3dmodels"), m.m_Filename)
+        if any(os.path.exists(os.path.splitext(name)[0] + e) for e in (".step", ".stp", ".STEP")): return True
+    return False
+flat = sorted(f.GetReference() for f in b.GetFootprints() if any(p.GetNumber() for p in f.Pads()) and not modelled(f))
 for n, job in jobs:
     try: job.wait(timeout=180)
     except subprocess.TimeoutExpired: job.kill()
@@ -97,6 +109,7 @@ summary({
     "tracks": len(tracks), "vias": len(vias), "track_length_mm": round(sum(pcbnew.ToMM(t.GetLength()) for t in tracks), 2),
     "drc_violations": len(errors), "drc_kinds": sorted({e.get("type", "") for e in errors}), "circuit_mismatches": wrong[:20],
     "pins_compared": len(want), "copper_layers": b.GetCopperLayerCount(), "electrical": {"covered": False}, "design_ok": ok,
+    "step_model": os.path.exists("/output/board.step"), "parts_without_model": len(flat), "without_model": flat[:20],
 })
 print("Board file: %d design-rule errors, %d open connections, %d of %d pins differ from the circuit, %.1f x %.1f mm: %s." % (len(errors), len(unconnected), len(wrong), len(want), W, H, "OK" if ok else "needs rework"))
 `;
@@ -140,7 +153,7 @@ export const BOARD_FILE_ENGINE: LabEngine = {
   domain: 'electronics',
   title: 'Board file checked',
   description:
-    'Judges a finished KiCad board file, whatever program made it: zones filled again, KiCad\x27s own design-rule check with the rules given, every pin compared with the circuit it is meant to be. The tool recheck_board fills this in from the bot computer; use that tool. Not covered: whether the circuit works.',
+    'Judges a finished KiCad board file, whatever program made it: zones filled again, KiCad\x27s own design-rule check with the rules given, every pin compared with the circuit it is meant to be. Writes board.step, the board with its parts as solids about the middle of its underside, and names the parts that have no 3D model. The tool recheck_board fills this in from the bot computer; use that tool. Not covered: whether the circuit works.',
   params: z
     .object({
       board_kicad: z.string().min(10).max(8_000_000),
