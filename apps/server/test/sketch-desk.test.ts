@@ -58,7 +58,10 @@ describe('the sketch on the desktop of its lead', () => {
     on = false;
     busy = true;
     await desk.changed(CHAT, 'drawn');
-    expect(done).toEqual(['on', 'model.glb', 'scene.json', 'live {"rev":1}', OPEN]);
+    expect(done[0]).toBe('on');
+    // These two are copied side by side, in any order.
+    expect(done.slice(1, 3).sort()).toEqual(['model.glb', 'scene.json']);
+    expect(done.slice(3)).toEqual(['live {"rev":1}', OPEN]);
   });
 
   it('wakes nothing for a part, and catches up when the computer comes on', async () => {

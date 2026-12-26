@@ -160,6 +160,11 @@ export const LEAD_TOOLS: ToolSpec[] = [
           description:
             'True for the researchers who find out what is known before you draw the sketch, as many as the thing has fields that have little to do with each other: one for a sensor in a case, about two for a drone, about four for a rocket. Each looks into one field (real things of this kind with their figures; what drives the design; what can hurt someone and what the law asks); the last, after the others, confirms their numbers in other sources and writes the dossier. Reality sets their checks.',
         },
+        no_sketch: {
+          type: 'string',
+          description:
+            'Only when several engineers work here but nothing of theirs is put together into one thing (software, separate parts, calculations): why no sketch is needed, in one sentence. The person reads it on the card. A device, machine or vehicle always needs its sketch.',
+        },
         members: {
           type: 'array',
           items: obj(
@@ -431,6 +436,26 @@ export async function teamTool(
             isError: true,
           };
         }
+        // Several who build make one thing: without a sketch nobody knows whose part goes where.
+        // Only the lead can tell that their work is not put together, and it says so to the person.
+        const apart = str(input.no_sketch, 150).trim();
+        const builders = new Set(
+          [...ctx.team, ...parsed.data.members]
+            .filter((m) => m.role === 'engineer')
+            .map((m) => m.name.trim().toLowerCase()),
+        );
+        if (
+          deps.sketch &&
+          !sketch &&
+          builders.size > 1 &&
+          parsed.data.members.some((m) => m.role === 'engineer') &&
+          !realJob(apart)
+        ) {
+          return {
+            text: `Several engineers build here and there is no sketch, so nobody knows whose part goes where. ${deps.computers && research === 'none' ? 'First the research (propose_team with before_sketch true, researchers only), then write_sketch and propose_sketch' : 'First write_sketch and propose_sketch'}; propose who builds once it is approved. Only when their work is never put together into one thing (software, separate parts), propose again with no_sketch and the reason.`,
+            isError: true,
+          };
+        }
         // The person is here: nobody builds before the brief says what it is for and when it is
         // done. In a mission the person is away and its criteria are the brief.
         // The one the person confirmed with the researchers holds for those who build as well.
@@ -524,7 +549,17 @@ export async function teamTool(
           kind: 'team',
           goal: parsed.data.goal,
           members,
-          ...(brief?.success ? { brief: brief.data } : {}),
+          ...(brief?.success
+            ? {
+                brief:
+                  apart && !sketch
+                    ? {
+                        ...brief.data,
+                        assumptions: [`No sketch: ${apart}`, ...brief.data.assumptions.slice(0, 9)],
+                      }
+                    : brief.data,
+              }
+            : {}),
           status: 'open',
         });
         return {

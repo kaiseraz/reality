@@ -129,6 +129,8 @@ describe('a team that builds researches first', () => {
     input: Record<string, unknown>,
     state: ResearchState = 'none',
     messages: unknown[] = [],
+    sketch?: { version: number; status: string } | null,
+    room: Partial<BotView>[] = [],
   ) => {
     const cards: { members?: TeamMember[]; brief?: unknown }[] = [];
     const deps = {
@@ -139,13 +141,14 @@ describe('a team that builds researches first', () => {
       },
       computers: {} as BotComputers,
       research: async () => state,
+      ...(sketch === undefined ? {} : { sketch: async () => sketch }),
     } as unknown as TeamToolDeps;
     const out = await teamTool(
       deps,
       {
         chat: { id: 'chat-1', ownerId: null } as Chat,
         bot: { id: 'lead', name: 'Reality', isMain: true } as BotView,
-        team: [],
+        team: room as BotView[],
       },
       'propose_team',
       { goal: 'Build me a rocket', ...input },
@@ -176,6 +179,27 @@ describe('a team that builds researches first', () => {
     // A team that built something before is another job, with a brief of its own.
     const other = await propose(build, 'done', hired('engineer'));
     expect(other.out?.text).toContain('First the project brief');
+  });
+
+  it('lets several build one thing only to an approved sketch', async () => {
+    const two = { members: [job('Ada', 'engineer'), job('Ben', 'engineer')], brief: BRIEF };
+    const one = { members: [job('Ada', 'engineer')], brief: BRIEF };
+    const text = async (...a: Parameters<typeof propose>) => (await propose(...a)).out?.text;
+    expect(await text(two, 'none', [], null)).toContain('First the research');
+    expect(await text(two, 'done', [], null)).toContain('First write_sketch and propose_sketch');
+    expect(await text(two, 'done', [], { version: 1, status: 'draft' })).toContain('is not');
+    expect(await text(two, 'done', [], { version: 1, status: 'approved' })).toContain('Proposed');
+    // One after the other is several as well; one alone, or the same one again, is not.
+    const ben = { id: 'b', name: 'Ben', role: 'engineer' as const };
+    expect(await text(one, 'done', [], null, [ben])).toContain('no sketch');
+    expect(await text(one, 'done', [], null, [{ ...ben, name: 'ada' }])).toContain('Proposed');
+    expect(await text(one, 'done', [], null)).toContain('Proposed');
+    // Work that is never put together needs none, and the person reads why.
+    expect(await text({ ...two, no_sketch: 'none' }, 'done', [], null)).toContain('no sketch');
+    const apart = await propose({ ...two, no_sketch: 'Two separate scripts' }, 'done', [], null);
+    expect(apart.cards[0]?.brief).toMatchObject({
+      assumptions: ['No sketch: Two separate scripts'],
+    });
   });
 
   it('puts the researcher on the card when the lead proposes engineers only', async () => {
