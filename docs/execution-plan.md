@@ -461,7 +461,7 @@ mates solver, no sheet-metal or surfaces.
 
 ### Circuit boards (done)
 
-`pcb_design` takes parts (footprints), nets and rules and returns a placed, routed two-layer board.
+`pcb_classic` (kept as a demo; a bot chooses its own board program, see `lab/pcb-file.ts`) takes parts (footprints), nets and rules and returns a placed, routed two-layer board.
 
 - **Footprints.** Chip parts 0402 to 1206, SOIC, TSSOP, SOT-23, DIP, pin headers, mounting
   holes, test points, or any footprint given as pads.

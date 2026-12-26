@@ -253,7 +253,7 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'run_simulation',
     description:
-      'Runs a lab engine you chose with choose_tools, as a verified Reality task (the bench, engine provebench, measures what any program made and needs no choosing). There are engines for photonics (thin_film, ring_resonator, stack_tolerance), quantum (quantum_circuit), chemistry (molecule, needs RDKit which Reality acquires automatically), materials (fcc_crystal), CAD (turbofan; cad_model for CAD code; design_assembly to design any mechanical assembly from a spec of assemblies, parts, features, patterns, constraints and requirements, which is built part by part and checked for clashes, mass and fit) electronics (pcb_design: parts, footprints and nets in; a two-layer board out, built in KiCad 9 with library footprints, routed by Freerouting, pours filled, Gerbers, STEP and photo-real renders, judged again independently by the rule check of KiCad itself; pcb_classic: the ready motor controller preset) and aerospace: rocket_engine (equilibrium chemistry, Isp, sizing, nozzle contour; needs Cantera), launch_vehicle (staging), ascent_trajectory (flies it to orbit), rocket_tanks (tank structure) and rocket_cad (the whole vehicle as CAD). They can be chained: the engine gives Isp and thrust for staging, staging gives masses for the ascent and tanks, all of it sizes the CAD. The plan runs automatically; an independent check recomputes the claims; the result appears in this chat. Call list_engines with the engine name for its full parameter schema.',
+      'Runs a lab engine you chose with choose_tools, as a verified Reality task (the bench, engine provebench, measures what any program made and needs no choosing). There are engines for photonics (thin_film, ring_resonator, stack_tolerance), quantum (quantum_circuit), chemistry (molecule, needs RDKit which Reality acquires automatically), materials (fcc_crystal), CAD (turbofan; cad_model for CAD code; design_assembly to design any mechanical assembly from a spec of assemblies, parts, features, patterns, constraints and requirements, which is built part by part and checked for clashes, mass and fit) electronics (pcb_classic: the ready motor controller to show; a board of your own comes from a program you choose and is judged with recheck_board) and aerospace: rocket_engine (equilibrium chemistry, Isp, sizing, nozzle contour; needs Cantera), launch_vehicle (staging), ascent_trajectory (flies it to orbit), rocket_tanks (tank structure) and rocket_cad (the whole vehicle as CAD). They can be chained: the engine gives Isp and thrust for staging, staging gives masses for the ascent and tanks, all of it sizes the CAD. The plan runs automatically; an independent check recomputes the claims; the result appears in this chat. Call list_engines with the engine name for its full parameter schema.',
     input_schema: obj(
       {
         engine: { type: 'string', enum: LAB_ENGINES.map((e) => e.name) },
@@ -558,7 +558,7 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'open_lab_result',
     description:
-      'Sends the result of a lab simulation to your own computer and opens it in the real program so the user watches it live: a board from pcb_design opens in KiCad (first as it stood after placement, with the ratsnest of what is still to connect, then routed), an assembly from turbofan, design_assembly or rocket_cad opens in FreeCAD. A lab bench (provebench) result opens in Provebench, or its model.step in FreeCAD with app "freecad". The files land in ~/workspace/lab-<first 8 characters of the task id>/. Give the task id from the lab result. A finished simulation already shows up on a running computer by itself; use this to start the computer and show it, or to show it again. Showing it again replaces the files in that folder, so a hand edit is lost: use recheck_board first.',
+      'Sends the result of a lab simulation to your own computer and opens it in the real program so the user watches it live: a board opens in KiCad, an assembly from turbofan, design_assembly or rocket_cad opens in FreeCAD. A lab bench (provebench) result opens in Provebench, or its model.step in FreeCAD with app "freecad". The files land in ~/workspace/lab-<first 8 characters of the task id>/. Give the task id from the lab result. A finished simulation already shows up on a running computer by itself; use this to start the computer and show it, or to show it again. Showing it again replaces the files in that folder, so a hand edit is lost: use recheck_board first.',
     input_schema: obj(
       {
         task_id: { type: 'string' },
@@ -592,14 +592,14 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'recheck_board',
     description:
-      'Checks a KiCad board file on your computer, whatever made it. A board you made in a program you chose yourself: give its path and nets, the circuit it is meant to be, pin by pin, from your schematic and never read back from the board file; KiCad judges it with its zones filled and every pin is compared. A board from pcb_design that was changed by hand (by you or the user who took over): give the task id; that reads the saved file and runs the independent check on it, including whether any pad moved to another net compared with the design. Save first in KiCad (ctrl+s). Give the task id of the pcb_design result and, if the file is somewhere else, its path. The checked result appears in the chat. A hand-changed board counts only after this.',
+      'Checks a KiCad board file on your computer, whatever made it. Give its path and nets, the circuit it is meant to be, pin by pin, from your schematic and never read back from the board file; and rails, what each supply carries. The board is judged with its zones filled, every pin is compared, and the parts are held to their datasheets (a chip it has no rules for is named as not judged: propose_chip_rules teaches it). A program that does not write .kicad_pcb: export or convert to it. A board the lab made that was changed by hand (by you or the user who took over): save it and give the task id of the lab result instead, and the path if the file is somewhere else; that also says whether any pad moved to another net. The checked result appears in the chat. A hand-changed board counts only after this.',
     input_schema: obj(
       {
-        task_id: { type: 'string', description: 'Only for a changed board from pcb_design.' },
+        task_id: { type: 'string', description: 'Only for a changed board that the lab made.' },
         path: { type: 'string', description: 'The .kicad_pcb file on your computer.' },
         nets: {
           type: 'array',
-          description: 'For a board of your own: the whole circuit.',
+          description: 'The whole circuit.',
           items: obj(
             {
               name: { type: 'string' },
@@ -612,6 +612,14 @@ export const TOOLS: ToolSpec[] = [
           type: 'object',
           description:
             'What the board house can make: clearance_mm, track_mm, via_dia_mm, via_drill_mm, edge_clearance_mm.',
+        },
+        rails: {
+          type: 'object',
+          description: 'What each supply net carries in volts, e.g. {"VIN": 12, "VCC": 3.3}.',
+        },
+        currents: {
+          type: 'object',
+          description: 'Peak current in amps per net, where it matters.',
         },
       },
       [],
@@ -1516,7 +1524,7 @@ export async function runTool(
         const path = str(input.path, 500).trim().replace(/^~\//, '/home/gem/');
         if (!path || !Array.isArray(input.nets))
           return {
-            text: 'For a board of your own give path and nets (the circuit, pin by pin); for a changed board from pcb_design give its task id.',
+            text: 'Give path and nets (the circuit, pin by pin); for a changed board that the lab made give its task id.',
             isError: true,
           };
         const engine = getLabEngine('board_file');
@@ -1527,6 +1535,8 @@ export async function runTool(
             name: (path.split('/').pop() ?? '').slice(0, 120),
             nets: input.nets,
             ...(input.rules ? { rules: input.rules } : {}),
+            ...(input.rails ? { rails: input.rails } : {}),
+            ...(input.currents ? { currents: input.currents } : {}),
           });
           if (!parsed.success)
             return {

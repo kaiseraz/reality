@@ -62,9 +62,9 @@ describe.skipIf(!hasImage)('a board file from any program (database, KiCad)', ()
     await rm(dir, { recursive: true, force: true });
   });
 
-  const judge = async (board: string, nets = NETS) => {
+  const judge = async (board: string, nets = NETS, extra: object = {}) => {
     const task = await runtime.tasks.create('Check the board', { start: false });
-    await presets.set(task.id, 'board_file', { board_kicad: board, nets });
+    await presets.set(task.id, 'board_file', { board_kicad: board, nets, ...extra });
     await runtime.tasks.start(task.id);
     await runtime.tasks.settled(task.id);
     await runtime.tasks.decide(task.id, { approved: true, by: 'user' }).catch(() => undefined);
@@ -107,5 +107,34 @@ describe.skipIf(!hasImage)('a board file from any program (database, KiCad)', ()
     expect(turned.summary).toMatchObject({ design_ok: false, drc_violations: 0 });
     expect(turned.summary.circuit_mismatches).toHaveLength(2);
     expect(turned.check?.status).toBe('failed');
+  }, 300_000);
+
+  it('holds the parts to their datasheets, whatever program laid the board out', async () => {
+    const board = readFileSync(
+      new URL('./fixtures/charger-usbc.kicad_pcb', import.meta.url),
+      'utf8',
+    );
+    const spec = JSON.parse(
+      readFileSync(new URL('./fixtures/charger-usbc.json', import.meta.url), 'utf8'),
+    ) as { nets: typeof NETS; rails: Record<string, number> };
+    const nets = spec.nets.map(({ name, pins }) => ({ name, pins }));
+    const [good, noVolts] = [
+      await judge(board, nets, { rails: spec.rails }),
+      await judge(board, nets, { rails: { VBUS: 12 } }),
+    ];
+    const rules = (r: typeof good) =>
+      r.summary.electrical as {
+        passed: boolean;
+        rules_passed: number;
+        failed: { detail: string }[];
+        not_covered: string[];
+        notes: string[];
+      };
+    expect(rules(good)).toMatchObject({ passed: true, failed: [], not_covered: [] });
+    expect(rules(good).notes).toContain('U1 charges at 500 mA');
+    // 12 V on a charger that takes 6: broken by its datasheet, and the check says so by itself.
+    expect(rules(noVolts).passed).toBe(false);
+    expect(noVolts.check?.status).toBe('failed');
+    expect(noVolts.check?.detail).toMatch(/electrical: .*12 V/);
   }, 300_000);
 });

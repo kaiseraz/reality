@@ -63,7 +63,7 @@ try {
   const task = await runtime.tasks.create('Design a board', { start: false, botId: bot.id });
   await new LabPresets(pool).set(
     task.id,
-    'pcb_design',
+    'pcb_classic',
     process.env.BOARD_PRESET ? { preset: process.env.BOARD_PRESET } : {},
   );
   await runtime.tasks.start(task.id);

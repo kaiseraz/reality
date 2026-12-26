@@ -294,13 +294,6 @@ export const RESULT_FIELDS: Record<
     { field: 'min_pressure_margin', label: 'Smallest pressure margin', kind: 'number' },
     { field: 'longest_tank_m', label: 'Longest tank (m)', kind: 'number' },
   ],
-  pcb_design: [
-    { field: 'nets_routed', label: 'Nets routed', kind: 'number' },
-    { field: 'drc_violations', label: 'Design-rule violations', kind: 'number' },
-    { field: 'design_ok', label: 'All nets routed and rules met (true/false)', kind: 'text' },
-    { field: 'track_length_mm', label: 'Track length (mm)', kind: 'number' },
-    { field: 'vias', label: 'Vias', kind: 'number' },
-  ],
   pcb_classic: [
     { field: 'nets_routed', label: 'Nets routed', kind: 'number' },
     { field: 'drc_violations', label: 'Design-rule violations', kind: 'number' },

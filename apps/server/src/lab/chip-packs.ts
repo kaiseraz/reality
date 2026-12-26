@@ -160,7 +160,7 @@ const toPack = (r: Row): ChipPack => ({
 });
 
 /** The engines whose electrical check reads packs. */
-export const CHIP_PACK_ENGINES = new Set(['pcb_design', 'pcb_classic']);
+export const CHIP_PACK_ENGINES = new Set(['board_file', 'pcb_classic']);
 
 export class ChipPacks {
   constructor(private readonly pool: pg.Pool) {}

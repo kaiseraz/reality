@@ -77,7 +77,7 @@ const net = z
 const EXAMPLE = ${example};
 
 export const PCB_ENGINE: LabEngine = {
-  name: 'pcb_design',
+  name: 'pcb_classic',
   domain: 'electronics',
   title: 'Printed circuit board',
   description:

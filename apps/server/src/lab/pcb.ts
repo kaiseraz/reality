@@ -1684,7 +1684,7 @@ const ref = z
 const part = z
   .object({
     ref,
-    // A short name, CUSTOM, or (for pcb_design) a KiCad library footprint as "Library:Name".
+    // A short name, CUSTOM, or a KiCad library footprint as "Library:Name".
     footprint: z
       .string()
       .min(2)
@@ -1815,13 +1815,6 @@ export const PCB_ENGINE: LabEngine = {
         route_first: z.array(z.string().max(40)).max(300).optional(),
         rails: z.record(z.string(), z.number().min(-100).max(1000)).optional(),
         currents: z.record(z.string(), z.number().min(0).max(500)).optional(),
-        // pcb_design: printed on the back; how hard Freerouting tries; stitching via spacing; STEP model.
-        title: z.string().max(40).optional(),
-        router_passes: z.number().int().min(1).max(500).optional(),
-        optimizer_passes: z.number().int().min(0).max(200).optional(),
-        stitch_mm: z.number().min(2).max(20).optional(),
-        step_model: z.boolean().optional(),
-        keep_size: z.boolean().optional(),
         // Set by Reality when the job is stored (LabPresets), never taken from a bot: the chip rule
         // packs the electrical check judges this board by.
         chip_packs: z.array(ChipPackForCheck).max(60).optional(),

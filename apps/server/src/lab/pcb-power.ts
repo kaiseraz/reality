@@ -157,7 +157,7 @@ export function footprintPads(name: string, custom?: { num: string | number }[])
     return range(Number(m[1] ?? m[2] ?? m[3] ?? m[4]));
   }
   if ((m = /^HEADER(?:(\d+)X)?(\d+)$/.exec(n))) return range(Number(m[1] ?? 1) * Number(m[2]));
-  // JST PH (2.00 mm) and XH (2.50 mm), through-hole, for batteries (pcb_design).
+  // JST PH (2.00 mm) and XH (2.50 mm), through-hole, for batteries.
   if ((m = /^JST(PH|XH)(\d+)$/.exec(n))) return range(Number(m[2]));
   if ((m = /^JST(\d+)$/.exec(n))) return [...range(Number(m[1])), 'MP1', 'MP2'];
   if (n === 'SOT23') return range(3);
@@ -168,7 +168,7 @@ export function footprintPads(name: string, custom?: { num: string | number }[])
   if (/^HOLE[0-9.]+$/.test(n)) return [];
   if (n === 'PQFN5X6') return range(5);
   if (n === 'SOT223') return ['1', '2', '3', '2b'];
-  // The AMASS battery connectors (pcb_design): 1 is plus.
+  // The AMASS battery connectors: 1 is plus.
   if (/^XT(30|60|90)$/.test(n)) return range(2);
   if (n === 'CUSTOM') return custom?.length ? custom.map((p) => String(p.num)) : null;
   return null;

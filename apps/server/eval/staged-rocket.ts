@@ -194,8 +194,8 @@ const NEEDS = [
     need: 'Die kleine Platine mit dem Kontrolllicht',
     candidates: [
       cand(
-        'pcb_design',
-        'Reality pcb_design',
+        'pcb_classic',
+        'Reality pcb_classic',
         'lab',
         'Setzt und verdrahtet Platinen von allein.',
         'Viel zu groß für drei Bauteile auf 25 mal 13 Millimetern.',

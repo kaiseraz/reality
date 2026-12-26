@@ -116,7 +116,7 @@ describe('a board is its own circuit, with copper for its currents', () => {
 });
 
 describe('a net reaches two pads at least', () => {
-  const engine2 = () => getLabEngine('pcb_design')!;
+  const engine2 = () => getLabEngine('pcb_classic')!;
   it("refuses a battery's minus or a resistor's end alone on a net, and keeps a chip's spare pin", () => {
     const r = engine2().params.safeParse({
       board: { width_mm: 25, height_mm: 20 },
@@ -145,7 +145,7 @@ describe('a net reaches two pads at least', () => {
 
 describe('a small current', () => {
   it('never makes a track thinner than a spec takes, so the parsed spec reads again', () => {
-    const e = getLabEngine('pcb_design')!;
+    const e = getLabEngine('pcb_classic')!;
     const once = e.params.parse(pdb({ currents: { VBAT: 0.05 } })) as Record<string, unknown>;
     const nets = once.nets as { name: string; width_mm?: number }[];
     expect(nets.find((n) => n.name === 'VBAT')?.width_mm).toBeGreaterThanOrEqual(0.1);

@@ -1,7 +1,7 @@
 /**
  * npm run eval:design: does the configured model (Meta Muse Spark, or Claude) design things
  * with Reality's bots? Three missions, each judged by code against checked results:
- *   1. a 555 timer board  (pcb_design: every net routed, no design-rule violations)
+ *   1. a 555 timer board  (in a program it chooses: every net routed, no design-rule violations)
  *   2. a bearing assembly (design_assembly: no clashes, under a mass limit)
  *   3. a two-stage rocket (rocket_engine, launch_vehicle, ascent_trajectory: reaches orbit)
  * Reads .env; never prints the key. Uses its own scratch database (reality_designeval), so

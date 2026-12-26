@@ -142,7 +142,7 @@ for p in parts:
                     p.ref, pin, name, name[3:], name, name[3:], name[3:]))
                 continue
             _judge(_net_of(p.ref, pin) is not None, "%s %s connected" % (p.ref, name), "%s pin %s (%s) is connected" % (p.ref, pin, name), "%s pin %s (%s) is not connected to anything" % (p.ref, pin, name))
-    elif _is(p, "SOIC", "TSSOP", "TQFP", "SOT23", "SOT223", "DIP", "PQFN") and (p.value or "").upper() not in FETS:
+    elif (_is(p, "SOIC", "TSSOP", "TQFP", "SOT23", "SOT223", "DIP", "PQFN") or re.match(r"(U|IC)\d", p.ref)) and (p.value or "").upper() not in FETS:
         ERC_UNCOVERED.append("%s (%s)" % (p.ref, p.value or p.fp))
 
     # A four-pad 3225 crystal has the crystal between pads 1 and 3; pads 2 and 4 are its lid.
@@ -457,3 +457,15 @@ with open("/output/electrical_check.txt", "w") as _f:
     for u in ERC_UNCOVERED: _f.write("not covered  %s: no datasheet rules for this part\n" % u)
     for n in ERC_NOTES: _f.write("note  %s\n" % n)
 `;
+
+/** The chips whose datasheets the electrical rules know, with their pins: what a bot wires by. */
+export const KNOWN_PINOUTS = (() => {
+  const start = PCB_ERC.indexOf('CHIPS = {');
+  const block = PCB_ERC.slice(start, PCB_ERC.indexOf('\n}', start));
+  return [...block.matchAll(/"([A-Z0-9]+)": \{([^}]*)\}/g)]
+    .map(
+      ([, chip, body]) =>
+        `${chip}: ${[...(body ?? '').matchAll(/"(\w+)": "([^"]+)"/g)].map((m) => `${m[1]} ${m[2]}`).join(', ')}`,
+    )
+    .join('; ');
+})();

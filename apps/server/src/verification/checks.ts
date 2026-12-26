@@ -7,7 +7,6 @@ import { PROVEBENCH_CHECK } from '../lab/provebench.ts';
 import { INSTRUMENT_CHECK } from '../lab/instruments.ts';
 import { PCB_CHECK_DEF } from '../lab/pcb.ts';
 import { BOARD_FILE_CHECK_DEF } from '../lab/pcb-file.ts';
-import { PCB_KICAD_CHECK_DEF } from '../lab/pcb-kicad.ts';
 import { ROCKET_CHECKS } from '../lab/rocket-checks.ts';
 import { PHYSICS_CHECKS } from '../lab/physics.ts';
 
@@ -369,7 +368,6 @@ verdict(passed, len(claims), 0.0, mismatches,
   ...PHYSICS_CHECKS,
   DESIGN_CHECK,
   PCB_CHECK_DEF,
-  PCB_KICAD_CHECK_DEF,
   BOARD_FILE_CHECK_DEF,
   FEM_CHECK,
   PROVEBENCH_CHECK,

@@ -45,7 +45,7 @@ const pool = new pg.Pool({ connectionString: TEST_DATABASE_URL });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const GOAL = `Do this step by step on your own computer, and do not stop until all of it is done:
-1. Design a small board with run_simulation, engine pcb_design, with the default parameters ({}). Wait for the checked result.
+1. Design a small board with run_simulation, engine pcb_classic, with the default parameters ({}). Wait for the checked result.
 2. Show it with open_lab_result.
 3. Use computer_screen to look at your desktop. Close KiCad's 3D Viewer window if it is in front, so the PCB Editor is in front.
 4. With computer_input (click_text) open the Inspect menu of the PCB Editor, choose Design Rules Checker, and press Run DRC in the dialog. Wait until it has finished, look at the screen, and note how many violations and how many unconnected items its tabs show. Then close the dialog.

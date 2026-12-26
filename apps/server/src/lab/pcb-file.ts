@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import type { Check } from '../verification/checks.ts';
+import { ChipPackForCheck } from './chip-packs.ts';
 import type { LabEngine } from './engines.ts';
+import { KNOWN_PINOUTS, PCB_ERC } from './pcb-erc.ts';
 
 /**
  * A finished board, whatever made it: another layout program, a script, a person. The file comes
@@ -8,7 +10,8 @@ import type { LabEngine } from './engines.ts';
  * circuit can only be tidy, never right: one with nothing connected breaks no rule.
  *
  * KiCad judges the file with its zones filled, by rules handed in from outside; the file's own
- * looser ones do not count. The computer image is used, since it is there wherever bots have
+ * looser ones do not count. The electrical rules from the parts' datasheets are judged here too, on
+ * the parts as they stand on the board, so no program's boards are held to less than another's. The computer image is used, since it is there wherever bots have
  * computers and carries KiCad.
  */
 export const BOARD_FILE_IMAGE =
@@ -66,6 +69,47 @@ def size_of(b):
     if not b.GetBoardPolygonOutlines(shape) or shape.OutlineCount() == 0: raise SystemExit("The board has no closed outline on Edge.Cuts.")
     box = shape.BBox()
     return round(pcbnew.ToMM(box.GetWidth()), 2), round(pcbnew.ToMM(box.GetHeight()), 2)
+def kind_of(f):
+    # The part's kind in the short names the electrical rules know, from its footprint's name; where
+    # another program names its footprints its own way, a resistor is still known by its reference.
+    lib, _, name = f.GetFPIDAsString().rpartition(":")
+    u = name.upper(); ref = f.GetReference().upper()
+    two = len({p.GetNumber() for p in f.Pads() if p.GetNumber()}) == 2
+    m = re.match(r"(R|C|L|LED|D)_?(0402|0603|0805|1206)", u)
+    if m: return m.group(1) + m.group(2)
+    if re.match(r"CP_|CAPE\d", u): return "CAPE10"
+    if "SOD-123" in u: return "SOD123"
+    if u.startswith("TDSON-8"): return "PQFN5X6"
+    if u.startswith("SOT-223"): return "SOT223"
+    if re.match(r"SOT-23-5|SOT23_5", u): return "SOT23_5"
+    if re.match(r"SOT-?23", u): return "SOT23"
+    m = re.match(r"([A-Z]*(?:SOIC|SOP|QFP|QFN|DFN|SON|DIP))-?(\d+)", u)
+    if m: return m.group(1) + m.group(2)
+    if u.startswith("LED"): return "LED"
+    if two:
+        m = re.match(r"(R|C|L|D)\d", ref)
+        if m and not u.startswith("R_2512"): return m.group(1) + "0"
+    if lib.startswith("Connector_JST"): return "JST"
+    if lib.startswith("Connector_PinHeader"): return "HEADER"
+    if lib == "TestPoint": return "TESTPOINT"
+    return u
+ERC_RULES = ${JSON.stringify(PCB_ERC)}
+def electrical(b):
+    # The circuit against the parts' datasheets. The rules run in a room of their own: they name
+    # their variables as they like.
+    class Part: pass
+    parts, refs = [], {}
+    for f in b.GetFootprints():
+        p = Part(); p.ref = f.GetReference(); p.fp = kind_of(f); p.value = f.GetValue(); p.fpo = f; p.padmap = {}
+        q = f.GetPosition(); p.x, p.y = pcbnew.ToMM(q.x), pcbnew.ToMM(q.y)
+        p.pads = [(n,) for n in sorted({pd.GetNumber() for pd in f.Pads() if pd.GetNumber()}, key=lambda x: (len(x), x))]
+        if p.pads: parts.append(p); refs[p.ref] = p
+    nets = [{"name": n["name"].lstrip("/"), "pins": [x for x in n["pins"] if x.split(".", 1)[0] in refs]} for n in P["nets"]]
+    given = dict(P, rails={k.lstrip("/"): v for k, v in (P.get("rails") or {}).items()})
+    room = {"P": given, "re": re, "pcbnew": pcbnew, "parts": parts, "refs": refs, "nets": nets,
+            "pin_net": {pin: i for i, n in enumerate(nets) for pin in n["pins"]}}
+    exec(compile(ERC_RULES, "electrical", "exec"), room)
+    return room["ELECTRICAL"]
 def nets_in(items):
     return sorted({m for it in items for i in it.get("items", []) for m in re.findall(r"\[([^\]]+)\]", i.get("description", ""))})
 `;
@@ -77,6 +121,10 @@ os.makedirs("/tmp/in", exist_ok=True)
 open("/tmp/in/board.kicad_pcb", "w").write(P["board_kicad"])
 b, path, report, errors, unconnected = judge("/tmp/in/board.kicad_pcb", "/tmp/board")
 want, wrong = against_circuit(b)
+rules = electrical(b)
+# A pack is tried on a board that is the circuit it judged, on no other.
+for _t in rules["packs"].values(): _t["held"] = _t["held"] and not wrong
+broken = rules["failed"]
 W, H = size_of(b)
 unrouted = [n for n in nets_in(unconnected)]
 tracks = [t for t in b.GetTracks() if t.GetClass() != "PCB_VIA"]; vias = [t for t in b.GetTracks() if t.GetClass() == "PCB_VIA"]
@@ -101,17 +149,18 @@ for n, job in jobs:
     except subprocess.TimeoutExpired: job.kill()
 write_csv("result.csv", ["kind", "ref", "library", "value", "x_mm", "y_mm", "rot"],
           [["part", f.GetReference(), f.GetFPIDAsString(), f.GetValue(), round(pcbnew.ToMM(f.GetPosition().x), 3), round(pcbnew.ToMM(f.GetPosition().y), 3), f.GetOrientationDegrees()] for f in b.GetFootprints()])
-ok = not errors and not unconnected and not wrong
+ok = not errors and not unconnected and not wrong and not broken
 summary({
     "model": "The board file as it came, zones filled again, judged by KiCad %s against the given rules and compared pin by pin with the given circuit" % pcbnew.Version(),
     "engine": "kicad9", "board_width_mm": W, "board_height_mm": H, "parts": len(b.GetFootprints()), "nets": len(P["nets"]),
     "nets_routed": len(P["nets"]) - len(set(unrouted) & {n["name"] for n in P["nets"]}), "unrouted": unrouted, "unconnected_items": len(unconnected),
     "tracks": len(tracks), "vias": len(vias), "track_length_mm": round(sum(pcbnew.ToMM(t.GetLength()) for t in tracks), 2),
     "drc_violations": len(errors), "drc_kinds": sorted({e.get("type", "") for e in errors}), "circuit_mismatches": wrong[:20],
-    "pins_compared": len(want), "copper_layers": b.GetCopperLayerCount(), "electrical": {"covered": False}, "design_ok": ok,
+    "pins_compared": len(want), "copper_layers": b.GetCopperLayerCount(), "electrical": rules, "design_ok": ok,
     "step_model": os.path.exists("/output/board.step"), "parts_without_model": len(flat), "without_model": flat[:20],
 })
-print("Board file: %d design-rule errors, %d open connections, %d of %d pins differ from the circuit, %.1f x %.1f mm: %s." % (len(errors), len(unconnected), len(wrong), len(want), W, H, "OK" if ok else "needs rework"))
+print("Board file: %d design-rule errors, %d open connections, %d of %d pins differ from the circuit, %d datasheet rules broken, %.1f x %.1f mm: %s." % (len(errors), len(unconnected), len(wrong), len(want), len(broken), W, H, "OK" if ok else "needs rework"))
+for e in broken[:6]: print("Datasheet: " + e["detail"])
 `;
 
 const CHECK_BODY =
@@ -119,6 +168,7 @@ const CHECK_BODY =
   String.raw`
 b, path, report, errors, unconnected = judge("/input/board.kicad_pcb", "/tmp/check")
 want, wrong = against_circuit(b)
+rules = electrical(b)
 W, H = size_of(b)
 claim = CLAIM or {}
 problems = []
@@ -126,8 +176,12 @@ for field, found in (("drc_violations", len(errors)), ("unconnected_items", len(
     if abs(float(claim.get(field, -1)) - found) > 0.05: problems.append("reported %s %s, found %s" % (field, claim.get(field), found))
 if errors: problems.append("%d design-rule errors (%s)" % (len(errors), ", ".join(sorted({e.get("type", "") for e in errors}))))
 if unconnected: problems.append("%d connections open (%s)" % (len(unconnected), ", ".join(nets_in(unconnected)[:5])))
+if rules["failed"]: problems.append("electrical: " + "; ".join(e["detail"] for e in rules["failed"][:4]))
+if bool((claim.get("electrical") or {}).get("failed")) != bool(rules["failed"]): problems.append("the electrical rules were reported otherwise")
 if wrong: problems.append("%d pins differ from the circuit (%s)" % (len(wrong), "; ".join(wrong[:3])))
-note = "KiCad %s judged the file again from the start: %d design-rule errors, %d open connections, %d pins compared with the circuit, %.1f x %.1f mm. Not judged: whether the circuit itself works." % (pcbnew.Version(), len(errors), len(unconnected), len(want), W, H)
+note = "KiCad %s judged the file again from the start: %d design-rule errors, %d open connections, %d pins compared with the circuit, %d electrical rules from the parts' datasheets hold, %.1f x %.1f mm." % (pcbnew.Version(), len(errors), len(unconnected), len(want), rules["rules_passed"], W, H)
+if rules["not_covered"]: note += " Not judged, no datasheet rules for: %s (a bot can teach them with propose_chip_rules)." % ", ".join(rules["not_covered"])
+note += " Not judged: whether the circuit as a whole does its job."
 verdict(not problems, len(want), 0.0, wrong, ("Problems: " + "; ".join(problems) + ". " if problems else "") + note)
 `;
 
@@ -153,7 +207,9 @@ export const BOARD_FILE_ENGINE: LabEngine = {
   domain: 'electronics',
   title: 'Board file checked',
   description:
-    'Judges a finished KiCad board file, whatever program made it: zones filled again, KiCad\x27s own design-rule check with the rules given, every pin compared with the circuit it is meant to be. Writes board.step, the board with its parts as solids about the middle of its underside, and names the parts that have no 3D model. The tool recheck_board fills this in from the bot computer; use that tool. Not covered: whether the circuit works.',
+    'Judges a finished KiCad board file, whatever program made it: zones filled again, KiCad\x27s own design-rule check with the rules given, every pin compared with the circuit it is meant to be. Writes board.step, the board with its parts as solids about the middle of its underside, and names the parts that have no 3D model. The electrical rules from the parts\x27 datasheets are judged on it too; rails {net: volts} says what each supply carries, currents {net: amps} its peak. The tool recheck_board fills this in from the bot computer; use that tool. Chips it knows, with their pins: ' +
+    KNOWN_PINOUTS +
+    '. Any other chip is named as not judged: teach it with propose_chip_rules from its datasheet.',
   params: z
     .object({
       board_kicad: z.string().min(10).max(8_000_000),
@@ -169,6 +225,10 @@ export const BOARD_FILE_ENGINE: LabEngine = {
         })
         .strict()
         .prefault({}),
+      rails: z.record(z.string(), z.number().min(-100).max(1000)).optional(),
+      currents: z.record(z.string(), z.number().min(0).max(500)).optional(),
+      // Set by Reality when the job is stored (LabPresets), never taken from a bot.
+      chip_packs: z.array(ChipPackForCheck).max(60).optional(),
     })
     .strict()
     .superRefine((p, ctx) => {
@@ -181,7 +241,7 @@ export const BOARD_FILE_ENGINE: LabEngine = {
   requires: [],
   check: 'board_file_checked',
   checkDescription:
-    'A fresh KiCad opens the file, fills its zones and runs its design-rule check with the given rules again; every pin is compared with the given circuit, and what was reported must match',
+    'A fresh KiCad opens the file, fills its zones and runs its design-rule check with the given rules again; every pin is compared with the given circuit, the electrical rules from the parts\x27 datasheets run on the board as it stands, and what was reported must match',
   body: BODY,
   image: BOARD_FILE_IMAGE,
   limits: { ...LIMITS, maxOutputBytes: 40 * 1024 * 1024, maxOutputFiles: 10 },
@@ -190,7 +250,7 @@ export const BOARD_FILE_ENGINE: LabEngine = {
 export const BOARD_FILE_CHECK_DEF: Check = {
   name: 'board_file_checked',
   description:
-    "Opens a board file in a fresh KiCad, fills its zones, runs the design-rule check with the given rules, compares every pin with the given circuit and holds the engine's report to what it finds.",
+    "Opens a board file in a fresh KiCad, fills its zones, runs the design-rule check with the given rules, compares every pin with the given circuit, runs the datasheet electrical rules on it and holds the engine's report to what it finds.",
   params: z.object({ step: z.string() }).passthrough() as unknown as z.ZodType<
     Record<string, unknown>
   >,

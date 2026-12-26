@@ -114,7 +114,6 @@ function describe(engine: string, p: Record<string, unknown>): string {
       return `${String((p.motor as { name?: string } | undefined)?.name ?? 'a solid motor')}, ${String(p.body_length_mm)} mm long, ${String(p.diameter_mm)} mm across`;
     case 'rocket_tanks':
       return `tanks of ${Array.isArray(p.stages) ? p.stages.length : 0} stages`;
-    case 'pcb_design':
     case 'pcb_classic':
       return `${Array.isArray(p.parts) ? p.parts.length : 0} parts, ${Array.isArray(p.nets) ? p.nets.length : 0} nets`;
     case 'board_file':
