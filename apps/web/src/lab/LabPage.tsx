@@ -168,7 +168,12 @@ const ofSketch = (s: LabSketch): LabItem => ({
   key: `sketch:${s.chatId}`,
   group: 'Sketches',
   title: s.title,
-  detail: [SKETCH_STATE[s.status][1], sketchLine(s), relativeTime(s.updatedAt)].join(' · '),
+  detail: [
+    SKETCH_STATE[s.status][1],
+    ...(s.real ? [`${s.real} of ${s.toBuild} parts real`] : []),
+    sketchLine(s),
+    relativeTime(s.updatedAt),
+  ].join(' · '),
   state: SKETCH_STATE[s.status][0],
   stateLabel: `version ${s.version} · ${SKETCH_STATE[s.status][1]}`,
   sketch: s,
@@ -288,7 +293,8 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
         .then((list) => {
           if (!alive) return;
           setSketches(list);
-          if (list.some((s) => s.status !== 'approved'))
+          // ... and part by part while the team builds.
+          if (list.some((s) => s.status !== 'approved' || s.real < s.toBuild))
             sketchTimer = setTimeout(loadSketches, 8000);
         })
         .catch(() => {
@@ -535,7 +541,12 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
                 {item.bench?.card ? (
                   <AdoptedBench key={item.key} taskId={item.bench.taskId} card={item.bench.card} />
                 ) : (
-                  <BenchView key={item.src} src={item.src} panel look="light" />
+                  <BenchView
+                    key={`${item.src} ${item.sketch?.updatedAt ?? ''}`}
+                    src={item.src}
+                    panel
+                    look="light"
+                  />
                 )}
               </div>
               <Downloads files={downloadsOf(item)} />

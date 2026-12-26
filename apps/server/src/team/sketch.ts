@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { copyFile, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type pg from 'pg';
 import type { LabSketch, SketchState, SketchStatus } from '@reality/schemas';
@@ -7,6 +8,15 @@ import type { ToolSpec } from '../chat/model.ts';
 import type { ToolOutcome } from '../chat/tools.ts';
 import { PROVEBENCH_IMAGE } from '../lab/provebench.ts';
 import type { DockerRunner } from '../sandbox/docker-runner.ts';
+import type { Evidence } from '../verification/criteria.ts';
+import {
+  hasList,
+  judgeProofs,
+  proofsOf,
+  reportText,
+  type PartCheck,
+  type UsedRun,
+} from './parts.ts';
 
 /**
  * The sketch of a room: what the team is going to build, as named slots with a place, a space, a
@@ -14,6 +24,10 @@ import type { DockerRunner } from '../sandbox/docker-runner.ts';
  * because an interface belongs to both of its neighbours and neither may move it alone; the bench
  * draws and checks every version (provebench.sketch), and the person approves it. A small change
  * afterwards keeps the approval, a big one asks again.
+ *
+ * The finished parts replace the slots one by one (submit): a part goes in only when everything its
+ * slot asks for is proven and it fits (provebench.fit); otherwise it goes back with the reasons and
+ * nothing in the sketch changes. Every version of a part is kept.
  */
 
 type Json = Record<string, unknown>;
@@ -39,6 +53,22 @@ export interface SketchSummary {
   failed: { title: string; detail: string }[];
 }
 
+/** The newest version of a part that was handed in for a slot, and what became of it. */
+export interface SlotPart {
+  slot: string;
+  n: number;
+  status: 'fitted' | 'rejected' | 'outdated';
+  checks: PartCheck[];
+  massG: number;
+  sha: string;
+  /** Why it had to come out again. */
+  why: string;
+  /** The version of the sketch it was built to. */
+  sketchVersion: number;
+  /** A real part is in the slot: this one, or an earlier one while this one went back. */
+  inPlace: boolean;
+}
+
 export interface SketchVersion {
   chatId: string;
   version: number;
@@ -62,18 +92,38 @@ import json, sys
 
 try:
     from provebench.sketch import SketchError, build, summary_of
+    from provebench.fit import fit, read_part
 except ImportError:
     print(json.dumps({"error": "The bench image is older than the bench itself. Build it again: npm run bench:build"}))
     raise SystemExit(3)
 
-with open("/input/sketch.json", encoding="utf-8") as fh:
-    data = json.load(fh)
+def load(name):
+    with open("/input/" + name, encoding="utf-8") as fh:
+        return json.load(fh)
+
+data, job = load("sketch.json"), load("job.json")
 try:
-    scene = build(data).save("/output")
+    real, fits = {}, {}
+    for slot, name in job["real"].items():
+        try:
+            shape = read_part("/input/" + name)
+            if slot in job["fit"]:
+                fits[slot] = fit(data, slot, shape)
+            if fits.get(slot, {}).get("ok", True):
+                real[slot] = shape
+        except SketchError as e:
+            if slot not in job["fit"]:
+                raise
+            fits[slot] = {"ok": False, "mass_g": 0, "checks": [{"id": "sound", "title": "It is a sound solid", "ok": False, "detail": str(e)}]}
+    out = {"fits": fits}
+    if job["draw"] == "always" or (job["draw"] == "fitting" and all(f["ok"] for f in fits.values())):
+        for s in data["slots"]:
+            s["state"] = "real" if s["id"] in real else "sketch"
+        out["summary"] = summary_of(build(data, real).save("/output"))
 except SketchError as e:
     print(json.dumps({"error": str(e)}))
     raise SystemExit(4)
-print(json.dumps(summary_of(scene)))
+print(json.dumps(out))
 `;
 
 export interface SketchChange {
@@ -173,6 +223,7 @@ export function bigChange(
   now: Pick<SketchVersion, 'data' | 'summary'>,
 ): string[] {
   const out: string[] = [];
+  const name = (d: SketchData, id: string) => String(d.slots.find((s) => s.id === id)?.name ?? id);
   const axis = ['wide', 'deep', 'tall'];
   now.summary.size_mm.forEach((v, k) => {
     const was = approved.summary.size_mm[k] ?? 0;
@@ -183,10 +234,20 @@ export function bigChange(
   if (Math.abs(m - was) > 0.05 * was)
     out.push(`it may weigh ${(m / 1000).toFixed(2)} kg instead of ${(was / 1000).toFixed(2)}`);
   if (!same(approved.data.limits, now.data.limits)) out.push('its limits changed');
+  // The person approved what every part has to prove: nobody loosens that behind their back.
+  const lists = approved.data.slots.filter((s) => {
+    const next = now.data.slots.find((x) => x.id === s.id);
+    const list = (x: SketchItem) => [x.proofs ?? null, x.fit_only ?? null];
+    return (
+      next &&
+      (!same(list(s), list(next)) || (s.proofs && now.data.slots.some((x) => x.in === s.id)))
+    );
+  });
+  if (lists.length)
+    out.push(`another checklist for ${lists.map((s) => name(approved.data, s.id)).join(', ')}`);
   // Dividing a slot is the team's own business; what the thing is made of at the top is not.
   const top = (d: SketchData) => d.slots.filter((s) => !s.in).map((s) => s.id);
   const [a, b] = [new Set(top(approved.data)), new Set(top(now.data))];
-  const name = (d: SketchData, id: string) => String(d.slots.find((s) => s.id === id)?.name ?? id);
   const plus = [...b].filter((x) => !a.has(x)).map((x) => name(now.data, x));
   const minus = [...a].filter((x) => !b.has(x)).map((x) => name(approved.data, x));
   if (plus.length) out.push(`new: ${plus.join(', ')}`);
@@ -201,8 +262,36 @@ interface Row {
   data: SketchData;
   summary: SketchSummary;
   why: string;
+  unfit: Record<string, string>;
   created_at: Date;
 }
+interface PartRow {
+  slot: string;
+  n: number;
+  status: SlotPart['status'];
+  checks: PartCheck[];
+  mass_g: number;
+  sha: string;
+  why: string;
+  sketch_version: number;
+  in_place?: boolean;
+}
+const ofPart = (r: PartRow): SlotPart => ({
+  slot: r.slot,
+  n: r.n,
+  status: r.status,
+  checks: r.checks,
+  massG: r.mass_g,
+  sha: r.sha,
+  why: r.why,
+  sketchVersion: r.sketch_version,
+  inPlace: r.in_place ?? r.status === 'fitted',
+});
+/** Slots somebody builds: those that others are inside of are not. */
+export const builtSlots = (d: SketchData): SketchItem[] => {
+  const divided = new Set(d.slots.map((s) => s.in).filter(Boolean));
+  return d.slots.filter((s) => !divided.has(s.id));
+};
 const ofRow = (r: Row): SketchVersion => ({
   chatId: r.chat_id,
   version: r.version,
@@ -219,6 +308,59 @@ export interface Written {
   big: string[];
   slots: string[];
   neighbours: string[];
+  /** Real parts that no longer belong and have to be built again. */
+  back: SentBack[];
+}
+
+export interface SentBack {
+  slot: string;
+  name: string;
+  builder: string;
+  why: string;
+}
+
+interface BenchAnswer {
+  fits: Record<string, { ok: boolean; mass_g: number; checks: PartCheck[] }>;
+  summary?: SketchSummary;
+}
+
+export type Submitted =
+  | { error: string }
+  | {
+      fitted: boolean;
+      n: number;
+      name: string;
+      checks: PartCheck[];
+      massG: number;
+      /** Real parts now, of so many slots. */
+      real: number;
+      of: number;
+      /** How often in a row this slot's part went back. */
+      tries: number;
+    };
+
+interface Counts {
+  real: number;
+  touched_at: Date;
+}
+/** How many slots hold a real part, how many somebody works on, and when anything last moved. */
+const COUNTS = `(SELECT count(*)::int FROM (SELECT DISTINCT ON (p.slot) p.status FROM sketch_parts p
+      WHERE p.chat_id = s.chat_id AND p.status <> 'rejected' ORDER BY p.slot, p.n DESC) x
+      WHERE x.status = 'fitted') AS real,
+  GREATEST(s.created_at, s.decided_at, (SELECT max(p.changed_at) FROM sketch_parts p
+      WHERE p.chat_id = s.chat_id)) AS touched_at`;
+
+/** Why a real part has to prove itself again after a change of the sketch, other than its fit. */
+function asksAnew(old: SketchData, now: SketchData, slot: string): string {
+  const [a, b] = [old, now].map((d) => d.slots.find((s) => s.id === slot));
+  if (!b || !builtSlots(now).some((s) => s.id === slot)) return 'its slot is gone or divided now.';
+  if (!a) return '';
+  if (!same(a.proofs ?? null, b.proofs ?? null)) return 'it has another checklist now.';
+  if (!same(a.material ?? null, b.material ?? null)) return 'it is of another material now.';
+  const loads = (d: SketchData) =>
+    d.interfaces.filter((i) => pairOf(i).includes(slot)).map((i) => [i.id, i.carries ?? null]);
+  if (!same(loads(old), loads(now))) return 'what its interfaces carry changed.';
+  return '';
 }
 
 export class SketchBoard {
@@ -248,20 +390,87 @@ export class SketchBoard {
   /** The state of a room's sketch as the app shows it. */
   async state(chatId: string): Promise<SketchState | null> {
     const s = await this.latest(chatId);
-    return s ? stateOf(s) : null;
+    if (!s) return null;
+    const { rows } = await this.deps.pool.query<Counts>(
+      `SELECT ${COUNTS} FROM sketches s WHERE s.chat_id = $1 AND s.version = $2`,
+      [chatId, s.version],
+    );
+    return stateOf(s, rows[0]);
+  }
+
+  /** The newest part of every slot that somebody handed one in for. */
+  async parts(chatId: string): Promise<Map<string, SlotPart>> {
+    const { rows } = await this.deps.pool.query<PartRow>(
+      `SELECT DISTINCT ON (slot) p.*,
+              COALESCE((SELECT x.status = 'fitted' FROM sketch_parts x
+                         WHERE x.chat_id = p.chat_id AND x.slot = p.slot AND x.status <> 'rejected'
+                         ORDER BY x.n DESC LIMIT 1), false) AS in_place
+         FROM sketch_parts p WHERE chat_id = $1 ORDER BY slot, changed_at DESC, n DESC`,
+      [chatId],
+    );
+    return new Map(rows.map((r) => [r.slot, ofPart(r)]));
+  }
+
+  private partFile(chatId: string, slot: string, n: number): string {
+    return join(this.deps.dir, chatId, 'parts', slot, `${n}.step`);
+  }
+
+  /** The bench's answer to one job: parts tried in their slots, the sketch drawn with those that fit. */
+  private async bench(
+    chatId: string,
+    version: number,
+    data: SketchData,
+    job: { real: Record<string, string>; fit: string[]; draw: 'always' | 'fitting' | 'never' },
+    keep: (from: string, name: string) => Promise<void>,
+  ): Promise<BenchAnswer | { error: string }> {
+    if (!this.deps.runner) return { error: 'There is no bench here to draw a sketch on.' };
+    const at = join(this.deps.dir, chatId, `job-${version}-${Date.now()}`);
+    await mkdir(at, { recursive: true });
+    const slots = Object.keys(job.real);
+    const named = Object.fromEntries(slots.map((s) => [s, `part-${s}.step`]));
+    await writeFile(join(at, 'sketch.json'), JSON.stringify(data), 'utf8');
+    await writeFile(join(at, 'job.json'), JSON.stringify({ ...job, real: named }), 'utf8');
+    try {
+      const result = await this.deps.runner.run({
+        code: CODE,
+        inputs: [
+          ...['sketch.json', 'job.json'].map((name) => ({ name, hostPath: join(at, name) })),
+          ...slots.map((s) => ({ name: named[s] ?? '', hostPath: job.real[s] ?? '' })),
+        ],
+        image: PROVEBENCH_IMAGE,
+        limits: LIMITS,
+      });
+      try {
+        const said = lastJson(result.stdout);
+        if (result.status !== 'succeeded' || !said || said.error)
+          return {
+            error: String(
+              said?.error ??
+                `The bench ${result.status} while drawing it: ${result.stderr.trim().split('\n').at(-1)?.slice(0, 300) ?? ''}`,
+            ),
+          };
+        for (const o of result.outputs)
+          if (SKETCH_FILES.includes(o.name)) await keep(o.path, o.name);
+        return said as unknown as BenchAnswer;
+      } finally {
+        await result.cleanup();
+      }
+    } finally {
+      await rm(at, { recursive: true, force: true });
+    }
   }
 
   /** The newest sketch of every chat of this person. */
   async list(ownerId: string | null): Promise<LabSketch[]> {
-    const { rows } = await this.deps.pool.query<Row & { chat_title: string }>(
-      `SELECT DISTINCT ON (s.chat_id) s.*, c.title AS chat_title
+    const { rows } = await this.deps.pool.query<Row & Counts & { chat_title: string }>(
+      `SELECT DISTINCT ON (s.chat_id) s.*, c.title AS chat_title, ${COUNTS}
          FROM sketches s JOIN chats c ON c.id = s.chat_id
         WHERE c.owner_id IS NOT DISTINCT FROM $1
         ORDER BY s.chat_id, s.version DESC`,
       [ownerId],
     );
     return rows
-      .map((r) => ({ ...stateOf(ofRow(r)), chatId: r.chat_id, chatTitle: r.chat_title }))
+      .map((r) => ({ ...stateOf(ofRow(r), r), chatId: r.chat_id, chatTitle: r.chat_title }))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
@@ -272,10 +481,12 @@ export class SketchBoard {
     change: SketchChange,
     why: string,
   ): Promise<Written | { error: string }> {
-    // One after the other: two changes at once would both build on the same version.
-    const turn = (this.busy.get(chatId) ?? Promise.resolve())
-      .catch(() => undefined)
-      .then(() => this.draw(chatId, botId, change, why));
+    return this.inTurn(chatId, () => this.draw(chatId, botId, change, why));
+  }
+
+  /** One after the other: two changes at once would both build on the same version. */
+  private async inTurn<T>(chatId: string, work: () => Promise<T>): Promise<T> {
+    const turn = (this.busy.get(chatId) ?? Promise.resolve()).catch(() => undefined).then(work);
     this.busy.set(chatId, turn);
     try {
       return await turn;
@@ -290,7 +501,6 @@ export class SketchBoard {
     change: SketchChange,
     why: string,
   ): Promise<Written | { error: string }> {
-    if (!this.deps.runner) return { error: 'There is no bench here to draw a sketch on.' };
     const old = await this.latest(chatId);
     const before = old?.data ?? EMPTY;
     const data = changed(before, change);
@@ -304,45 +514,244 @@ export class SketchBoard {
     const dir = join(this.deps.dir, chatId, String(version));
     await rm(dir, { recursive: true, force: true });
     await mkdir(dir, { recursive: true });
-    const hostPath = join(dir, 'sketch.json');
-    await writeFile(hostPath, text, 'utf8');
     let kept = false;
-    const result = await this.deps.runner.run({
-      code: CODE,
-      inputs: [{ name: 'sketch.json', hostPath }],
-      image: PROVEBENCH_IMAGE,
-      limits: LIMITS,
-    });
     try {
-      const said = lastJson(result.stdout);
-      if (result.status !== 'succeeded' || !said || said.error)
-        return {
-          error: String(
-            said?.error ??
-              `The bench ${result.status} while drawing it: ${result.stderr.trim().split('\n').at(-1)?.slice(0, 300) ?? ''}`,
-          ),
-        };
-      for (const o of result.outputs)
-        if (SKETCH_FILES.includes(o.name)) await copyFile(o.path, join(dir, o.name));
-      const summary = said as unknown as SketchSummary;
+      // The real parts are tried again in the changed sketch; those whose task changed come out.
+      const unfit: Record<string, string> = {};
+      const real: Record<string, string> = {};
+      for (const p of (await this.parts(chatId)).values()) {
+        const from = await this.fitted(chatId, p.slot);
+        if (!from) continue;
+        // Against the version it was built to: two changes before one approval both count.
+        const then = await this.deps.pool.query<{ data: SketchData }>(
+          'SELECT data FROM sketches WHERE chat_id = $1 AND version = $2',
+          [chatId, from.sketchVersion],
+        );
+        const reason = asksAnew(then.rows[0]?.data ?? before, data, p.slot);
+        if (reason) unfit[p.slot] = reason;
+        else real[p.slot] = this.partFile(chatId, p.slot, from.n);
+      }
+      const said = await this.bench(
+        chatId,
+        version,
+        data,
+        { real, fit: Object.keys(real), draw: 'always' },
+        (path, name) => copyFile(path, join(dir, name)),
+      );
+      if ('error' in said) return said;
+      if (!said.summary) return { error: 'The bench drew nothing.' };
+      for (const [slot, f] of Object.entries(said.fits))
+        if (!f.ok) unfit[slot] = reportText(f.checks);
+      const summary = said.summary;
       const approved = await this.approved(chatId);
       const now = { data, summary };
       const big = approved ? bigChange(approved, now) : ['nobody has approved it yet'];
+      const open = builtSlots(data).filter((s) => !hasList(s));
+      if (approved && open.length)
+        big.push(`no checklist yet for ${open.map((s) => String(s.name ?? s.id)).join(', ')}`);
       const status: SketchStatus = !big.length && !summary.checks_failed ? 'approved' : 'draft';
       const { rows } = await this.deps.pool.query<Row>(
-        `INSERT INTO sketches (chat_id, version, status, data, summary, why, bot_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-        [chatId, version, status, text, JSON.stringify(summary), why.slice(0, 500), botId],
+        `INSERT INTO sketches (chat_id, version, status, data, summary, why, bot_id, unfit)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+        [
+          chatId,
+          version,
+          status,
+          text,
+          JSON.stringify(summary),
+          why.slice(0, 500),
+          botId,
+          JSON.stringify(unfit),
+        ],
       );
       kept = true;
       await this.prune(chatId, version, approved?.version);
       const [row] = rows;
       if (!row) throw new Error('The sketch was not kept.');
-      return { sketch: ofRow(row), big, ...affected(before, data) };
+      const back = status === 'approved' ? await this.settle(chatId) : [];
+      await this.paint(chatId);
+      return { sketch: ofRow(row), big, back, ...affected(before, data) };
     } finally {
-      await result.cleanup();
       if (!kept) await rm(dir, { recursive: true, force: true });
     }
+  }
+
+  /** The version of a slot's part that is in the sketch, if one is. */
+  private async fitted(chatId: string, slot: string): Promise<SlotPart | null> {
+    const { rows } = await this.deps.pool.query<PartRow>(
+      `SELECT * FROM sketch_parts WHERE chat_id = $1 AND slot = $2 AND status <> 'rejected'
+        ORDER BY n DESC LIMIT 1`,
+      [chatId, slot],
+    );
+    return rows[0]?.status === 'fitted' ? ofPart(rows[0]) : null;
+  }
+
+  /**
+   * A finished part for its slot. Reality judges the checklist against its own checked runs, tries
+   * the part in the slot, and only when all of it passes the part replaces the slot.
+   */
+  async submit(
+    chatId: string,
+    bot: { id: string; name: string; isMain: boolean },
+    slotId: string,
+    step: Buffer,
+    claims: Record<string, string>,
+    evidence: Evidence[],
+  ): Promise<Submitted> {
+    return this.inTurn(chatId, async () => {
+      const s = await this.latest(chatId);
+      if (!s) return { error: 'There is no sketch in this room.' };
+      if (s.status !== 'approved')
+        return {
+          error: `Version ${s.version} of the sketch is not approved: ${STATUS[s.status]}.`,
+        };
+      const slot = builtSlots(s.data).find((x) => x.id === slotId);
+      if (!slot) return { error: `"${slotId}" is not a slot somebody builds.` };
+      const owner = typeof slot.builder === 'string' ? slot.builder : '';
+      if (owner !== bot.name && !bot.isMain)
+        return {
+          error: owner
+            ? `This slot is ${owner}'s.`
+            : 'Nobody is named as its builder yet: ask the lead to write your name on it.',
+        };
+      const proofs = proofsOf(slot);
+      if (typeof proofs === 'string' || !hasList(slot))
+        return { error: 'This slot has no usable checklist yet: ask the lead for one.' };
+
+      const sha = createHash('sha256').update(step).digest('hex');
+      const { rows: earlier } = await this.deps.pool.query<PartRow>(
+        'SELECT * FROM sketch_parts WHERE chat_id = $1 AND slot = $2 ORDER BY n DESC',
+        [chatId, slotId],
+      );
+      const inside = await this.fitted(chatId, slotId);
+      if (inside?.sha === sha) return { error: 'This very part is in the sketch already.' };
+      const used: UsedRun[] = earlier.flatMap((p) =>
+        p.checks.flatMap((c) =>
+          c.task ? [{ proof: c.id.replace(/^proof_/, ''), task: c.task, sha: p.sha }] : [],
+        ),
+      );
+      const proven = judgeProofs(proofs, claims, evidence, used, sha);
+
+      const n = (earlier[0]?.n ?? 0) + 1;
+      const path = this.partFile(chatId, slotId, n);
+      await mkdir(join(path, '..'), { recursive: true });
+      await writeFile(path, step);
+      const real: Record<string, string> = { [slotId]: path };
+      for (const p of (await this.parts(chatId)).values()) {
+        const f = p.slot === slotId ? null : await this.fitted(chatId, p.slot);
+        if (f) real[p.slot] = this.partFile(chatId, p.slot, f.n);
+      }
+      const dir = join(this.deps.dir, chatId, String(s.version));
+      const drawn = new Map<string, string>();
+      const said = await this.bench(
+        chatId,
+        s.version,
+        s.data,
+        // Unproven, it is still tried, so that the builder hears everything at once.
+        { real, fit: [slotId], draw: proven.every((c) => c.ok) ? 'fitting' : 'never' },
+        async (from, name) => {
+          await copyFile(from, join(dir, `new-${name}`));
+          drawn.set(name, join(dir, `new-${name}`));
+        },
+      );
+      if ('error' in said) {
+        await rm(path, { force: true });
+        for (const p of drawn.values()) await rm(p, { force: true });
+        return said;
+      }
+      const tried = said.fits[slotId];
+      const checks = [
+        ...proven,
+        ...(tried?.checks ?? []),
+        // The whole, with the part in it, is checked once more: real parts against each other.
+        ...(said.summary?.failed ?? []).map((x, k) => ({ id: `whole_${k}`, ok: false, ...x })),
+      ];
+      const fitted = !!said.summary && checks.every((c) => c.ok);
+      for (const [name, from] of drawn)
+        if (fitted) await rename(from, join(dir, name));
+        else await rm(from, { force: true });
+      await this.deps.pool.query(
+        `INSERT INTO sketch_parts (chat_id, slot, n, bot_id, sketch_version, status, checks, mass_g, sha)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [
+          chatId,
+          slotId,
+          n,
+          bot.id,
+          s.version,
+          fitted ? 'fitted' : 'rejected',
+          JSON.stringify(checks),
+          tried?.mass_g ?? 0,
+          sha,
+        ],
+      );
+      await this.paint(chatId);
+      const back = earlier.findIndex((p) => p.status !== 'rejected');
+      return {
+        fitted,
+        n,
+        name: String(slot.name ?? slotId),
+        checks,
+        massG: tried?.mass_g ?? 0,
+        real: Object.keys(real).length - (fitted || inside ? 0 : 1),
+        of: builtSlots(s.data).length,
+        tries: fitted ? 0 : 1 + (back < 0 ? earlier.length : back),
+      };
+    });
+  }
+
+  /** Takes out the real parts the newest approved version has no use for, and says which. */
+  async settle(chatId: string): Promise<SentBack[]> {
+    const { rows } = await this.deps.pool.query<Row>(
+      'SELECT * FROM sketches WHERE chat_id = $1 ORDER BY version DESC LIMIT 1',
+      [chatId],
+    );
+    const [r] = rows;
+    if (r?.status !== 'approved') return [];
+    const out: SentBack[] = [];
+    for (const [slot, why] of Object.entries(r.unfit)) {
+      const { rowCount } = await this.deps.pool.query(
+        `UPDATE sketch_parts SET status = 'outdated', why = $3, changed_at = now()
+          WHERE chat_id = $1 AND slot = $2 AND status = 'fitted'
+            AND n = (SELECT max(n) FROM sketch_parts
+                      WHERE chat_id = $1 AND slot = $2 AND status <> 'rejected')`,
+        [chatId, slot, why],
+      );
+      const s = r.data.slots.find((x) => x.id === slot);
+      if (rowCount)
+        out.push({ slot, name: nameOf(r.data, slot), builder: String(s?.builder ?? ''), why });
+    }
+    if (out.length) await this.paint(chatId);
+    return out;
+  }
+
+  /** Writes onto the drawn sketch where every slot stands: nothing is drawn again for it. */
+  private async paint(chatId: string): Promise<void> {
+    const s = await this.latest(chatId);
+    if (!s) return;
+    const path = join(this.deps.dir, chatId, String(s.version), 'scene.json');
+    const scene = await readFile(path, 'utf8')
+      .then((t) => JSON.parse(t) as { sketch?: { slots?: Json[] } })
+      .catch(() => null);
+    if (!scene?.sketch?.slots) return;
+    const parts = await this.parts(chatId);
+    for (const x of scene.sketch.slots) {
+      if (x.divided) continue;
+      const p = parts.get(String(x.id));
+      if (x.state !== 'real') x.state = s.status === 'approved' && x.builder ? 'working' : 'sketch';
+      x.progress = p
+        ? {
+            passed: p.checks.filter((c) => c.ok).length,
+            total: p.checks.length,
+            version: p.n,
+            status: p.status,
+            why: p.why,
+            checks: p.checks.map(({ id, title, ok, detail }) => ({ id, title, ok, detail })),
+          }
+        : undefined;
+    }
+    await writeFile(`${path}.new`, JSON.stringify(scene), 'utf8');
+    await rename(`${path}.new`, path);
   }
 
   private async prune(chatId: string, newest: number, approved?: number): Promise<void> {
@@ -371,6 +780,7 @@ export class SketchBoard {
           AND version = (SELECT max(version) FROM sketches WHERE chat_id = $1)`,
       [chatId, version, ok ? 'approved' : 'changes', ok, away ? ['draft', 'waiting'] : ['waiting']],
     );
+    if (rowCount) await this.paint(chatId);
     return (rowCount ?? 0) > 0;
   }
 
@@ -383,11 +793,16 @@ export class SketchBoard {
     );
     const dir = join(this.deps.dir, chatId, String(version));
     if (!rowCount || !(await readdir(dir).catch((): string[] => [])).includes(name)) return null;
-    return createReadStream(join(dir, name));
+    const at = await stat(join(dir, name));
+    // A part that goes in redraws the same version: the tag says whether the file moved.
+    return {
+      tag: `"${Math.round(at.mtimeMs)}-${at.size}"`,
+      open: () => createReadStream(join(dir, name)),
+    };
   }
 }
 
-const stateOf = (s: SketchVersion): SketchState => ({
+const stateOf = (s: SketchVersion, c?: Counts): SketchState => ({
   version: s.version,
   status: s.status,
   title: s.data.title,
@@ -398,7 +813,9 @@ const stateOf = (s: SketchVersion): SketchState => ({
   passed: s.summary.checks_passed,
   failed: s.summary.checks_failed,
   why: s.why,
-  updatedAt: s.createdAt,
+  real: c?.real ?? 0,
+  toBuild: builtSlots(s.data).length,
+  updatedAt: c?.touched_at.toISOString() ?? s.createdAt,
 });
 
 function lastJson(stdout: string): Json | null {
@@ -457,7 +874,44 @@ const WRITE: ToolSpec = {
           ring: RING,
           row: { type: ['object', 'null'], description: 'n copies in a line: {n, step [x,y,z]}' },
           max_mass_g: { type: 'number', description: 'The most one piece may weigh' },
-          material: { type: 'string' },
+          material: {
+            type: 'string',
+            description:
+              'As the bench knows it: aluminium, steel, stainless, titanium, brass, copper, inconel, cfrp, gfrp, fr4, abs, pla, nylon, graphite, plywood …',
+          },
+          density_g_cm3: {
+            type: 'number',
+            description: 'For a mix or a bought part (a battery, a filled board): its mean density',
+          },
+          proofs: {
+            type: 'array',
+            description:
+              'The checklist: everything the finished part has to prove in the lab before it goes in, chosen for this very part (a tank: holds its pressure with margin, buckling; an injector: flow, heat, pressure; a board: rules met, temperature, timing). Put the margin into the number. The person sees and approves it. Each is one value that a checked lab run reports.',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                what: { type: 'string', description: 'In the person’s words' },
+                field: {
+                  type: 'string',
+                  description: 'The value the run reports, e.g. burst_margin',
+                },
+                min: { type: 'number' },
+                max: { type: 'number' },
+                target: { type: 'number' },
+                tolerance: { type: 'number' },
+                tolerancePercent: { type: 'number' },
+                equals: { type: 'string' },
+              },
+              required: ['id', 'what', 'field'],
+              additionalProperties: false,
+            },
+          },
+          fit_only: {
+            type: 'string',
+            description:
+              'Instead of proofs, only for a part that carries nothing and can fail at nothing (a spacer, a cover): why fitting is all it has to prove',
+          },
           builder: { type: ['string', 'null'], description: 'Name of the teammate who builds it' },
         },
         ['id'],
@@ -544,15 +998,47 @@ const ASK: ToolSpec = {
   },
 };
 
-/** The lead writes, everybody reads, and whoever builds asks. */
+const SUBMIT: ToolSpec = {
+  name: 'submit_part',
+  description:
+    'Hands in the finished part for a slot. Name the STEP file (on your computer, or the lab task that made it) and, for every proof on the slot’s checklist, the lab run that proves it for THIS shape. Reality reads its own checked results, never your word, and then tries the part in its slot: inside its space, within its mass, a hole for every screw, touching what it joins. Everything passes: it replaces the slot. Anything fails: it comes back with the reasons and nothing changes. Draw the part like the slot’s shape: about the slot’s own Z axis, from z = 0 upwards, in mm, one part even when the slot has several copies. Change the shape and its proofs have to be run again. Hand in only what you would build into the real thing.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      slot: { type: 'string' },
+      file: { type: 'string', description: 'Path of the STEP file on your computer' },
+      task: { type: 'string', description: 'Or the id of the lab task whose model.step it is' },
+      proofs: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: 'Id on the checklist' },
+            task: {
+              type: 'string',
+              description: 'Id of the lab task or bench run that reports it',
+            },
+          },
+          required: ['id', 'task'],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ['slot', 'proofs'],
+    additionalProperties: false,
+  },
+};
+
+/** The lead writes, everybody reads, and whoever builds asks and hands in. */
 export const sketchTools = (lead: boolean, has: boolean): ToolSpec[] =>
-  lead ? [WRITE, ...(has ? [PROPOSE, READ] : [])] : has ? [READ, ASK] : [];
+  lead ? [WRITE, ...(has ? [PROPOSE, READ, SUBMIT] : [])] : has ? [READ, ASK, SUBMIT] : [];
 
 export const SKETCH_PRESENCE: Record<string, ['working' | 'reading', string]> = {
   write_sketch: ['working', 'draws the sketch'],
   propose_sketch: ['working', 'shows you the sketch'],
   read_sketch: ['reading', 'reads the sketch'],
   ask_sketch_change: ['working', 'asks for a change to the sketch'],
+  submit_part: ['working', 'hands in a part'],
 };
 
 const kg = (g: number) => (g >= 1000 ? `${+(g / 1000).toFixed(2)} kg` : `${+g.toFixed(1)} g`);
@@ -587,16 +1073,30 @@ export function profile(d: SketchData, id: string): string {
   ].join('\n');
 }
 
+/** Where the part of a slot stands, in a few words. */
+function standing(p: SlotPart | undefined): string {
+  if (!p) return 'no part handed in yet';
+  if (p.status === 'fitted') return `real part in place (version ${p.n}, ${kg(p.massG)})`;
+  if (p.status === 'outdated') return `its part came out again: ${p.why}`;
+  return `version ${p.n} went back. ${reportText(p.checks)}`;
+}
+
 const line = (d: SketchData, s: SketchItem) =>
   `- ${s.id}: ${nameOf(d, s.id)}${s.in ? `, in ${String(s.in)}` : ''}${typeof s.max_mass_g === 'number' ? `, at most ${kg(s.max_mass_g)}` : ''}, built by ${typeof s.builder === 'string' && s.builder ? s.builder : 'nobody yet'}`;
 
 /** The sketch in a teammate's prompt: where it stands, and the profile of what it builds. */
-export function sketchPrompt(s: SketchVersion, bot: { name: string; isMain: boolean }): string {
+export function sketchPrompt(
+  s: SketchVersion,
+  bot: { name: string; isMain: boolean },
+  parts = new Map<string, SlotPart>(),
+): string {
+  const built = builtSlots(s.data);
+  const real = built.filter((x) => parts.get(x.id)?.inPlace).length;
   const mine = s.data.slots.filter((x) => x.builder === bot.name).slice(0, 12);
   return `
 
 # The sketch: ${s.data.title}, version ${s.version} (${STATUS[s.status]})
-${s.summary.slots} slots, ${s.summary.interfaces} interfaces, at most ${kg(s.summary.mass_g)}, ${s.summary.size_mm.map((v) => Math.round(v)).join(' × ')} mm. Last change: ${s.why || 'drawn'}${
+${s.summary.slots} slots, ${s.summary.interfaces} interfaces, at most ${kg(s.summary.mass_g)}, ${s.summary.size_mm.map((v) => Math.round(v)).join(' × ')} mm. Real parts in place: ${real} of ${built.length}. Last change: ${s.why || 'drawn'}${
     s.summary.checks_failed
       ? `\n${s.summary.checks_failed} of its checks fail: ${s.summary.failed
           .slice(0, 6)
@@ -606,8 +1106,10 @@ ${s.summary.slots} slots, ${s.summary.interfaces} interfaces, at most ${kg(s.sum
   }${
     bot.isMain
       ? '\nYou alone change it (write_sketch). When a teammate asks for a change, judge it by what it does to the neighbours.'
-      : `\nYour parts go into slots of this sketch. Stay inside your slot's space and mass and keep its interfaces exactly; what you cannot keep, ask for with ask_sketch_change.${
-          mine.length ? `\n${mine.map((x) => profile(s.data, x.id)).join('\n')}` : ''
+      : `\nYour parts go into slots of this sketch. Stay inside your slot's space and mass and keep its interfaces exactly; what you cannot keep, ask for with ask_sketch_change. A part goes in only when it is finished: every proof on its checklist passed in the lab for this very shape, and it fits. Then submit_part.${
+          mine.length
+            ? `\n${mine.map((x) => `${profile(s.data, x.id)}\nStands: ${standing(parts.get(x.id))}`).join('\n')}`
+            : ''
         }`
   }`;
 }
@@ -622,7 +1124,20 @@ export interface SketchToolCtx {
   show: (s: SketchVersion, note: string) => Promise<void>;
   /** Tells the room, in a line everybody reads. */
   tell: (text: string) => Promise<void>;
+  /** The bytes of a STEP file on the bot's computer or of a lab task of this room. */
+  part: (from: { file?: string; task?: string }) => Promise<Buffer>;
+  /** The room's checked lab results, the only thing a proof counts on. */
+  evidence: () => Promise<Evidence[]>;
 }
+
+/** What the room hears when a changed sketch takes real parts out again. */
+export const sentBackText = (back: SentBack[]): string =>
+  back
+    .map(
+      (b) =>
+        `The real ${b.name} came out of the sketch again: ${b.why}${b.builder ? ` @${b.builder}: build it to the new version.` : ''}`,
+    )
+    .join('\n');
 
 const strings = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
@@ -653,6 +1168,10 @@ export async function sketchTool(
       const slots = items(input.slots, 'slots');
       const joints = items(input.interfaces, 'interfaces');
       if (typeof slots === 'string') return no(slots);
+      for (const x of slots) {
+        const p = x.proofs === null ? [] : proofsOf(x);
+        if (typeof p === 'string') return no(`The checklist of ${x.id}: ${p}`);
+      }
       if (typeof joints === 'string') return no(joints);
       const got = await board.write(
         chatId,
@@ -680,6 +1199,8 @@ export async function sketchTool(
       const failed = sum.failed.map((f) => `- ${f.title}: ${f.detail}`);
       // Who builds something this touches hears of it, or builds to a sketch that is gone.
       const hit = [...got.slots, ...got.neighbours];
+      if (got.back.length) await ctx.tell(sentBackText(got.back));
+      const open = builtSlots(d).filter((x) => !hasList(x));
       const names = new Set(
         d.slots.filter((x) => hit.includes(x.id)).map((x) => String(x.builder ?? '')),
       );
@@ -692,6 +1213,12 @@ export async function sketchTool(
         text: [
           head,
           ...failed,
+          ...(open.length
+            ? [
+                `No checklist yet (proofs, or fit_only): ${open.map((x) => x.id).join(', ')}. It cannot be proposed without.`,
+              ]
+            : []),
+          ...(got.back.length ? [sentBackText(got.back)] : []),
           sum.checks_failed
             ? 'Correct what fails, then propose it.'
             : s.status === 'approved'
@@ -711,8 +1238,15 @@ export async function sketchTool(
         return no(
           `${s.summary.checks_failed} checks of the sketch fail:\n${s.summary.failed.map((f) => `- ${f.title}: ${f.detail}`).join('\n')}`,
         );
+      const open = builtSlots(s.data).filter((x) => !hasList(x));
+      if (open.length)
+        return no(
+          `Say first what each part has to prove before it goes in (proofs, or fit_only with the reason): ${open.map((x) => x.id).join(', ')}.`,
+        );
       if (ctx.away) {
         await board.decide(chatId, s.version, true, true);
+        const back = await board.settle(chatId);
+        if (back.length) await ctx.tell(sentBackText(back));
         return {
           text: 'Nobody is here to ask, so this version stands. Say in your report that you decided the sketch, and what you assumed.',
         };
@@ -729,12 +1263,15 @@ export async function sketchTool(
       const s = await board.latest(chatId);
       if (!s) return { text: 'There is no sketch in this room.' };
       const ids = strings(input.slots).slice(0, 30);
+      const parts = await board.parts(chatId);
       return {
         text: [
           `${s.data.title}, version ${s.version} (${STATUS[s.status]}). Units are mm and g, Z points up.`,
           ...(ids.length
-            ? ids.map((id) => profile(s.data, id))
-            : s.data.slots.map((x) => line(s.data, x))),
+            ? ids.map((id) => `${profile(s.data, id)}\nStands: ${standing(parts.get(id))}`)
+            : s.data.slots.map(
+                (x) => `${line(s.data, x)}; ${standing(parts.get(x.id)).split('\n')[0]}`,
+              )),
         ].join('\n'),
       };
     }
@@ -756,6 +1293,50 @@ export async function sketchTool(
       return {
         text: `Asked ${lead.name}. Until it is decided, work on what does not depend on it.`,
         handoff: [lead.id],
+      };
+    }
+
+    case 'submit_part': {
+      const file = String(input.file ?? '').trim();
+      const task = String(input.task ?? '').trim();
+      if (!file && !task) return no('Name the STEP file on your computer, or the lab task.');
+      let step: Buffer;
+      try {
+        step = await ctx.part(file ? { file } : { task });
+      } catch (err) {
+        return no(
+          `The part could not be fetched: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      const claims = Object.fromEntries(
+        (Array.isArray(input.proofs) ? (input.proofs as Json[]) : []).map((p) => [
+          String(p?.id ?? ''),
+          String(p?.task ?? ''),
+        ]),
+      );
+      const slot = String(input.slot ?? '');
+      const got = await board.submit(chatId, bot, slot, step, claims, await ctx.evidence());
+      if ('error' in got) return no(got.error);
+      const lead = team.find((b) => b.isMain && b.id !== bot.id);
+      if (got.fitted) {
+        const all = got.real === got.of;
+        await ctx.tell(
+          `${bot.name} built the real ${got.name} (version ${got.n}, ${kg(got.massG)}): all ${got.checks.length} checks passed, it is in the sketch. ${got.real} of ${got.of} parts are real now.${all && lead ? ` @${lead.name}: all of it is real.` : ''}`,
+        );
+        return {
+          text: `It is in. All ${got.checks.length} checks passed; ${got.real} of ${got.of} parts are real. If this was your last slot, hand in your contract with submit_work.`,
+          ...(all && lead ? { handoff: [lead.id] } : {}),
+        };
+      }
+      const stuck = got.tries % 3 === 0 && lead;
+      if (stuck)
+        await ctx.tell(
+          `The part for ${got.name} went back ${got.tries} times in a row. @${lead.name}: look whether the slot asks for something that cannot be built.\n${reportText(got.checks)}`,
+        );
+      return {
+        text: `Not built in: version ${got.n} goes back to you, the sketch is as it was.\n${reportText(got.checks)}\nCorrect it, run the proofs again for the new shape, and hand it in again. If it cannot be done in this slot, use ask_sketch_change.`,
+        isError: true,
+        ...(stuck ? { handoff: [lead.id] } : {}),
       };
     }
 

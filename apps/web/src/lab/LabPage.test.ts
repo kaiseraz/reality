@@ -103,6 +103,8 @@ describe('the lab list', () => {
         sizeMm: [410, 410, 3380],
         passed: 156,
         failed: 0,
+        real: 2,
+        toBuild: 40,
         why: '',
         updatedAt: '2026-12-25T00:00:00Z',
       },
@@ -114,6 +116,7 @@ describe('the lab list', () => {
       src: '/api/chats/c1/sketch/3/',
     });
     expect(groups[0]?.own[0]?.detail).toContain('46 slots · 57 interfaces · at most 35.1 kg');
+    expect(groups[0]?.own[0]?.detail).toContain('2 of 40 parts real');
   });
   it('puts an experiment with the experiments: a bench whose title is a question', () => {
     const bench = (title: string): LabBench => ({

@@ -51,6 +51,7 @@ import numpy as np
 
 from . import kernel
 from .bench import Bench
+from .materials import MATERIALS
 
 SHAPES = ("cylinder", "cone", "nose", "tank", "bell", "box", "plate", "pipe", "profile")
 KINDS = {"bolts": "screws", "thread": "thread", "fit": "fit", "glue": "glued", "weld": "welded", "seal": "seal",
@@ -508,6 +509,13 @@ def _interface(i: dict, where: str) -> dict:
     if i.get("to") is not None:
         ends[1] = [np.array(_vec(i["to"], 3, f"{where}: to"))]
     places = _copies(i, where)
+    # Where a screw goes through, and which way: a finished part has to have a hole there.
+    bores = []
+    if hole and (kind == "bolts" or (kind == "thread" and not d and i.get("to") is None)):
+        for m in places:
+            for p in pts:
+                along = (p - at) / max(np.linalg.norm(p - at), 1e-9) if i.get("radial") else axis[2]
+                bores.append((m[:3, :3] @ p + m[:3, 3], m[:3, :3] @ along))
     turned = [[m[:3, :3] @ p + m[:3, 3] for m in places for p in e] for e in ends]
     shown = [m[:3, :3] @ p + m[:3, 3] for m in places for p in (pts + (ends[1] if i.get("to") is not None else []))]
     n = count * len(places)
@@ -520,14 +528,20 @@ def _interface(i: dict, where: str) -> dict:
         a = np.array(pts)
         gaps = np.linalg.norm(a[:, None] - a[None], axis=2) + np.eye(len(a)) * 1e9
         room = float(gaps.min())
-    return {"ends": turned, "shown": shown, "text": text, "room": room, "hole": hole}
+    return {"ends": turned, "shown": shown, "text": text, "room": room, "hole": hole, "bores": bores}
 
 
 # ── building it ──────────────────────────────────────────────────────────────
 
 
-def build(sketch: dict) -> Bench:
-    """The sketch as a bench: a part for every slot nobody has divided, its checks, and scene.sketch."""
+def build(sketch: dict, real: dict | None = None) -> Bench:
+    """
+    The sketch as a bench: a part for every slot nobody has divided, its checks, and scene.sketch.
+    `real` puts finished parts in their slots ({slot id: solid, in the slot's own frame}): they are
+    shown and weighed instead of the slot, and held against each other. provebench.fit says first
+    whether a part belongs there.
+    """
+    real = real or {}
     slots = [dict(s) for s in sketch.get("slots") or []]
     joints = [dict(i) for i in sketch.get("interfaces") or []]
     if not slots:
@@ -593,11 +607,15 @@ def build(sketch: dict) -> Bench:
             raise SketchError(f"A sketch draws at most {MAX_SOLIDS} solids.")
         for k, shape in enumerate(solids[sid], 1):
             many = len(places) > 1
+            look = {"color": WHITE}
+            if sid in real:
+                shape = real[sid].moved(_location(places[k - 1]))
+                look = {"material": s["material"] if s.get("material") in MATERIALS else "generic"}
             b.add(f"{sid}-{k}" if many else sid, shape, name=f'{s.get("name") or sid}{f" {k}" if many else ""}',
-                  group=s.get("in") or top, color=WHITE, description=str(s.get("job") or ""))
+                  group=s.get("in") or top, description=str(s.get("job") or ""), **look)
     parts_of = {sid: ([f"{sid}-{k + 1}" for k in range(len(x))] if len(x) > 1 else [sid]) for sid, x in solids.items()}
 
-    boxes = {p.id: b.kinds.box(p.shape) for p in b.parts.values()}
+    boxes = {p: b.kinds.box(x) for sid, all_ in solids.items() for p, x in zip(parts_of[sid], all_)}
     lo = np.min([x[0] for x in boxes.values()], axis=0)
     hi = np.max([x[1] for x in boxes.values()], axis=0)
     whole = float(np.linalg.norm(hi - lo))
@@ -688,13 +706,14 @@ def build(sketch: dict) -> Bench:
                  "One piece." if len(islands) == 1 else "Pieces that no interface joins: "
                  + " | ".join(", ".join(by_id[x].get("name") or x for x in g[:6]) for g in islands[:5]))
 
-    total, absurd, unweighed = 0.0, [], []
+    total, allowed, absurd, unweighed = 0.0, 0.0, [], []
     out_slots = []
     for s in slots:
         sid = s["id"]
         row = {"id": sid, "name": s.get("name") or sid, "in": s.get("in"), "job": s.get("job") or "",
                "material": s.get("material") or "", "builder": s.get("builder") or "", "state": s.get("state", "sketch"),
-               "divided": sid in divided, "parts": parts_of.get(sid, [])}
+               "divided": sid in divided, "parts": parts_of.get(sid, []),
+               "proofs": s.get("proofs") or [], "fit_only": s.get("fit_only") or ""}
         if sid in solids:
             kind = b.kinds.of(solids[sid][0])[0]
             box = kind.box(np.eye(4))
@@ -704,6 +723,9 @@ def build(sketch: dict) -> Bench:
             if not isinstance(m, (int, float)) or isinstance(m, bool) or not m > 0:
                 unweighed.append(row["name"])
             else:
+                allowed += m * len(solids[sid])
+                if sid in real:
+                    row["mass_g"] = m = round(mass_of(s, real[sid]), 3)
                 total += m * len(solids[sid])
                 if m > HEAVIEST * kind.volume / 1000:
                     absurd.append(f'{row["name"]}: {m:g} g in {kind.volume / 1000:.2f} cm³')
@@ -720,9 +742,22 @@ def build(sketch: dict) -> Bench:
         most = _vec(limits["size_mm"], 3, "limits.size_mm")
         b.note_check("limit_size", "Within the size limit", bool(np.all(hi - lo <= np.array(most) + 1e-6)), "box round all slots",
                      " × ".join(f"{x:.1f}" for x in hi - lo) + " mm of " + " × ".join(f"{x:g}" for x in most) + " mm.")
-    b.extras["sketch"] = {"slots": out_slots, "interfaces": shown, "mass_g": round(total, 3),
+    b.extras["sketch"] = {"slots": out_slots, "interfaces": shown, "mass_g": round(total, 3), "allowed_g": round(allowed, 3),
                           "size": [round(float(x), 2) for x in hi - lo], "meshes": meshes, "place": place, "shells": shells}
     return b
+
+
+def density_of(slot: dict) -> float | None:
+    """g/cm³ of what a slot is made of: its own figure (a mix, a bought part), or its material's."""
+    d = slot.get("density_g_cm3")
+    if isinstance(d, (int, float)) and not isinstance(d, bool) and 0 < d <= HEAVIEST:
+        return float(d)
+    m = MATERIALS.get(str(slot.get("material") or ""))
+    return m.density_g_cm3 if m and m.density_g_cm3 > 0 else None
+
+
+def mass_of(slot: dict, shape) -> float:
+    return kernel.volume(shape) / 1000 * (density_of(slot) or 0.0)
 
 
 def _within(slot: dict, of: str, by_id: dict) -> bool:
@@ -792,7 +827,7 @@ def summary_of(scene: dict) -> dict:
         "slots": sum(not x["divided"] for x in k["slots"]),
         "solids": len(scene["parts"]),
         "interfaces": len(k["interfaces"]),
-        "mass_g": k["mass_g"],
+        "mass_g": k["allowed_g"],  # what was agreed, so that a light part is no change of the sketch
         "size_mm": k["size"],
         "checks_passed": s["passed"],
         "checks_failed": s["failed"],

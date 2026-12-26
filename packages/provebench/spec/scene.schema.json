@@ -146,6 +146,11 @@
           "volume_mm3": {
             "type": "number"
           },
+          "solids": {
+            "type": "integer",
+            "minimum": 2,
+            "description": "How many solids the part is made of, when it is more than one."
+          },
           "mass_g": {
             "type": [
               "number",

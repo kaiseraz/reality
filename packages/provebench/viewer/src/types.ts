@@ -142,6 +142,21 @@ export interface SketchSlotJson {
   size?: number[];
   volume_cm3?: number;
   max_mass_g?: number;
+  /** What its real part weighs. */
+  mass_g?: number;
+  /** What the finished part has to prove before it goes in. */
+  proofs?: { id: string; what: string; field: string; min?: number; max?: number; target?: number; equals?: string }[];
+  /** Or why fitting is all it has to do. */
+  fit_only?: string;
+  /** The newest part handed in for it, and how it did. */
+  progress?: {
+    passed: number;
+    total: number;
+    version: number;
+    status: 'fitted' | 'rejected' | 'outdated';
+    why: string;
+    checks: { id: string; title: string; ok: boolean; detail: string }[];
+  };
 }
 
 export interface SketchJson {

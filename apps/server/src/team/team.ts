@@ -81,7 +81,7 @@ const PRESENCE_ONLY =
  * circuit's nets was "met" that way.
  */
 export function weakCheck(c: ContractCheck): string | null {
-  if (c.type === 'task') return null;
+  if (c.type === 'task' || c.type === 'part') return null;
   if (c.type === 'file') {
     return c.contains && c.contains.trim().length >= 3
       ? null
@@ -114,6 +114,8 @@ export function describeCheck(c: ContractCheck): string {
       return `${c.path} exists on its computer${c.contains ? ` and contains "${c.contains}"` : ''}`;
     case 'task':
       return 'a lab task or bench experiment it ran passes independent verification';
+    case 'part':
+      return 'its parts are in the sketch: every proof passed in the lab, and they fit';
     case 'review':
       return c.command
         ? `\`${c.command}\` exits 0 in the project folder, and then you accept it`
@@ -606,6 +608,28 @@ export class TeamService {
             detail: `bench experiment ${b.run_id.slice(0, 8)} passed ${b.passed} checks, with two programs that agree`,
           };
         return { passed: false, detail: 'no task of yours has passed verification yet' };
+      }
+      case 'part': {
+        const { rows } = await this.pool.query<{ slot: string; name: string; real: boolean }>(
+          `WITH now AS (SELECT data FROM sketches WHERE chat_id = $1 ORDER BY version DESC LIMIT 1),
+                slots AS (SELECT s FROM now, jsonb_array_elements(data->'slots') s)
+           SELECT s->>'id' AS slot, COALESCE(s->>'name', s->>'id') AS name,
+                  COALESCE((SELECT p.status = 'fitted' FROM sketch_parts p
+                             WHERE p.chat_id = $1 AND p.slot = s->>'id' AND p.status <> 'rejected'
+                             ORDER BY p.n DESC LIMIT 1), false) AS real
+             FROM slots
+            WHERE s->>'builder' = $2 AND NOT EXISTS (SELECT 1 FROM slots x WHERE x.s->>'in' = slots.s->>'id')`,
+          [c.chatId, bot.name],
+        );
+        const open = rows.filter((r) => !r.real);
+        if (!rows.length)
+          return { passed: false, detail: 'no slot of the sketch names this bot as its builder' };
+        return {
+          passed: !open.length,
+          detail: open.length
+            ? `not in the sketch yet: ${open.map((r) => r.name).join(', ')} (submit_part)`
+            : `in the sketch, all checks passed: ${rows.map((r) => r.name).join(', ')}`,
+        };
       }
       case 'review':
         return c.check.command

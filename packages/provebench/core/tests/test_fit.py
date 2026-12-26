@@ -1,0 +1,137 @@
+"""Finished parts tried in their slots: what belongs there goes in, everything else is sent back with a reason."""
+
+import copy
+import json
+import math
+import os
+
+import jsonschema
+import pytest
+from build123d import Box, Compound, Cylinder, Pos, export_step
+
+from provebench.fit import fit, read_part
+from provebench.sketch import SketchError, build, summary_of
+from provebench.standard import circle_points
+
+SCHEMA = json.load(open(os.path.join(os.path.dirname(__file__), "..", "..", "spec", "scene.schema.json"), encoding="utf-8"))
+
+# A flange on a tube, twelve screws; three feet round the tube; a stud on top.
+SKETCH = {
+    "title": "Flange",
+    "slots": [
+        {"id": "flange", "name": "Flange", "shape": {"type": "cylinder", "d": 90, "h": 10, "bore": 40}, "at": [0, 0, 100],
+         "material": "aluminium", "max_mass_g": 140},
+        {"id": "tube", "name": "Tube", "shape": {"type": "cylinder", "d": 90, "h": 100, "bore": 40}, "material": "steel",
+         "max_mass_g": 4000},
+        {"id": "foot", "name": "Foot", "shape": {"type": "box", "size": [20, 10, 30]}, "at": [55, 0, 0], "ring": {"n": 3},
+         "material": "steel", "max_mass_g": 50},
+    ],
+    "interfaces": [
+        {"id": "screws", "kind": "bolts", "between": ["flange", "tube"], "at": [0, 0, 100], "d": 70, "count": 12, "size": "M5"},
+        {"id": "feet", "kind": "weld", "between": ["foot", "tube"], "at": [45, 0, 15], "axis": [1, 0, 0], "ring": {"n": 3}},
+    ],
+}
+
+
+def flange(holes=12, d=5.5, shift=0.0, r=45, h=10):
+    body = Pos(0, 0, h / 2) * (Cylinder(r, h) - Cylinder(20, h))
+    for k, (x, y, _) in enumerate(circle_points(70, 12)):
+        if k < holes:
+            body -= Pos(x + (shift if k == 0 else 0), y, h / 2) * Cylinder(d / 2, h * 2)
+    return body
+
+
+def bad(got):
+    return {c["id"]: c["detail"] for c in got["checks"] if not c["ok"]}
+
+
+def test_a_part_that_belongs_goes_in():
+    got = fit(SKETCH, "flange", flange())
+    assert got["ok"], bad(got)
+    assert got["mass_g"] == pytest.approx(math.pi * ((45**2 - 20**2) - 12 * 2.75**2) * 10 * 2.7e-3, abs=0.01)
+    assert [c["id"] for c in got["checks"]] == ["sound", "inside", "mass", "joint_screws"]
+
+
+def test_a_missing_hole_one_beside_its_place_and_a_wrong_size_are_named():
+    missing = bad(fit(SKETCH, "flange", flange(holes=11)))["joint_screws"]
+    assert "11 of 12" in missing and "none at" in missing
+    assert "2.0 mm off" in bad(fit(SKETCH, "flange", flange(shift=2)))["joint_screws"]
+    assert "0 of 12" in bad(fit(SKETCH, "flange", flange(d=8.5)))["joint_screws"]
+    pins = flange(holes=0)
+    assert "0 of 12" in bad(fit(SKETCH, "flange", pins))["joint_screws"]
+
+
+def test_what_sticks_out_and_what_is_too_heavy_is_sent_back():
+    out = bad(fit(SKETCH, "flange", flange(h=13)))
+    assert "3.0 mm" in out["inside"] and "mass" in out
+    s = copy.deepcopy(SKETCH)
+    s["slots"][0]["material"] = "steel"
+    assert set(bad(fit(s, "flange", flange()))) == {"mass"}
+    s["slots"][0]["material"] = "unobtainium"
+    assert "density" in bad(fit(s, "flange", flange()))["mass"]
+    s["slots"][0]["density_g_cm3"] = 2.0
+    assert fit(s, "flange", flange())["ok"]
+
+
+def test_a_part_drawn_at_its_place_in_the_whole_is_told_so():
+    assert "from z = 0" in bad(fit(SKETCH, "flange", Pos(0, 0, 100) * flange()))["inside"]
+
+
+def test_copies_are_one_part_and_have_to_touch_what_they_are_welded_to():
+    foot = Pos(0, 0, 15) * Box(20, 10, 30)
+    assert fit(SKETCH, "foot", foot)["ok"], bad(fit(SKETCH, "foot", foot))
+    short = Pos(4, 0, 15) * Box(12, 10, 30)
+    assert "misses it by 8.0 mm" in bad(fit(SKETCH, "foot", short))["joint_feet"]
+
+
+def test_a_thread_is_a_hole_or_a_stud_on_its_axis():
+    s = {"title": "Eye", "slots": [
+        {"id": "plate", "name": "Plate", "shape": {"type": "box", "size": [40, 40, 10]}, "material": "steel", "max_mass_g": 200},
+        {"id": "eye", "name": "Eye", "shape": {"type": "cylinder", "d": 20, "h": 20}, "at": [0, 0, 10], "material": "steel", "max_mass_g": 60}],
+        "interfaces": [{"id": "t", "kind": "thread", "between": ["plate", "eye"], "at": [0, 0, 10], "size": "M8"}]}
+    plate = Pos(0, 0, 5) * Box(40, 40, 10)
+    assert "joint_t" in bad(fit(s, "plate", plate))
+    assert fit(s, "plate", plate - Pos(0, 0, 5) * Cylinder(3.4, 10))["ok"]
+    assert fit(s, "eye", Pos(0, 0, 10) * Cylinder(4, 20))["ok"]
+
+
+def test_a_part_of_several_solids_is_read_from_its_file(tmp_path):
+    two = Compound(children=[Pos(0, 0, 5) * Box(20, 10, 10), Pos(0, 0, 20) * Box(20, 10, 20)])
+    path = str(tmp_path / "foot.step")
+    export_step(two, path)
+    got = fit(SKETCH, "foot", read_part(path))
+    assert got["ok"], bad(got)
+    (tmp_path / "x.step").write_text("nothing")
+    with pytest.raises(SketchError):
+        read_part(str(tmp_path / "x.step"))
+
+
+def test_the_sketch_shows_and_weighs_the_real_parts(tmp_path):
+    s = copy.deepcopy(SKETCH)
+    s["slots"][0]["state"] = "real"
+    s["slots"][2]["state"] = "real"
+    before = summary_of(build(SKETCH).save(str(tmp_path / "a")))
+    scene = build(s, {"flange": flange(), "foot": Pos(0, 0, 15) * Box(20, 10, 30)}).save(str(tmp_path / "b"))
+    jsonschema.validate(scene, SCHEMA)
+    after = summary_of(scene)
+    assert after["checks_failed"] == 0, after["failed"]
+    assert after["mass_g"] == before["mass_g"]
+    assert scene["sketch"]["mass_g"] == pytest.approx(before["mass_g"] - (140 - 130.14) - 3 * (50 - 47.1), abs=0.6)
+    parts = {p["id"]: p for p in scene["parts"]}
+    assert parts["flange"]["material"] == "aluminium" and parts["foot-2"]["material"] == "steel"
+
+
+def test_two_holes_that_only_just_touch_are_named_with_their_place():
+    body = Pos(0, 0, 5) * Box(80, 40, 10) - Pos(-10, 0, 5) * Cylinder(10, 20) - Pos(10, 0, 5) * Cylinder(10, 20)
+    s = {"title": "Plate", "slots": [{"id": "p", "name": "Plate", "shape": {"type": "box", "size": [80, 40, 10]},
+                                      "material": "steel", "max_mass_g": 300}], "interfaces": []}
+    assert "[0.0, 0.0," in bad(fit(s, "p", body))["sound"]
+    assert fit(s, "p", Pos(0, 0, 5) * Box(80, 40, 10))["ok"]
+
+
+def test_a_part_of_solids_that_lie_on_each_other_goes_in(tmp_path):
+    s = copy.deepcopy(SKETCH)
+    two = Compound(children=[Pos(0, 0, 5) * Box(20, 10, 10), Pos(0, 0, 20) * Box(20, 10, 20)])
+    assert fit(s, "foot", two)["ok"], bad(fit(s, "foot", two))
+    got = summary_of(build(s, {"foot": two}).save(str(tmp_path / "c")))
+    assert got["checks_failed"] == 0, got["failed"]

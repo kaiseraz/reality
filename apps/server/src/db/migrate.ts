@@ -1006,6 +1006,30 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
       );
     `,
   },
+  {
+    // The parts handed in for the slots of a sketch, every version of them. A slot is real while
+    // its newest part that was not rejected is fitted. unfit: what a version of the sketch takes
+    // out once it is approved, with the reason.
+    id: '0046_sketch_parts',
+    sql: `
+      ALTER TABLE sketches ADD COLUMN unfit jsonb NOT NULL DEFAULT '{}';
+      CREATE TABLE sketch_parts (
+        chat_id        text NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+        slot           text NOT NULL,
+        n              integer NOT NULL,
+        bot_id         text,
+        sketch_version integer NOT NULL,
+        status         text NOT NULL CHECK (status IN ('fitted', 'rejected', 'outdated')),
+        checks         jsonb NOT NULL,
+        mass_g         double precision NOT NULL DEFAULT 0,
+        sha            text NOT NULL,
+        why            text NOT NULL DEFAULT '',
+        created_at     timestamptz NOT NULL DEFAULT now(),
+        changed_at     timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (chat_id, slot, n)
+      );
+    `,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {

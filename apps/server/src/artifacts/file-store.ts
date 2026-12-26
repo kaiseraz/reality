@@ -94,6 +94,14 @@ export class FileStore {
     return rows[0] ? toFile(rows[0]) : undefined;
   }
 
+  async forTask(taskId: string): Promise<StoredFile[]> {
+    const { rows } = await this.pool.query<Row>(
+      'SELECT * FROM task_files WHERE task_id = $1 ORDER BY name',
+      [taskId],
+    );
+    return rows.map(toFile);
+  }
+
   async forStep(taskId: string, stepId: string): Promise<StoredFile[]> {
     const { rows } = await this.pool.query<Row>(
       'SELECT * FROM task_files WHERE task_id = $1 AND step_id = $2 ORDER BY name',

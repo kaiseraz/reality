@@ -86,6 +86,8 @@ export const ContractCheck = z.discriminatedUnion('type', [
     contains: z.string().max(200).optional(),
   }),
   z.object({ type: z.literal('task') }),
+  // Every slot of the sketch that names this bot as its builder holds its real part.
+  z.object({ type: z.literal('part') }),
   // A person decides, after code: the command runs first, and only work that passes it is shown.
   z.object({ type: z.literal('review'), command: z.string().min(1).max(2000).optional() }),
 ]);
@@ -512,6 +514,10 @@ export interface SketchState {
   passed: number;
   failed: number;
   why: string;
+  /** Slots whose real part is in place. */
+  real: number;
+  /** Slots that need one: those others are inside of do not. */
+  toBuild: number;
   updatedAt: string;
 }
 

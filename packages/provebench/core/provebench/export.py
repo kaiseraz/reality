@@ -191,6 +191,7 @@ def write_bundle(bench, out_dir: str, preview: bool = False) -> dict:
                 "color": p.color or mat.color,
                 "description": p.description,
                 "volume_mm3": round(vol, 4),
+                **({"solids": n} if (n := len(p.shape.solids())) > 1 else {}),
                 "mass_g": None if M.mass_g(vol, p.material) is None else round(M.mass_g(vol, p.material), 4),
                 "valid": None if preview else kind.valid,
                 "bounds": {"min": [round(x, 4) for x in lo], "max": [round(x, 4) for x in hi]},

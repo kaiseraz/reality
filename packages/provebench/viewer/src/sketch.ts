@@ -92,6 +92,39 @@ const STATE: Record<SlotState, string> = { sketch: 'Sketch', working: 'Being bui
 const mass = (g: number) => (g >= 1000 ? `${+(g / 1000).toPrecision(3)} kg` : `${+g.toFixed(1)} g`);
 const chip = (s: SlotState) => `<span class="pb-slot-state pb-slot-${s}"><i></i>${STATE[s]}</span>`;
 
+const count = (p: NonNullable<SketchSlotJson['progress']>) => `${p.passed} of ${p.total} checks passed`;
+
+/** The parts that were handed in and are not in place yet: how far each is. */
+function going(slots: SketchSlotJson[]): string {
+  const rows = slots.filter((s) => s.state !== 'real' && s.progress);
+  if (!rows.length) return '';
+  return `<ul class="pb-slot-going">${rows
+    .slice(0, 8)
+    .map((s) => `<li><button data-slot="${esc(s.id)}"><b>${esc(s.name)}</b><span>${s.progress!.status === 'outdated' ? 'has to be built again' : count(s.progress!)}</span></button></li>`)
+    .join('')}</ul>`;
+}
+
+/** What the part has to prove, and after it was handed in, what of that it did. */
+function checklist(slot: SketchSlotJson): string {
+  const p = slot.progress;
+  const done = new Map((p?.status === 'outdated' ? [] : (p?.checks ?? [])).map((c) => [c.id, c]));
+  const proofs = (slot.proofs ?? []).map((x) => ({ id: `proof_${x.id}`, title: x.what }));
+  const known = new Set(proofs.map((x) => x.id));
+  const all = [...proofs, ...[...done.values()].filter((c) => !known.has(c.id))];
+  if (!all.length && !slot.fit_only) return '';
+  const row = (x: { id: string; title: string }) => {
+    const c = done.get(x.id);
+    const mark = c ? (c.ok ? 'ok' : 'bad') : 'open';
+    return `<li class="pb-check-${mark}" title="${esc(c?.detail ?? 'Not proven yet')}"><i>${c ? (c.ok ? '✓' : '✗') : '○'}</i><div>${esc(x.title)}${c && !c.ok ? `<span>${esc(c.detail)}</span>` : ''}</div></li>`;
+  };
+  return `<h5>Checklist${p && p.status !== 'outdated' ? `<em>${count(p)}</em>` : ''}</h5>
+    ${p && p.total && p.status !== 'outdated' ? `<div class="pb-slot-bar${p.passed === p.total ? ' pb-slot-full' : ''}"><i style="width:${(100 * p.passed) / p.total}%"></i></div>` : ''}
+    ${p?.status === 'outdated' ? `<p>Version ${p.version} came out again: ${esc(p.why)}</p>` : ''}
+    ${p?.status === 'rejected' ? `<p>Version ${p.version} went back to its builder.</p>` : ''}
+    ${slot.fit_only ? `<p>Only has to fit: ${esc(slot.fit_only)}</p>` : ''}
+    <ul class="pb-slot-list">${all.map(row).join('')}</ul>`;
+}
+
 /** The slot's profile: where it is, how much room and mass it has, and what joins it to whom. */
 export function slotCard(sketch: SketchJson, slot: SketchSlotJson | undefined): string {
   const name = new Map(sketch.slots.map((s) => [s.id, s.name]));
@@ -99,12 +132,13 @@ export function slotCard(sketch: SketchJson, slot: SketchSlotJson | undefined): 
     const open = sketch.slots.filter((s) => !s.divided);
     const n = (s: SlotState) => open.filter((x) => x.state === s).length;
     return `<div class="pb-slot-sum"><b>${open.length}</b> slots · <b>${sketch.interfaces.length}</b> interfaces · at most <b>${mass(sketch.mass_g)}</b></div>
-      <div class="pb-slot-key">${(['sketch', 'working', 'real'] as const).filter((s) => n(s)).map((s) => `${chip(s)}<em>${n(s)}</em>`).join('')}</div>`;
+      <div class="pb-slot-key">${(['sketch', 'working', 'real'] as const).filter((s) => n(s)).map((s) => `${chip(s)}<em>${n(s)}</em>`).join('')}</div>${going(open)}`;
   }
   const rows: [string, string][] = [
     ['Part of', slot.in ? (name.get(slot.in) ?? slot.in) : 'the whole'],
     ['Space', `${(slot.size ?? []).map((v) => +v.toFixed(1)).join(' × ')} mm`],
     ['At most', slot.max_mass_g ? `${mass(slot.max_mass_g)}${(slot.count ?? 1) > 1 ? ` each, ${slot.count} of them` : ''}` : '—'],
+    ...(slot.mass_g ? [['Weighs', mass(slot.mass_g)] as [string, string]] : []),
     ['Material', slot.material ? slot.material.replace(/_/g, ' ') : 'open'],
     ['Built by', slot.builder || 'open'],
   ];
@@ -112,6 +146,7 @@ export function slotCard(sketch: SketchJson, slot: SketchSlotJson | undefined): 
   return `<div class="pb-slot-head"><strong>${esc(slot.name)}</strong>${chip(slot.state)}<button data-slot-close title="Close">✕</button></div>
     ${slot.job ? `<p>${esc(slot.job)}</p>` : ''}
     <dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
+    ${checklist(slot)}
     <h5>Interfaces</h5>
     <ul>${joints
       .map((j) => {

@@ -1,9 +1,10 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { BotView, ChatState, LabSketch, SketchState } from '@reality/schemas';
 import { buildApp } from '../src/app.ts';
 import type { AgentModel, Block, TurnResult } from '../src/chat/model.ts';
@@ -23,16 +24,26 @@ import {
   type SketchSummary,
   type SketchToolCtx,
 } from '../src/team/sketch.ts';
+import type { Contract } from '../src/team/team.ts';
+import { hasList, judgeProofs, proofsOf, type UsedRun } from '../src/team/parts.ts';
 import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
+
+const FIT = { fit_only: 'it carries nothing here' };
+const BURST = { id: 'burst', what: 'holds twice its pressure', field: 'burst_margin', min: 2 };
+const EVIDENCE = [
+  { id: 'E1', stepId: 'aaaaaaaa/simulate', values: { burst_margin: 2.4 } },
+  { id: 'E2', stepId: 'bbbbbbbb/simulate', values: { burst_margin: 1.4 } },
+  { id: 'E3', stepId: 'cccccccc/simulate', values: { burst_margin: 2.6 } },
+];
 
 const DATA: SketchData = {
   title: 'Rocket',
   description: '',
   limits: {},
   slots: [
-    { id: 'tank', name: 'Tank', h: 500, max_mass_g: 2000, builder: 'Ada' },
-    { id: 'engine', name: 'Engine', h: 200, max_mass_g: 1500, builder: 'Ben' },
-    { id: 'fin', name: 'Fin', h: 100, max_mass_g: 500, builder: 'Cem' },
+    { id: 'tank', name: 'Tank', h: 500, max_mass_g: 2000, builder: 'Ada', proofs: [BURST] },
+    { id: 'engine', name: 'Engine', h: 200, max_mass_g: 1500, builder: 'Ben', ...FIT },
+    { id: 'fin', name: 'Fin', h: 100, max_mass_g: 500, builder: 'Cem', ...FIT },
   ],
   interfaces: [
     { id: 'thrust', kind: 'bolts', between: ['tank', 'engine'], count: 12, size: 'M5' },
@@ -59,16 +70,55 @@ function summaryOf(d: SketchData): SketchSummary {
   };
 }
 
+/** The fake bench tries parts too: a file that says "big" sticks out, one that says "clash" hits another. */
 const runner = {
   async run(req: RunRequest): Promise<RunResult> {
-    const data = JSON.parse(readFileSync(req.inputs?.[0]?.hostPath ?? '', 'utf8')) as SketchData;
+    const read = (name: string) =>
+      readFileSync(req.inputs?.find((i) => i.name === name)?.hostPath ?? '', 'utf8');
+    const data = JSON.parse(read('sketch.json')) as SketchData;
+    const job = JSON.parse(read('job.json')) as {
+      real: Record<string, string>;
+      fit: string[];
+      draw: string;
+    };
+    const fits = Object.fromEntries(
+      job.fit.map((slot) => {
+        const h = Number(data.slots.find((s) => s.id === slot)?.h);
+        const ok = !read(job.real[slot] ?? '').includes('big') && h >= 100;
+        const inside = { id: 'inside', title: 'It stays in its space', ok };
+        const detail = ok ? 'Nothing sticks out.' : 'It sticks out by 3.0 mm.';
+        return [slot, { ok, mass_g: 90, checks: [{ ...inside, detail }] }];
+      }),
+    );
+    const draw =
+      job.draw === 'always' || (job.draw === 'fitting' && Object.values(fits).every((x) => x.ok));
+    const clash = Object.values(job.real).some((f) => read(f).includes('clash'));
+    const summary = summaryOf(data);
+    if (clash) summary.failed.push({ title: 'Nothing overlaps', detail: 'Two parts do.' });
     const dir = await mkdtemp(join(tmpdir(), 'fake-sketch-'));
     const refused = data.slots.find((s) => s.refuse);
-    const names = refused ? [] : ['scene.json', 'checks.json', 'model.glb', 'model.step', 'x.txt'];
-    for (const n of names) await writeFile(join(dir, n), `{"${n}": ${data.slots.length}}`);
+    const names =
+      refused || !draw ? [] : ['scene.json', 'checks.json', 'model.glb', 'model.step', 'x.txt'];
+    for (const n of names)
+      await writeFile(
+        join(dir, n),
+        n === 'scene.json'
+          ? JSON.stringify({
+              sketch: {
+                slots: data.slots.map((s) => ({
+                  id: s.id,
+                  builder: s.builder,
+                  state: s.id in job.real ? 'real' : 'sketch',
+                })),
+              },
+            })
+          : `{"${n}": ${data.slots.length}}`,
+      );
     return {
       status: refused ? 'failed' : 'succeeded',
-      stdout: JSON.stringify(refused ? { error: 'Slot "Fin" needs a shape.' } : summaryOf(data)),
+      stdout: JSON.stringify(
+        refused ? { error: 'Slot "Fin" needs a shape.' } : { fits, ...(draw ? { summary } : {}) },
+      ),
       stderr: '',
       outputs: names.map((name) => ({ name, path: join(dir, name), sizeBytes: 9 })),
       cleanup: () => rm(dir, { recursive: true, force: true }),
@@ -87,7 +137,13 @@ describe('a sketch and its changes (pure)', () => {
     });
     expect(d.slots.map((s) => s.id)).toEqual(['tank', 'engine', 'nose']);
     // Nobody declares a slot real by writing it.
-    expect(d.slots[0]).toEqual({ id: 'tank', name: 'Tank', h: 500, max_mass_g: 1900 });
+    expect(d.slots[0]).toEqual({
+      id: 'tank',
+      name: 'Tank',
+      h: 500,
+      max_mass_g: 1900,
+      proofs: [BURST],
+    });
     expect(d.interfaces.map((i) => i.id)).toEqual(['thrust']);
     expect(DATA.slots).toHaveLength(3);
   });
@@ -116,6 +172,40 @@ describe('a sketch and its changes (pure)', () => {
     expect(big({ limits: { mass_g: 9000 } })).toEqual(['its limits changed']);
   });
 
+  it('asks again when a checklist is loosened', () => {
+    const was = { data: DATA, summary: summaryOf(DATA) };
+    const data = changed(DATA, { slots: [{ id: 'tank', proofs: [{ ...BURST, min: 1.1 }] }] });
+    expect(bigChange(was, { data, summary: summaryOf(data) })).toEqual([
+      'another checklist for Tank',
+    ]);
+    // Nor is one written without the person seeing it.
+    const bare = changed(DATA, { slots: [{ id: 'fin', fit_only: null }] });
+    expect(bigChange({ data: bare, summary: summaryOf(bare) }, was)).toEqual([
+      'another checklist for Fin',
+    ]);
+  });
+
+  it('reads a checklist, and refuses one nobody could check', () => {
+    expect(proofsOf({ proofs: [BURST] })).toEqual([BURST]);
+    expect(hasList({ proofs: [] })).toBe(false);
+    expect(hasList(FIT)).toBe(true);
+    expect(proofsOf({ proofs: [{ id: 'x', what: 'is good', field: 'f' }] })).toContain('x:');
+    expect(proofsOf({ proofs: [BURST, BURST] })).toContain('same id');
+  });
+
+  it('counts only a checked run, that reaches the value, and was made for this very shape', () => {
+    const judge = (task: string, used: UsedRun[] = []) =>
+      judgeProofs([BURST], { burst: task }, EVIDENCE, used, 'new')[0];
+    expect(judge('aaaaaaaa')).toMatchObject({ ok: true, task: 'aaaaaaaa' });
+    expect(judge('bbbbbbbb')).toMatchObject({ ok: false });
+    expect(judge('bbbbbbbb')?.detail).toContain('1.4');
+    expect(judge('dddddddd')?.detail).toContain('not a checked result');
+    expect(judge('')?.detail).toContain('No run named');
+    const used = [{ proof: 'burst', task: 'aaaaaaaa', sha: 'old' }];
+    expect(judge('aaaaaaaa', used)?.detail).toContain('earlier shape');
+    expect(judge('aaaaaaaa', [{ ...used[0]!, sha: 'new' }])?.ok).toBe(true);
+  });
+
   it('gives a builder its slot with both ends of every interface', () => {
     const text = profile(DATA, 'engine');
     expect(text).toContain('## Engine (engine)');
@@ -129,6 +219,7 @@ describe('a sketch and its changes (pure)', () => {
     expect(sketchTools(false, true).map((t) => t.name)).toEqual([
       'read_sketch',
       'ask_sketch_change',
+      'submit_part',
     ]);
     expect(sketchTools(false, false)).toEqual([]);
   });
@@ -165,6 +256,7 @@ describe('the sketch of a room (database)', () => {
   let dir: string;
   let chatId: string;
   let board: SketchBoard;
+  let pool: pg.Pool;
   const model = new Scripted();
 
   beforeAll(async () => {
@@ -185,6 +277,7 @@ describe('the sketch of a room (database)', () => {
     });
     // The bench itself is tested in packages/provebench; here it is told what to say.
     board = rt.sketches;
+    pool = new pg.Pool({ connectionString: TEST_DATABASE_URL });
     (board as unknown as { deps: { runner: unknown } }).deps.runner = runner;
     app = buildApp(config, rt);
     const lead = (await app.inject({ url: '/api/bots' })).json<BotView[]>().find((b) => b.isMain);
@@ -193,6 +286,7 @@ describe('the sketch of a room (database)', () => {
   }, 60_000);
   afterAll(async () => {
     await app.close();
+    await pool.end();
     await rt.close();
     await rm(dir, { recursive: true, force: true });
   });
@@ -223,7 +317,15 @@ describe('the sketch of a room (database)', () => {
 
   it('serves what the bench wrote of it, and nothing else', async () => {
     const get = (path: string) => app.inject({ url: `/api/chats/${chatId}/sketch/${path}` });
-    expect((await get('1/scene.json')).json()).toEqual({ 'scene.json': 3 });
+    const scene = await get('1/scene.json');
+    expect(scene.json<{ sketch: { slots: unknown[] } }>().sketch.slots).toHaveLength(3);
+    // The same version is drawn again when a part goes in: it is asked for each time.
+    expect(scene.headers['cache-control']).toContain('no-cache');
+    const again = await app.inject({
+      url: `/api/chats/${chatId}/sketch/1/scene.json`,
+      headers: { 'if-none-match': String(scene.headers.etag) },
+    });
+    expect(again.statusCode).toBe(304);
     for (const path of ['1/x.txt', '1/sketch.json', '2/scene.json', '1/..%2f..%2fx'])
       expect((await get(path)).statusCode).toBe(404);
   });
@@ -293,6 +395,8 @@ describe('the sketch of a room (database)', () => {
       away: false,
       show: async () => {},
       tell: async (t) => void told.push(t),
+      part: async (from) => Buffer.from(from.file ?? ''),
+      evidence: async () => EVIDENCE,
     };
   };
 
@@ -358,5 +462,143 @@ describe('the sketch of a room (database)', () => {
     const out = await sketchTool(board, lead, 'propose_sketch', { note: 'x' });
     expect(out?.waiting).toBeUndefined();
     expect((await state()).status).toBe('approved');
+  });
+
+  const slots = async () => {
+    const { version } = await state();
+    const res = await app.inject({ url: `/api/chats/${chatId}/sketch/${version}/scene.json` });
+    const all = res.json<{
+      sketch: { slots: { id: string; state: string; progress?: Record<string, unknown> }[] };
+    }>().sketch.slots;
+    return Object.fromEntries(all.map((s) => [s.id, s]));
+  };
+  const hand = (bot: string, slot: string, file: string, task = '', told: string[] = []) =>
+    sketchTool(board, ctx(bot, told), 'submit_part', {
+      slot,
+      file,
+      proofs: task ? [{ id: 'burst', task }] : [],
+    });
+
+  it('sends back a part that is not proven or does not fit, and says all of it at once', async () => {
+    expect((await slots()).tank).toMatchObject({ state: 'working' });
+    expect((await hand('Ben', 'tank', 'v0', 'aaaaaaaa'))?.text).toContain("Ada's");
+    const out = await hand('Ada', 'tank', 'big v1', 'bbbbbbbb');
+    expect(out?.isError).toBe(true);
+    expect(out?.text).toContain('0 of 2 checks passed');
+    expect(out?.text).toContain('burst_margin is 1.4');
+    expect(out?.text).toContain('sticks out by 3.0 mm');
+    expect((await slots()).tank).toMatchObject({
+      state: 'working',
+      progress: { passed: 0, total: 2, version: 1, status: 'rejected' },
+    });
+    expect((await state()).real).toBe(0);
+  });
+
+  it('puts the part in when everything passes', async () => {
+    const told: string[] = [];
+    const out = await hand('Ada', 'tank', 'v2', 'aaaaaaaa', told);
+    expect(out?.isError).toBeUndefined();
+    expect(told[0]).toContain('1 of 3 parts are real now');
+    expect((await slots()).tank).toMatchObject({
+      state: 'real',
+      progress: { passed: 2, total: 2 },
+    });
+    expect(await state()).toMatchObject({ real: 1, toBuild: 3 });
+    expect((await hand('Ada', 'tank', 'v2', 'aaaaaaaa'))?.text).toContain('already');
+  });
+
+  it('keeps the good part when a new one fails, and does not take an old run for a new shape', async () => {
+    const out = await hand('Ada', 'tank', 'v3', 'aaaaaaaa');
+    expect(out?.text).toContain('earlier shape');
+    expect((await slots()).tank?.state).toBe('real');
+    expect((await state()).real).toBe(1);
+  });
+
+  it('sends back a part that hits a real neighbour, and calls the lead after three tries', async () => {
+    const told: string[] = [];
+    for (const k of [1, 2]) await hand('Ben', 'engine', `clash ${k}`, '', told);
+    expect(told).toEqual([]);
+    const third = await hand('Ben', 'engine', 'clash 3', '', told);
+    expect(third?.text).toContain('Two parts do.');
+    expect(third?.handoff).toEqual(['reality']);
+    expect(told[0]).toContain('went back 3 times in a row. @Reality');
+    expect((await slots()).engine?.state).toBe('working');
+  });
+
+  it('takes a real part out when its slot changes, once that change is approved', async () => {
+    const lead = ctx('Reality');
+    await sketchTool(board, lead, 'write_sketch', {
+      slots: [{ id: 'tank', proofs: [{ ...BURST, min: 2.5 }] }],
+      why: 'more margin',
+    });
+    // Another change before the approval does not make the first one forgotten.
+    await sketchTool(board, lead, 'write_sketch', {
+      slots: [{ id: 'fin', max_mass_g: 440 }],
+      why: 'lighter',
+    });
+    expect((await state()).real).toBe(1);
+    const told: string[] = [];
+    await sketchTool(board, { ...ctx('Reality', told), away: true }, 'propose_sketch', {
+      note: 'x',
+    });
+    expect(told[0]).toContain(
+      'The real Tank came out of the sketch again: it has another checklist',
+    );
+    expect(told[0]).toContain('@Ada');
+    expect((await slots()).tank).toMatchObject({
+      state: 'working',
+      progress: { status: 'outdated' },
+    });
+    expect((await state()).real).toBe(0);
+    expect((await hand('Ada', 'tank', 'v4', 'cccccccc'))?.isError).toBeUndefined();
+    expect((await state()).real).toBe(1);
+  });
+
+  it('takes a part from a lab task of the room, and no word of a run that nothing checked', async () => {
+    const id = 'dddddddd-1111-4111-8111-111111111111';
+    await pool.query("INSERT INTO tasks (id, request, status) VALUES ($1, 'tank', 'completed')", [
+      id,
+    ]);
+    await pool.query(
+      `INSERT INTO task_files (id, task_id, step_id, name, media_type, size_bytes, sha256)
+       VALUES ('f-tank', $1, 'simulate', 'model.step', 'model/step', 2, 'tank-sha')`,
+      [id],
+    );
+    await mkdir(join(dir, 'files'), { recursive: true });
+    await writeFile(join(dir, 'files', 'tank-sha'), 'v9');
+    let checks = 0;
+    vi.spyOn(rt.missions, 'evidence').mockImplementation(async () => ({
+      evidence: [{ id: 'B1', stepId: 'dddddddd/simulate', values: { burst_margin: 3 } }],
+      tasks: [{ id, request: 'tank', status: 'completed', passed: checks, checks, trusted: true }],
+    }));
+    const part = (task: string) =>
+      use('submit_part', { slot: 'tank', task, proofs: [{ id: 'burst', task: 'dddddddd' }] });
+    await say('Hand in the tank', part('eeeeeeee'), part('dddddddd'));
+    expect(model.seen).toContain('there is no lab task \\"eeeeeeee\\"');
+    expect(model.seen).toContain('Run dddddddd is not a checked result');
+    checks = 2;
+    await say('Again', part('dddddddd'));
+    expect(model.seen).toContain('It is in. All 2 checks passed');
+    vi.restoreAllMocks();
+  });
+
+  it('counts a contract as met when every slot of the bot holds its real part', async () => {
+    const met = (name: string) =>
+      rt.team.precheck(
+        { chatId, check: { type: 'part' } } as unknown as Contract,
+        { id: name, name } as unknown as BotView,
+      );
+    expect([await met('Ada'), await met('Ben'), await met('Nobody')]).toEqual([true, false, false]);
+  });
+
+  it('is not proposed while a slot does not say what its part has to prove', async () => {
+    const lead = ctx('Reality');
+    await sketchTool(board, lead, 'write_sketch', {
+      slots: [{ id: 'eye', name: 'Eye', h: 100, max_mass_g: 10 }],
+      why: 'an eye',
+    });
+    const out = await sketchTool(board, lead, 'propose_sketch', { note: 'x' });
+    expect(out?.isError).toBe(true);
+    expect(out?.text).toContain('eye');
   });
 });

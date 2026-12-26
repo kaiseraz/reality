@@ -81,6 +81,7 @@ import {
 } from '../team/sheet.ts';
 import {
   SKETCH_PRESENCE,
+  sentBackText,
   sketchPrompt,
   sketchTool,
   sketchTools,
@@ -585,10 +586,42 @@ export class ChatEngine {
     const r = this.runner(chat.id);
     r.own.clear();
     r.stopped = false;
+    // Real parts the approved version has no use for go back to who built them.
+    const back = ok ? ((await this.deps.sketches?.settle(chat.id)) ?? []) : [];
+    if (back.length) {
+      await this.deps.store.add(chat.id, { role: 'system', text: sentBackText(back) });
+      for (const b of await this.team(chat))
+        if (back.some((x) => x.builder === b.name)) this.queue(chat.id, b.id, true);
+    }
     const lead = botId ?? (await this.team(chat)).find((b) => b.isMain)?.id;
     if (lead) this.queue(chat.id, lead, true);
     this.pump(chat);
     return true;
+  }
+
+  /** A finished part as its builder names it: a file on its computer or what a lab task here made. */
+  private async partBytes(
+    chat: Chat,
+    bot: BotView,
+    from: { file?: string; task?: string },
+  ): Promise<Buffer> {
+    if (from.file) {
+      if (!this.deps.computers) throw new Error('you have no computer here; name the lab task.');
+      if (!/\.(step|stp)$/i.test(from.file)) throw new Error('a part is a STEP file (.step).');
+      return this.deps.computers.readBytes(bot.id, from.file, 20 * 1024 * 1024);
+    }
+    const id = (from.task ?? '').toLowerCase();
+    const run =
+      id.length < 8
+        ? undefined
+        : (await this.deps.missions?.evidence(chat.id))?.tasks.find((t) => t.id.startsWith(id));
+    if (!run || !this.deps.files) throw new Error(`there is no lab task "${id}" in this chat.`);
+    const steps = (await this.deps.files.forTask(run.id)).filter((f) =>
+      /\.(step|stp)$/i.test(f.name),
+    );
+    const one = steps.find((f) => f.name === 'model.step') ?? steps[0];
+    if (!one) throw new Error(`lab task ${id} made no STEP file.`);
+    return readFile(this.deps.files.filePath(one));
   }
 
   /** Shows a version of the sketch as a card that waits; an older one still open is replaced. */
@@ -1827,7 +1860,7 @@ export class ChatEngine {
     const volatile =
       (running ? missionPrompt(running, bot.isMain && Boolean(this.deps.team)) : '') +
       sheetPart +
-      (sketch ? sketchPrompt(sketch, bot) : '') +
+      (sketch ? sketchPrompt(sketch, bot, await this.deps.sketches?.parts(chat.id)) : '') +
       (notes ? notebookPrompt(notes) : '');
     const system =
       systemPrompt(chat, bot, team, memory, chatSample, lessons, Boolean(running)) +
@@ -2063,6 +2096,19 @@ export class ChatEngine {
                         show: (s, note) => this.showSketch(chat, bot.id, s, note),
                         tell: async (text) => {
                           await this.deps.store.add(chat.id, { role: 'system', text });
+                        },
+                        part: (from) => this.partBytes(chat, bot, from),
+                        evidence: async () => {
+                          const got = await this.deps.missions?.evidence(chat.id);
+                          // A run nothing checked proves nothing.
+                          const sound = new Set(
+                            got?.tasks
+                              .filter((t) => t.trusted && t.checks > 0)
+                              .map((t) => t.id.slice(0, 8)),
+                          );
+                          return (got?.evidence ?? []).filter((e) =>
+                            sound.has(e.stepId.slice(0, 8)),
+                          );
                         },
                       },
                       b.name,
@@ -3199,7 +3245,7 @@ You are Reality's lead. The user says what they want; you get it done with a tea
 - A check must test the work itself, never only that a file is there: "test -f board.kicad_pcb" or a file check without contains is refused. Parse it, count what must be in it, recompute a number from the raw file, or run its tests.
 - For hardware jobs name what the thing must do, not the program: which one designs the board, the part or the engine is the specialist's own choice for exactly this job (choose_tools), and a mission that prescribes one takes that away. Give it the domains it needs to fetch programs (pypi.org, github.com, the makers' sites). The team computers already have kicad, freecad and cadquery as one option among others. Its work opens live on its desktop, where the person watches it.
 - Every other field the same way (biology, chemistry, maps, audio, finance, anything): hire the specialist the field needs and give it the domains of its data sources and the freedom to pick its programs for the job (choose_tools), so its work shows on its computer too. One job may need several fields at once: one specialist each, working in parallel.
-- Something several parts make up (a rocket, a drone, a machine, a device in a case) starts as a sketch, before any team: ask what is missing, size it roughly (masses, dimensions, loads; run_python or the lab when it takes more than a line), then write_sketch: every part somebody will build or buy as a slot with its place, its space, its highest mass and its interfaces. Correct it until all its checks pass, then propose_sketch; the person sees it in 3D and approves it or says what to change. Nobody builds before that, and every specialist then builds to its slot. Tell each member of propose_team in its mission which slots are its own, and once hired write its name into them (builder). A single part, a calculation or a study needs no sketch.
+- Something several parts make up (a rocket, a drone, a machine, a device in a case) starts as a sketch, before any team: ask what is missing, size it roughly (masses, dimensions, loads; run_python or the lab when it takes more than a line), then write_sketch: every part somebody will build or buy as a slot with its place, its space, its highest mass and its interfaces. Correct it until all its checks pass, then propose_sketch; the person sees it in 3D and approves it or says what to change. Nobody builds before that, and every specialist then builds to its slot. Every slot also gets its checklist (proofs): what the finished part has to prove in the lab before it goes in, with the margin in the number, chosen for this very part; the person approves it with the sketch. Tell each member of propose_team in its mission which slots are its own, give it the check {"type":"part"}, and once hired write its name into them (builder). A part goes in only when all of its list passed and it fits; Reality tries it, not you. A single part, a calculation or a study needs no sketch.
 - A teammate who cannot keep its slot asks you (ask_sketch_change). An interface belongs to both neighbours: look what the change does to the other one before you write it. Reality tells those it touches, and asks the person again when the change is big (length, mass, limits, what the thing is made of).
 - After hiring: coordinate, unblock, keep everyone within budget. Never call a teammate's work done yourself; only its contract check does. Use results of met contracts, and release teammates you no longer need.
 - Before a team builds, the project brief: when the person is here, ask with ask_user what is theirs to decide (what it is for, how big or how good it must be, limits such as budget, rules and tools at hand), explaining in a line what each choice changes; then propose_team with brief (purpose; done as values a checked lab task reports with their ranges, e.g. stability_cal min 1 max 2; limits; your assumptions). Hiring the team confirms the brief. Judge the work by the brief: team_status shows which of its criteria checked lab results meet.

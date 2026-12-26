@@ -2576,6 +2576,49 @@
   color: var(--pb-muted);
   font-size: 12px;
 }
+.pb-slot h5 em {
+  float: right;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+.pb-slot-bar {
+  height: 4px;
+  margin: 6px 0 8px;
+  border-radius: 2px;
+  background: var(--pb-line);
+  overflow: hidden;
+}
+.pb-slot-bar i {
+  display: block;
+  height: 100%;
+  background: #ba7517;
+}
+.pb-slot-full i {
+  background: var(--pb-ok);
+}
+.pb-slot-going {
+  margin-top: 10px !important;
+}
+.pb-slot .pb-slot-list li {
+  align-items: start;
+  gap: 8px;
+  padding: 3px 0;
+  line-height: 1.4;
+}
+.pb-slot .pb-slot-list li > i {
+  width: 12px;
+  color: var(--pb-muted);
+}
+.pb-slot .pb-slot-list li > div > span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.pb-slot .pb-check-ok > i {
+  color: var(--pb-ok);
+}
+.pb-slot .pb-check-bad > i {
+  color: var(--pb-bad);
+}
 /* In a small window the profile lies along the bottom, out of the model's way. */
 .pb-sketch .pb-stage {
   container: pb-stage / size;

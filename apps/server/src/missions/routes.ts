@@ -116,10 +116,13 @@ export function registerMissionRoutes(
     const chat = await deps.store.get(id, owner(req));
     const file = chat ? await deps.sketches?.file(chat.id, version, name) : null;
     if (!file) return reply.code(404).send({ error: 'not_found' });
-    return reply
+    void reply
       .header('content-type', mediaTypeOf(name))
       .header('x-content-type-options', 'nosniff')
-      .header('cache-control', 'private, max-age=3600')
-      .send(file);
+      .header('cache-control', 'private, no-cache')
+      .header('etag', file.tag);
+    return req.headers['if-none-match'] === file.tag
+      ? reply.code(304).send()
+      : reply.send(file.open());
   });
 }

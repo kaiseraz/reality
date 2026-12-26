@@ -16,6 +16,8 @@ function checkText(c: ContractCheck): string {
       return `${c.path} exists${c.contains ? ` with "${c.contains}"` : ''}`;
     case 'task':
       return 'a Reality task passes independent verification';
+    case 'part':
+      return 'its parts are proven and in the sketch';
     case 'review':
       return 'you accept it';
   }

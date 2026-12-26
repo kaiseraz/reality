@@ -98,6 +98,16 @@ class _Mesh:
             self._closed[geom] = (abs(float(c.volume)), bool(c.is_watertight))
         return self._closed[geom]
 
+    def closed_together(self, pid: str) -> bool:
+        """
+        Whether the mesh of several solids has no open edge. Where two of them lie on each other an
+        edge has four triangles, which is no hole: every one is still met by one that runs back.
+        """
+        c = _closed(self.part(pid))
+        there, n = np.unique(c.edges, axis=0, return_counts=True)
+        back, m = np.unique(c.edges[:, ::-1], axis=0, return_counts=True)
+        return bool(np.array_equal(there, back) and np.array_equal(n, m))
+
     def bodies(self, pid: str) -> int:
         geom = self.node(pid)[1]
         if geom not in self._bodies:
@@ -282,6 +292,8 @@ def verify_bundle(out_dir: str) -> dict:
     for first, same in equal.items():
         p = same[0]
         vol, closed = mesh.volume(first)
+        if not closed and p.get("solids", 1) > 1:
+            closed = mesh.closed_together(first)
         agree = _agree("volume", p["volume_mm3"], vol)
         # Equal parts share one mesh, so what is left to check of each is where it is.
         astray = [q["id"] for q in same if not _in_place(mesh, q)]
