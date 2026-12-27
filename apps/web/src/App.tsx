@@ -14,6 +14,7 @@ import { WorkspaceView } from './workspace/WorkspaceView.tsx';
 const CapabilitiesPage = lazy(() =>
   import('./CapabilitiesPage.tsx').then((m) => ({ default: m.CapabilitiesPage })),
 );
+const CostsPage = lazy(() => import('./CostsPage.tsx').then((m) => ({ default: m.CostsPage })));
 const TeamPage = lazy(() => import('./TeamPage.tsx').then((m) => ({ default: m.TeamPage })));
 const BotPage = lazy(() => import('./bots/BotPage.tsx').then((m) => ({ default: m.BotPage })));
 const BotsPage = lazy(() => import('./bots/BotsPage.tsx').then((m) => ({ default: m.BotsPage })));
@@ -347,6 +348,8 @@ export function App({
             <CapabilitiesPage />
           ) : route.page === 'team' && user?.role === 'admin' ? (
             <TeamPage />
+          ) : route.page === 'costs' && user?.role !== 'member' ? (
+            <CostsPage openChat={(id) => go({ page: 'chat', id })} />
           ) : (
             <Home health={health} healthError={healthError} onStart={start} focusKey={focusKey} />
           )}

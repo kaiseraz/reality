@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
 import { z } from 'zod';
+import type { Usage } from './usage.ts';
 
 /**
  * One way to ask a model for structured output, whichever provider runs it.
@@ -35,7 +36,7 @@ export interface ModelConfig {
   /** Meta and Kimi: the API base URL (their defaults: META_BASE_URL, KIMI_BASE_URL). */
   baseURL?: string;
   /** Told about every call's tokens, to count what model use costs. */
-  onUsage?: (model: string, usage: { inputTokens: number; outputTokens: number }) => void;
+  onUsage?: (model: string, usage: Usage) => void;
 }
 
 export const META_BASE_URL = 'https://api.meta.ai';
@@ -79,15 +80,55 @@ export interface StructuredResult {
   usage: { inputTokens: number; outputTokens: number };
 }
 
-export function createClient(cfg: ModelConfig): Anthropic {
+export function createClient(cfg: ModelConfig, fetch?: typeof globalThis.fetch): Anthropic {
+  const via = fetch ? { fetch } : {};
   return cfg.provider !== 'anthropic'
     ? // apiKey: null keeps an ANTHROPIC_API_KEY from the environment out of Meta requests.
       new Anthropic({
         baseURL: cfg.baseURL ?? DEFAULT_BASE[cfg.provider],
         apiKey: null,
         authToken: cfg.apiKey,
+        ...via,
       })
-    : new Anthropic({ apiKey: cfg.apiKey });
+    : new Anthropic({ apiKey: cfg.apiKey, ...via });
+}
+
+/** The tokens of a response, as they are billed. */
+const usageOf = (u: BilledUsage): Usage => ({
+  inputTokens: u.input_tokens + (u.cache_creation_input_tokens ?? 0),
+  outputTokens: u.output_tokens,
+  cachedTokens: u.cache_read_input_tokens ?? 0,
+  cacheWriteTokens: u.cache_creation_input_tokens ?? 0,
+});
+
+interface BilledUsage {
+  input_tokens: number;
+  output_tokens: number;
+  cache_creation_input_tokens?: number | null;
+  cache_read_input_tokens?: number | null;
+}
+
+/**
+ * Counts every answer that arrives, also one that is thrown away afterwards (cut off, declined,
+ * not in the asked form): the provider bills those too.
+ */
+export function countingFetch(
+  onUsage: NonNullable<ModelConfig['onUsage']>,
+  fetch: typeof globalThis.fetch = globalThis.fetch,
+): typeof globalThis.fetch {
+  return async (url, init) => {
+    const res = await fetch(url, init);
+    if (res.ok) {
+      const body = (await res
+        .clone()
+        .json()
+        .catch(() => null)) as { model?: string; usage?: BilledUsage } | null;
+      if (body?.usage && typeof body.usage.input_tokens === 'number') {
+        onUsage(body.model ?? 'unknown', usageOf(body.usage));
+      }
+    }
+    return res;
+  };
 }
 
 /** JSON schema for a tool input: an object schema without the $schema marker. */
@@ -109,7 +150,8 @@ export class StructuredModel {
     readonly config: ModelConfig,
     client?: Anthropic,
   ) {
-    this.client = client ?? createClient(config);
+    this.client =
+      client ?? createClient(config, config.onUsage ? countingFetch(config.onUsage) : undefined);
   }
 
   get name(): string {
@@ -130,11 +172,7 @@ export class StructuredModel {
     maxTokens?: number;
   }): Promise<StructuredResult> {
     try {
-      const res = isCompatible(this.config.provider)
-        ? await this.viaTool(req)
-        : await this.native(req);
-      this.config.onUsage?.(res.model, res.usage);
-      return res;
+      return isCompatible(this.config.provider) ? await this.viaTool(req) : await this.native(req);
     } catch (err) {
       throw asModelError(err, this.config.provider);
     }

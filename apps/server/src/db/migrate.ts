@@ -1030,6 +1030,17 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
       );
     `,
   },
+  {
+    // What each model call cost in dollars, and the tokens that decide it. Calls from before have
+    // no split, so their cost stays unknown.
+    id: '0047_usage_dollars',
+    sql: `
+      ALTER TABLE model_usage ADD COLUMN cached_tokens integer;
+      ALTER TABLE model_usage ADD COLUMN cache_write_tokens integer;
+      ALTER TABLE model_usage ADD COLUMN usd numeric;
+      CREATE INDEX model_usage_created_idx ON model_usage (created_at);
+    `,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {

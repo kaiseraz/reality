@@ -478,6 +478,7 @@ export function Sidebar({
           {menu === 'more' && (
             <div className="side-menu" role="menu">
               {nav('bots', 'user', 'Manage bots', route.page === 'bots')}
+              {user?.role !== 'member' && nav('costs', 'chart', 'Costs', route.page === 'costs')}
               {user?.role === 'admin' && nav('team', 'lock', 'Accounts', route.page === 'team')}
             </div>
           )}

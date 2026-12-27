@@ -30,6 +30,7 @@ import { adoptedFiles, adoptResult, ADOPT_STEP } from './lab/adopt.ts';
 import { registerChatRoutes } from './chat/routes.ts';
 import { benchToDesk } from './chat/tools.ts';
 import { registerComputerRoutes } from './computer/routes.ts';
+import { registerSpendingRoutes } from './llm/spending-routes.ts';
 import { registerMissionRoutes } from './missions/routes.ts';
 import { ArtifactRejectedError, MAX_CSV_BYTES } from './artifacts/artifact-store.ts';
 import { TaskNotFoundError, TaskStateError } from './tasks/task-service.ts';
@@ -114,6 +115,7 @@ export function buildApp(
         authEnabled: config.AUTH === 'on',
       });
     }
+    registerSpendingRoutes(app, runtime.usage.pool);
     registerMissionRoutes(app, {
       missions: runtime.missions,
       engine: runtime.chats.engine,

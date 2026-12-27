@@ -118,6 +118,8 @@ export interface Runtime {
   folders: ProjectFolders | null;
   /** Research missions worked on by a team in a chat, judged by code. */
   missions: MissionService;
+  /** Every model call and what it cost. */
+  usage: UsageLedger;
   /** The numbers each team room's parts hang on. */
   sheet: TeamSheet;
   sketches: SketchBoard;
@@ -644,6 +646,7 @@ export async function createRuntime(
     jobTools,
     folders,
     missions,
+    usage,
     sheet,
     sketches,
     projects,

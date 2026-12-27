@@ -461,6 +461,35 @@ const post = (url: string, body?: unknown) =>
     body: JSON.stringify(body ?? {}),
   });
 
+/** Tokens and dollars of a group of model calls. */
+export interface Spent {
+  usd: number;
+  calls: number;
+  /** All tokens sent, those from the provider's cache included. */
+  inputTokens: number;
+  cachedTokens: number;
+  outputTokens: number;
+  /** Calls whose cost is not known. */
+  unpriced: number;
+}
+export interface ProjectSpending extends Spent {
+  kind: 'chat' | 'project' | 'task' | 'other';
+  id: string | null;
+  title: string | null;
+  folder: string | null;
+  owner: string | null;
+  firstAt: string;
+  lastAt: string;
+  bots: ({ name: string | null } & Spent)[];
+  models: ({ model: string } & Spent)[];
+}
+export interface Spending {
+  total: Spent;
+  projects: ProjectSpending[];
+  users: ({ email: string | null; projects: number } & Spent)[];
+  unknownModels: string[];
+}
+
 export const api = {
   me: () => fetch('/api/auth/me').then((r) => json<Me>(r)),
   setup: (email: string, password: string) =>
@@ -547,6 +576,13 @@ export const api = {
     allowDomains: string[];
     maxRounds: number;
   }) => post('/api/missions', body).then((r) => json<Mission>(r)),
+  /** What every project cost at the model provider (admins). */
+  spending: (from?: string) =>
+    fetch(`/api/usage${from ? `?from=${encodeURIComponent(from)}` : ''}`).then((r) =>
+      json<Spending>(r),
+    ),
+  spendingCsv: (from?: string) =>
+    `/api/usage.csv${from ? `?from=${encodeURIComponent(from)}` : ''}`,
   /** The unit model costs are counted in (credits, €, or k tokens without prices). */
   missionPricing: () => fetch('/api/missions/pricing').then((r) => json<{ unit: string }>(r)),
   stopMission: (id: string) => post(`/api/missions/${id}/stop`).then((r) => json<Mission>(r)),

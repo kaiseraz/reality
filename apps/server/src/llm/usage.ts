@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type pg from 'pg';
+import { dollarsOf } from './prices.ts';
 
 /**
  * What model use costs, call by call. Every model call (a bot's turn, the planner, research
@@ -14,6 +15,8 @@ export interface Usage {
   outputTokens: number;
   /** Tokens sent that the provider had cached: the repeated start of a prompt, at a fraction of the price. */
   cachedTokens?: number | undefined;
+  /** Of inputTokens, those written to the provider's cache (Claude charges a little more). */
+  cacheWriteTokens?: number | undefined;
 }
 
 export interface Pricing {
@@ -75,7 +78,7 @@ export const currentUsageScope = (): UsageScope => scope.getStore() ?? {};
 /** The model calls of each chat and task, with what they cost. */
 export class UsageLedger {
   constructor(
-    private readonly pool: pg.Pool,
+    readonly pool: pg.Pool,
     readonly pricing: Pricing,
     private readonly log?: { error: (obj: unknown, msg?: string) => void },
   ) {}
@@ -86,8 +89,9 @@ export class UsageLedger {
     const cost = costOf(this.pricing, usage);
     return this.pool
       .query(
-        `INSERT INTO model_usage (chat_id, bot_id, task_id, model, input_tokens, output_tokens, cost)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        `INSERT INTO model_usage (chat_id, bot_id, task_id, model, input_tokens, output_tokens, cost,
+                                  cached_tokens, cache_write_tokens, usd)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
         [
           s.chatId ?? null,
           s.botId ?? null,
@@ -96,6 +100,9 @@ export class UsageLedger {
           usage.inputTokens + (usage.cachedTokens ?? 0),
           usage.outputTokens,
           cost,
+          usage.cachedTokens ?? 0,
+          usage.cacheWriteTokens ?? 0,
+          dollarsOf(model, usage),
         ],
       )
       .then(

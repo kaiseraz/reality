@@ -1,6 +1,7 @@
 import type { BotView } from '@reality/schemas';
 import type { Library } from '../bots/library.ts';
 import { projectFolder, type BotComputers } from '../computer/computers.ts';
+import type { Usage } from '../llm/usage.ts';
 import type { AgentMessage, AgentModel, ToolResult, ToolSpec } from './model.ts';
 
 /**
@@ -35,7 +36,7 @@ export interface ReviewDeps {
   model: AgentModel;
   computers: BotComputers | null;
   library?: Library | undefined;
-  onUsage?: (model: string, usage: { inputTokens: number; outputTokens: number }) => unknown;
+  onUsage?: (model: string, usage: Usage) => unknown;
 }
 
 /** A review is a look, not a second job. */
