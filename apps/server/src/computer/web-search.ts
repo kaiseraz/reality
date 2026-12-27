@@ -11,6 +11,10 @@ export interface WebHit {
 }
 
 const PAGE = 'https://lite.duckduckgo.com/lite/?q=';
+/** Says what it is: whoever does not want a program asking may turn it away. */
+const AGENT = 'Reality/1.0 (research assistant)';
+/** The search of an encyclopedia that is open to programs, for when the engine is not. */
+const OPEN_SEARCH = 'https://en.wikipedia.org/w/api.php';
 
 /** The command that fetches the result page; the query never leaves its quotes. */
 export function searchCommand(query: string): string {
@@ -18,7 +22,7 @@ export function searchCommand(query: string): string {
     /[!'()*]/g,
     (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
   );
-  return `curl -sS -L --max-time 30 -A "Mozilla/5.0" '${PAGE}${q}'`;
+  return `curl -sS -L --max-time 30 -A "${AGENT}" '${PAGE}${q}'`;
 }
 
 const ENTITIES: Record<string, string> = {
@@ -70,6 +74,51 @@ export function readHits(html: string, limit = 8): WebHit[] {
   return out;
 }
 
+/** The page that asks for a human. It is taken at its word: nobody here tries to pass it. */
+export const wantsHuman = (page: string): boolean =>
+  /made by a human|bots use DuckDuckGo|anomaly-modal|complete the following challenge/i.test(page);
+
+/** The pages an open encyclopedia has on a query; first all of its words, then any of them. */
+export async function searchOpen(
+  query: string,
+  get: typeof globalThis.fetch = globalThis.fetch,
+  limit = 6,
+): Promise<WebHit[]> {
+  const words = query.match(/[\p{L}\p{N}][\p{L}\p{N}.-]*/gu) ?? [];
+  if (!words.length) return [];
+  for (const text of [words.join(' '), words.join(' OR ')]) {
+    const url = new URL(OPEN_SEARCH);
+    url.search = new URLSearchParams({
+      action: 'query',
+      list: 'search',
+      format: 'json',
+      srlimit: String(limit),
+      srsearch: text,
+    }).toString();
+    const res = await get(url, {
+      headers: { 'user-agent': AGENT },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return [];
+    const body = (await res.json()) as {
+      query?: { search?: { title?: unknown; snippet?: unknown }[] };
+    };
+    const hits = (body.query?.search ?? []).flatMap((x) =>
+      typeof x.title === 'string'
+        ? [
+            {
+              title: x.title,
+              url: `https://en.wikipedia.org/wiki/${encodeURIComponent(x.title.replace(/ /g, '_'))}`,
+              snippet: plain(typeof x.snippet === 'string' ? x.snippet : '').slice(0, 400),
+            },
+          ]
+        : [],
+    );
+    if (hits.length) return hits;
+  }
+  return [];
+}
+
 /** What a search came to: its hits, a page that says there are none, or no answer. */
 export interface WebAnswer {
   hits: WebHit[];
@@ -85,12 +134,15 @@ export interface WebAnswer {
 export class SearchLine {
   private last: Promise<unknown> = Promise.resolve();
   private free = 0;
+  /** Until then the engine wants humans only, and is left alone. */
+  private closed = 0;
   private readonly known = new Map<string, { at: number; answer: WebAnswer }>();
 
   constructor(
     private readonly gapMs = 4_000,
     private readonly refusedMs = 20_000,
     private readonly keepMs = 30 * 60_000,
+    private readonly closedMs = 30 * 60_000,
   ) {}
 
   ask(query: string, fetch: () => Promise<string>): Promise<WebAnswer> {
@@ -104,11 +156,13 @@ export class SearchLine {
     for (const [k, v] of this.known) if (Date.now() - v.at > this.keepMs) this.known.delete(k);
     const had = this.known.get(key);
     if (had) return had.answer;
+    if (Date.now() < this.closed) return { hits: [], none: false };
     const wait = this.free - Date.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     let answered = false;
     try {
       const page = await fetch();
+      if (wantsHuman(page)) this.closed = Date.now() + this.closedMs;
       const hits = readHits(page);
       const answer = { hits, none: !hits.length && /no (more )?results/i.test(page) };
       answered = hits.length > 0 || answer.none;
@@ -127,7 +181,7 @@ export function reaches(allowed: string[], url: string): boolean {
 }
 
 /** What the bot reads: the hits, and which of their sites it still has to ask for. */
-export function hitsText(query: string, hits: WebHit[], allowed: string[]): string {
+export function hitsText(query: string, hits: WebHit[], allowed: string[], open = false): string {
   const closed = [
     ...new Set(
       hits
@@ -136,6 +190,11 @@ export function hitsText(query: string, hits: WebHit[], allowed: string[]): stri
     ),
   ];
   return [
+    ...(open
+      ? [
+          'The web search engine lets no programs in right now, so these are the pages of an encyclopedia in English: search it with English words, and few of them. The references at the end of a page name the makers, data sheets and reports its numbers come from: open those too. Do not open the search engine in the browser.',
+        ]
+      : []),
     `${hits.length} results for "${query}" (what a result says is a hint, not a source: open the page and study it):`,
     ...hits.map(
       (h, i) =>

@@ -5,6 +5,7 @@ import type { BotView, ChatState } from '@reality/schemas';
 import { buildApp } from '../src/app.ts';
 import type { AgentMessage, AgentModel, Block, TurnResult } from '../src/chat/model.ts';
 import { loadConfig } from '../src/config.ts';
+import { ModelCallError } from '../src/llm/structured.ts';
 import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
 import { createRuntime, type Runtime } from '../src/runtime.ts';
 import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
@@ -18,7 +19,9 @@ class Chatty implements AgentModel {
   lines: Record<string, Say> = {};
   turns: Record<string, number> = {};
   read: Record<string, string> = {};
+  refuses = '';
   async turn(req: { system: string; messages: AgentMessage[] }): Promise<TurnResult> {
+    if (this.refuses) throw new ModelCallError(this.refuses, false);
     const who = /You are (\w+),/.exec(req.system)?.[1] ?? '';
     let content = words('[PASS]');
     if (req.messages.length === 1 || who === 'Reality') {
@@ -196,6 +199,24 @@ describe('a team is not left standing (database)', () => {
     const s = await read(next);
     expect(system(s, 'Every job of the team is done')).toHaveLength(1);
     expect(s.messages.at(-1)?.text).toBe('You have two notes, both checked.');
+  });
+
+  it('says an empty balance once and plainly, and goes on when it is filled', async () => {
+    const id = await hired({});
+    await rt.chats.engine.idle(id);
+    model.turns = {};
+    model.refuses =
+      'Claude API error 400: 400 {"error":{"message":"Your credit balance is too low to access the Anthropic API."}}';
+    await post(`/api/chats/${id}/messages`, { text: '@Ada @Ben go on.' });
+    await rt.chats.engine.idle(id);
+    const s = await read(id);
+    expect(system(s, 'credit balance is used up')).toHaveLength(1);
+    expect(system(s, 'Claude API error')).toHaveLength(0);
+    model.refuses = '';
+    model.lines = { Ada: (n) => words(n === 1 ? 'I go on.' : '[PASS]') };
+    await post(`/api/chats/${id}/messages`, { text: '@Ada it is filled up.' });
+    await rt.chats.engine.idle(id);
+    expect((await read(id)).messages.some((m) => m.text === 'I go on.')).toBe(true);
   });
 
   it('goes on after the break when the person writes', async () => {

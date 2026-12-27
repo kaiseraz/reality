@@ -127,7 +127,9 @@ export class SdkAgentModel implements AgentModel {
       } catch (err) {
         const e = asModelError(err, this.config.provider);
         if (e instanceof ModelCallError && e.retryable && attempt < RETRIES.length) {
-          await new Promise((r) => setTimeout(r, RETRIES[attempt]));
+          // Not all bots of a team at the same moment again.
+          const wait = (RETRIES[attempt] ?? 0) * (1 + Math.random() * 0.3);
+          await new Promise((r) => setTimeout(r, wait));
           continue;
         }
         throw e;
@@ -138,7 +140,8 @@ export class SdkAgentModel implements AgentModel {
 
 /** Waits before the retries of a call that failed for a passing reason. */
 // An overloaded endpoint at night needs minutes, not seconds: nobody is there to press again.
-const RETRIES = [800, 2500, 10_000, 30_000];
+// A limit counted by the minute is over only after a whole one.
+const RETRIES = [800, 2500, 10_000, 30_000, 60_000];
 
 /** Tool arguments as an object, also when an endpoint sends them as a JSON string. */
 function toolInput(raw: unknown): Record<string, unknown> {

@@ -5,6 +5,7 @@ import {
   reaches,
   SearchLine,
   searchCommand,
+  searchOpen,
 } from '../src/computer/web-search.ts';
 
 const hit = (href: string, title: string, snippet: string) => `
@@ -69,6 +70,39 @@ describe('the web search of a bot', () => {
     const broken = line.ask('x', () => Promise.reject(new Error('gone')));
     await expect(broken).rejects.toThrow('gone');
     expect((await line.ask('y', async () => 'No more results.')).none).toBe(true);
+  });
+
+  it('leaves an engine alone that asks for a human, and turns to one open to programs', async () => {
+    const line = new SearchLine(1, 1);
+    let asked = 0;
+    const page = async () => {
+      asked++;
+      return 'Please complete the following challenge to confirm this search was made by a human.';
+    };
+    expect(await line.ask('Falcon 9', page)).toEqual({ hits: [], none: false });
+    expect(await line.ask('Starship', page)).toEqual({ hits: [], none: false });
+    expect(asked).toBe(1);
+
+    const urls: URL[] = [];
+    const get = (async (url: URL) => {
+      urls.push(url);
+      const any = url.searchParams.get('srsearch')?.includes(' OR ');
+      const search = any ? [{ title: 'Falcon 9', snippet: '<b>Falcon</b> &amp; stages' }] : [];
+      return new Response(JSON.stringify({ query: { search } }));
+    }) as unknown as typeof fetch;
+    const hits = await searchOpen('Falcon 9 "length"?', get);
+    expect(urls.map((u) => u.searchParams.get('srsearch'))).toEqual([
+      'Falcon 9 length',
+      'Falcon OR 9 OR length',
+    ]);
+    expect(hits).toEqual([
+      {
+        title: 'Falcon 9',
+        url: 'https://en.wikipedia.org/wiki/Falcon_9',
+        snippet: 'Falcon & stages',
+      },
+    ]);
+    expect(hitsText('x', hits, ['wikipedia.org'], true)).toContain('lets no programs in');
   });
 
   it('says which sites are still closed, so that they are asked for together', () => {

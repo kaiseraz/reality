@@ -44,7 +44,7 @@ import {
   normalizeDomain,
   type BotComputers,
 } from '../computer/computers.ts';
-import { hitsText, SearchLine, searchCommand } from '../computer/web-search.ts';
+import { hitsText, SearchLine, searchCommand, searchOpen } from '../computer/web-search.ts';
 import {
   buildInputCommand,
   describeInput,
@@ -2297,6 +2297,10 @@ ${page.text.slice(0, 20_000)}${
             (await pc.exec(bot.id, searchCommand(query), 45, `Searches the web: ${query}`)).output,
         );
         if (hits.length) return { text: hitsText(query, hits, await pc.allowed(bot.id)) };
+        if (!none) {
+          const open = await searchOpen(query).catch(() => []);
+          if (open.length) return { text: hitsText(query, open, await pc.allowed(bot.id), true) };
+        }
         // Nothing found and "not now" look alike to a bot, which then reports that nothing exists.
         return {
           text: none

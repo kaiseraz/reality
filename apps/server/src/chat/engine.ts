@@ -268,6 +268,8 @@ interface Runner {
   stopped: boolean;
   /** Bots taking a turn right now (up to CHAT_PARALLEL at once). */
   active: Set<string>;
+  /** The model's account refused, and the person was told; cleared by the next good turn. */
+  refused: boolean;
   /** Consecutive turn errors in this run. */
   errors: number;
   /** The scheduler loop is running; re-entrant calls just mark a wake-up. */
@@ -450,6 +452,7 @@ export class ChatEngine {
     r.own.clear();
     r.idle.clear();
     r.reported.clear();
+    r.refused = false;
     r.stopped = false;
     const mentioned = mentions(text, team);
     const targets = chat.kind === 'dm' ? team : mentioned.length ? mentioned : team.slice(0, 1);
@@ -1532,6 +1535,7 @@ export class ChatEngine {
         idle: new Map(),
         reported: new Map(),
         allDone: '',
+        refused: false,
       };
       this.runners.set(chatId, r);
     }
@@ -1647,20 +1651,33 @@ export class ChatEngine {
     try {
       const res = await this.turn(chat, bot, mustReply).catch(async (err: unknown) => {
         this.deps.log?.error({ err }, 'bot turn');
-        await this.deps.store
-          .add(chat.id, {
-            role: 'system',
-            text: `${bot.name}: ${err instanceof Error ? err.message : String(err)}`,
-          })
-          .catch(() => undefined);
+        const message = err instanceof Error ? err.message : String(err);
+        const account = accountProblem(message);
+        // Every bot of a team meets an empty balance at once: it is said once, in plain words. A
+        // mission says it itself when it closes.
+        const again = account !== null && r.refused;
+        if (account) r.refused = true;
+        const told =
+          again ||
+          (account !== null && (await this.deps.missions?.forChat(chat.id))?.status === 'running');
+        if (!told)
+          await this.deps.store
+            .add(chat.id, {
+              role: 'system',
+              text: account
+                ? `The bots stopped: the AI model behind them refuses every call (${account}). Nothing made so far is lost. Once that is put right, write here and they go on.`
+                : `${bot.name}: ${message}`,
+            })
+            .catch(() => undefined);
         return {
           passed: false,
           error: true,
           fatal: !(err instanceof ModelCallError && err.retryable),
-          account: accountProblem(err instanceof Error ? err.message : String(err)),
+          account,
         };
       });
       r.errors = res.error ? r.errors + 1 : 0;
+      if (!res.error) r.refused = false;
       // A mission runs while nobody is there to write "continue": an error is waited out and
       // tried again, and only a row of them ends the mission, with a report of what it reached.
       const night = res.error ? await this.deps.missions?.forChat(chat.id) : undefined;
