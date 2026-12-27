@@ -370,7 +370,8 @@ def solve(size):
     for n, d, vm in zip(res.NodeNumbers, res.DisplacementVectors, res.vonMises):
         x = nodes[n]
         out.append((n, x.x, x.y, x.z, d.x, d.y, d.z, vm, 1 if n in supports else 0))
-    corners = [fm.getElementNodes(e)[:4] for e in fm.Volumes]
+    # All ten nodes: the ones in the middle of the edges carry the curve of a round wall.
+    corners = [fm.getElementNodes(e)[:10] for e in fm.Volumes]
     base = os.path.splitext(fea.inp_file_name)[0]
     return out, base, corners
 
@@ -457,7 +458,7 @@ if os.path.exists(base + ".dat"):
     shutil.copy(base + ".dat", "/output/ccx.dat")
 write_csv("result.csv", ["node", "x_mm", "y_mm", "z_mm", "ux_mm", "uy_mm", "uz_mm", "von_mises_MPa", "support"], rows)
 # Not a .csv: the lab stores those as tables, and the check reads it as a file.
-write_csv("elements.txt", ["n1", "n2", "n3", "n4"], corners)
+write_csv("elements.txt", ["n%d" % (i + 1) for i in range(10)], corners)
 mass = ref["volume"] * 1e-9 * RHO
 judged = fine["away"] if S == "part" else fine["max_von_mises_MPa"]
 sf = YIELD / judged
@@ -620,10 +621,15 @@ if S == "part":
     # against the forces as asked (not as claimed), and the judged stress from the nodes.
     xyz = {int(num(r["node"])): (num(r["x_mm"]), num(r["y_mm"]), num(r["z_mm"])) for r in table}
     vol = 0.0
+    # Each element as the eight small ones between its corners and the middles of its edges. By the
+    # corners alone a round wall is a coarse polygon: a sound thin tube came out 2% too small.
+    SMALL = ((0, 4, 6, 7), (4, 1, 5, 8), (6, 5, 2, 9), (7, 8, 9, 3), (4, 5, 6, 8), (4, 6, 7, 8), (6, 5, 9, 8), (6, 9, 7, 8))
     for e in rows("/input/elements.txt"):
-        a, b, c, d = (xyz[int(num(e[k]))] for k in ("n1", "n2", "n3", "n4"))
-        u = [b[i] - a[i] for i in range(3)]; v = [c[i] - a[i] for i in range(3)]; w = [d[i] - a[i] for i in range(3)]
-        vol += abs(u[0] * (v[1] * w[2] - v[2] * w[1]) - u[1] * (v[0] * w[2] - v[2] * w[0]) + u[2] * (v[0] * w[1] - v[1] * w[0])) / 6.0
+        at = [xyz[int(num(e["n%d" % (i + 1)]))] for i in range(10)]
+        for k in SMALL:
+            a, b, c, d = (at[i] for i in k)
+            u = [b[i] - a[i] for i in range(3)]; v = [c[i] - a[i] for i in range(3)]; w = [d[i] - a[i] for i in range(3)]
+            vol += abs(u[0] * (v[1] * w[2] - v[2] * w[1]) - u[1] * (v[0] * w[2] - v[2] * w[0]) + u[2] * (v[0] * w[1] - v[1] * w[0])) / 6.0
     claimed_vol = num(claim.get("volume_mm3"))
     if abs(vol - claimed_vol) > 0.02 * claimed_vol:
         mismatches.append({"problem": "volume of the mesh is not the part's", "mesh_mm3": vol, "claimed_mm3": claimed_vol})

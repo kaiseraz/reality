@@ -272,5 +272,9 @@ describe.skipIf(!hasImage)('structural FEM (database, FreeCAD image)', () => {
     const mm = (200 / 68_900) * (30 / area(2.5) + 14 / area(0) + 54 / area(3));
     expect(Math.abs(Number(s.max_displacement_mm) / mm - 1)).toBeLessThan(0.1);
     expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
+    // Its round walls are measured with their curve, not as a polygon that lies at the 2% limit.
+    const [, vol, whole] =
+      /mesh volume ([\d.]+) mm3 \(part ([\d.]+)\)/.exec(checks[0]?.detail ?? '') ?? [];
+    expect(Math.abs(Number(vol) / Number(whole) - 1), checks[0]?.detail).toBeLessThan(0.012);
   }, 600_000);
 });
