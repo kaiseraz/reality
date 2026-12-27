@@ -6231,7 +6231,7 @@ body.bench-max .app {
 .lab-viewer.result .chat-card-head {
   display: none;
 }
-/* While a result is being read onto the bench: the bench's own white stage, and one line
+/* While a result is being read onto the bench: the bench's own stage, and one line
    saying what is happening. Its files are listed below, so there is something to do meanwhile. */
 .lab-reading {
   position: absolute;
@@ -6243,8 +6243,8 @@ body.bench-max .app {
   gap: 10px;
   padding: 24px;
   text-align: center;
-  color: #181c27;
-  background: radial-gradient(120% 95% at 50% 45%, #ffffff 0%, #fbfbfc 55%, #f1f2f5 100%);
+  color: var(--ink);
+  background: var(--surface);
 }
 .lab-reading .icon {
   width: 22px;
@@ -6259,21 +6259,21 @@ body.bench-max .app {
 .lab-reading p {
   margin: 0;
   max-width: 44ch;
-  color: #5c606e;
+  opacity: 0.65;
 }
 .lab-reading-bar {
   position: relative;
   width: 180px;
   height: 2px;
   overflow: hidden;
-  background: #e6e7ec;
+  background: var(--border);
 }
 .lab-reading-bar::after {
   content: '';
   position: absolute;
   inset: 0 auto 0 0;
   width: 40%;
-  background: #181c27;
+  background: var(--ink);
   animation: lab-reading-slide 1.6s ease-in-out infinite;
 }
 @keyframes lab-reading-slide {
@@ -6347,8 +6347,7 @@ body.bench-max .app {
   justify-content: center;
   margin-bottom: 8px;
 }
-/* The form is of the app, not of the bench: it wears the app's own surface, and what comes
-   out of it — the bench — is white. */
+/* The form is of the app, not of the bench: it wears the app's own surface. */
 .exp-form {
   display: flex;
   flex-direction: column;

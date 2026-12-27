@@ -1,15 +1,15 @@
 /**
  * Colours for the kinds' plots and 3D marks, by theme. Light (the default) follows the
- * "Komplexe Bauteile" film: ink on white, violet, orange and teal as the few accents; dark keeps
- * the navy look. The viewer sets `theme.light` before it mounts the kinds.
+ * "Komplexe Bauteile" film: ink on white, violet, orange and teal as the few accents; dark is
+ * bright on graphite. The viewer sets `theme.light` before it mounts the kinds.
  */
 export const theme = { light: true };
 
 const DARK = {
-  ink: '#e8edf5', text2: '#c7d0de', muted: '#93a8bc', faint: '#5a7086', line: '#3b4458', accent: '#72bfff',
+  ink: '#eceef1', text2: '#cdd2d9', muted: '#a0a7b1', faint: '#717984', line: '#3a3f47', accent: '#6cc9d4',
   a: '#72bfff', b: '#f2b766', c: '#5fd3a6', d: '#ff7b8a', e: '#a99cff', f: '#7fe3f0', g: '#ff9f6e', h: '#c9d8e8',
   ok: '#5fd3a6', bad: '#ff7b8a', grid: 'rgba(200,215,235,0.10)', cursor: '#ffffff', bar: 'rgba(114,191,255,0.55)',
-  surface: '#0f1520', spring: '#c0c8d6',
+  surface: '#16191d', spring: '#c0c8d6',
 };
 const LIGHT: typeof DARK = {
   ink: '#181c27', text2: '#3d4250', muted: '#6c6c78', faint: '#a4a7b1', line: '#c9ccd4', accent: '#196c77',

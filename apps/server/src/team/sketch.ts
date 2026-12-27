@@ -9,6 +9,7 @@ import type { ToolSpec } from '../chat/model.ts';
 import type { ToolOutcome } from '../chat/tools.ts';
 import { PROVEBENCH_IMAGE } from '../lab/provebench.ts';
 import type { DockerRunner } from '../sandbox/docker-runner.ts';
+import { napWatch } from '../sandbox/nap.ts';
 import {
   hasList,
   judgeMass,
@@ -516,15 +517,24 @@ export class SketchBoard {
     await writeFile(join(at, 'sketch.json'), JSON.stringify(data), 'utf8');
     await writeFile(join(at, 'job.json'), JSON.stringify({ ...job, real: named }), 'utf8');
     try {
-      const result = await this.deps.runner.run({
-        code: CODE,
-        inputs: [
-          ...['sketch.json', 'job.json'].map((name) => ({ name, hostPath: join(at, name) })),
-          ...slots.map((s) => ({ name: named[s] ?? '', hostPath: job.real[s] ?? '' })),
-        ],
-        image: PROVEBENCH_IMAGE,
-        limits: job.draw === 'package' ? PACKAGE_LIMITS : LIMITS,
-      });
+      const runner = this.deps.runner;
+      const limits = job.draw === 'package' ? PACKAGE_LIMITS : LIMITS;
+      const run = () =>
+        runner.run({
+          code: CODE,
+          inputs: [
+            ...['sketch.json', 'job.json'].map((name) => ({ name, hostPath: join(at, name) })),
+            ...slots.map((s) => ({ name: named[s] ?? '', hostPath: job.real[s] ?? '' })),
+          ],
+          image: PROVEBENCH_IMAGE,
+          limits,
+        });
+      const nap = napWatch();
+      let result = await run().finally(nap.stop);
+      if (result.status === 'timed_out' && nap.slept()) {
+        await result.cleanup();
+        result = await run();
+      }
       try {
         const said = lastJson(result.stdout);
         if (result.status !== 'succeeded' || !said || said.error)

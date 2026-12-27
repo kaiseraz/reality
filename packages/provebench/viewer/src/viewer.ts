@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { bendGeometry, foldState } from './flex.ts';
-import { Look, edgeLight, partPalette, smoothNormals, surface } from './look.ts';
+import { Look, dress, edgeLight, looksOf, partPalette, smoothNormals, surface } from './look.ts';
 import { CROWD, Crowd, HANDFUL, coarse, shadowOnly, triangles } from './crowd.ts';
 import { PartsTree } from './parts.ts';
 import { Ghosts, PICKED, disposeMarks, jointMarks, typicalEdge, sketchColors, sketchGeometry, sketchLines, slotCard } from './sketch.ts';
@@ -26,7 +26,7 @@ export interface ViewerOptions {
   src?: string;
   /** Show the side panel with checks and parts. Default true. */
   panel?: boolean;
-  /** The look to start in, for a page that has its own. Default: the one picked here last, else light. */
+  /** The look to start in, for a page that has its own. Default: the one picked here last, else dark. */
   theme?: 'light' | 'dark';
 }
 
@@ -181,7 +181,7 @@ export class ProvebenchViewer {
   /** Focus: only the model and its callouts; checks and cards wait until asked for. */
   private focusOn = readPref('pb-focus', true);
   private awakeTimer = 0;
-  /** Light (the default, clean like the launch films) or dark; kept per browser. */
+  /** Dark (the default: a bright model on graphite) or light; kept per browser. */
   private theme: 'light' | 'dark' = readTheme();
   private frameHooks = new Set<() => void>();
   /** A clock that only moves when told to (recording); null = real time. */
@@ -206,9 +206,11 @@ export class ProvebenchViewer {
   private playing = 0;
   private tour?: Tour;
   private drawing?: DrawingPanel;
-  /** 'auto': as made, and a colour per kind of part while it is pulled apart. */
+  /** 'auto': as made, with a touch of a colour per kind of part while it is pulled apart. */
   private colorBy: 'auto' | 'material' | 'parts' | 'group' = 'auto';
   private partColors = new Map<string, THREE.Color>();
+  /** What bought parts of a sketch look like, where the bench only knows them as 'generic'. */
+  private looks = new Map<string, { material: string; color: string }>();
   private showLabels = true;
   private hovered: string | null = null;
   private selected: string | null = null;
@@ -333,7 +335,9 @@ export class ProvebenchViewer {
       this.renderUi(ui?.tree);
       if (ui && old) {
         // The person goes on where they were: only the parts under their eyes changed.
-        this.setOpened(ui.opened && this.shells.size > 0);
+        // The last part is in: the thing closes, and stands there as it will be.
+        const closes = nowReal.length > 0 && this.finished();
+        this.setOpened(ui.opened && this.shells.size > 0 && !closes);
         if (ui.hidden.length) this.setVisible(ui.hidden, false);
         if (ui.selected !== null && this.parts.has(ui.selected)) this.select(ui.selected);
         this.tab(ui.tab);
@@ -504,6 +508,7 @@ export class ProvebenchViewer {
     this.marks = undefined;
     this.selected = null;
     this.opened = false;
+    this.looks.clear();
   }
 
   private build(scene: SceneJson, gltfRoot: THREE.Object3D): void {
@@ -526,7 +531,13 @@ export class ProvebenchViewer {
     }
     const alone = !!(scene.pcb || scene.flex || scene.sketch);
     const slots = new Map<string, SketchSlotJson>();
-    for (const x of scene.sketch?.slots ?? []) for (const id of x.parts) if (x.state !== 'real') slots.set(id, x);
+    for (const x of scene.sketch?.slots ?? [])
+      for (const id of x.parts) {
+        const part = byId.get(id);
+        const looks = part?.material === 'generic' ? looksOf(x.material ?? '', x.name) : null;
+        if (part && looks) this.looks.set(id, looks);
+        if (x.state !== 'real') slots.set(id, x);
+      }
     this.shells = new Set(scene.sketch?.shells ?? []);
     this.root.classList.toggle('pb-sketch', !!scene.sketch);
     let load = 0;
@@ -546,7 +557,7 @@ export class ProvebenchViewer {
       if (!src.geometry.getAttribute('normal')) smoothNormals(src.geometry); // once for all that share it
       const geometry = together ? src.geometry : src.geometry.clone();
       if (!together) geometry.applyMatrix4(src.matrixWorld);
-      const material = surface(part, new THREE.Color(part.color ?? '#b4bcc8'), geometry, this.clip, this.look.lite);
+      const material = surface(this.looks.get(part.id) ?? part, this.madeColor(part), geometry, this.clip, this.look.lite);
       // A real housing opens like the drawn one did: what it was built for lies inside it.
       const clips = this.clipsOf(part.id);
       material.clippingPlanes = clips;
@@ -611,9 +622,15 @@ export class ProvebenchViewer {
     this.placeGrid(new THREE.Vector3(...b.min), new THREE.Vector3(...b.max));
 
     for (const a of scene.annotations) if (a.on_model !== false) this.labels.push(this.makeLabel(a));
-    this.opened = !!scene.sketch && this.shells.size > 0;
+    this.opened = !!scene.sketch && this.shells.size > 0 && !this.finished();
     this.applyExplode();
     this.applySection();
+  }
+
+  /** Every slot of the sketch has its real part. */
+  private finished(): boolean {
+    const slots = this.scene?.sketch?.slots.filter((x) => !x.divided) ?? [];
+    return slots.length > 0 && slots.every((x) => x.state === 'real');
   }
 
   private clipsOf(id: string): THREE.Plane[] {
@@ -625,16 +642,16 @@ export class ProvebenchViewer {
     const g = sketchGeometry(scene.sketch!, part.id);
     if (!g) return;
     const clips = this.clipsOf(part.id);
-    const material = new THREE.MeshStandardMaterial({
-      roughness: 0.82,
-      metalness: 0,
+    const material = dress(new THREE.MeshStandardMaterial({
+      roughness: 0.46,
+      metalness: 0.1,
       clippingPlanes: clips,
       clipShadows: true,
       polygonOffset: true,
       polygonOffsetFactor: 1.5,
       polygonOffsetUnits: 2,
-    });
-    material.userData.finish = { metalness: 0, roughness: 0.82, opacity: 1 };
+    }), 'sketch');
+    material.userData.finish = { metalness: 0.1, roughness: 0.46, opacity: 1 };
     const mesh = new THREE.Mesh(g.body, material);
     mesh.name = part.id;
     mesh.userData.part = part.id;
@@ -726,12 +743,13 @@ export class ProvebenchViewer {
   }
 
   /**
-   * The colour each part shows now. Pulled apart, an assembly turns from its real surfaces to a
-   * flat colour per kind of part, so every piece is told from its neighbours; a board keeps its own.
+   * The colour each part shows now. Pulled apart, the parts of an assembly keep their real
+   * surfaces with a touch of a colour per kind, so every piece is told from its neighbours; a board
+   * keeps its own.
    */
   private paint(): void {
     const board = !!(this.scene?.pcb || this.scene?.flex || this.scene?.sketch);
-    const t = this.colorBy === 'parts' || this.colorBy === 'group' ? 1 : this.colorBy === 'auto' && !board && this.parts.size > 3 ? Math.min(1, this.explodeT * 1.6) : 0;
+    const t = this.colorBy === 'parts' || this.colorBy === 'group' ? 1 : this.colorBy === 'auto' && !board && this.parts.size > 3 ? Math.min(PULLED_TINT, this.explodeT) : 0;
     const picked = new Set(this.slotParts(this.selected));
     for (const p of this.parts.values()) {
       if (p.slot) {
@@ -740,16 +758,22 @@ export class ProvebenchViewer {
       }
       const own = p.material.userData.finish as { metalness: number; roughness: number };
       const to = this.colorBy === 'group' ? this.partColor(p.json) : (this.partColors.get(p.json.id) ?? this.partColor(p.json));
-      p.material.color.set(p.json.color ?? '#b4bcc8').lerp(to, t);
+      p.material.color.copy(this.madeColor(p.json)).lerp(to, t);
       p.material.metalness = own.metalness * (1 - t);
       p.material.roughness = own.roughness + (0.5 - own.roughness) * t;
       const grain = p.material.userData.grain as { value: number } | undefined;
       if (grain) grain.value = 1 - t;
       // Cut open, each part shows its own colour, so neighbours can be told apart.
-      p.capColor.copy(this.partColors.get(p.json.id) ?? to).lerp(WHITE, 0.12);
+      if (this.scene?.sketch) p.capColor.copy(this.madeColor(p.json)).multiplyScalar(0.42);
+      else p.capColor.copy(this.partColors.get(p.json.id) ?? to).lerp(WHITE, 0.12);
       if (p.cap) (p.cap.material as THREE.MeshBasicMaterial).color.copy(p.capColor);
     }
     if (this.colorBy !== 'group') this.tintBends();
+  }
+
+  /** The colour a part has as made. */
+  private madeColor(p: PartJson): THREE.Color {
+    return new THREE.Color(this.looks.get(p.id)?.color ?? p.color ?? '#b4bcc8');
   }
 
   private partColor(p: PartJson): THREE.Color {
@@ -1033,13 +1057,15 @@ export class ProvebenchViewer {
     this.controls.update();
   }
 
-  /** Light theme: white stage and studio light; dark: the navy look (boards and dark kinds darker still). */
+  /** Light theme: white stage and studio light; dark: graphite, the model bright in front of it. */
   private applyTheme(): void {
     const light = this.theme === 'light';
     this.root.classList.toggle('pb-light', light);
     this.root.classList.toggle('pb-dark', !light && (!!this.scene?.pcb || this.kinds.some((k) => k.dark)));
     this.els.studioBtn.textContent = light ? 'Dark' : 'Light';
     this.setStudio(light);
+    // For the page round it, which may wear the same.
+    this.root.dispatchEvent(new CustomEvent('pb-theme', { bubbles: true, detail: this.theme }));
   }
 
   /** Focus on or off: the panel and the side cards go, the model takes the room. */
@@ -1069,7 +1095,7 @@ export class ProvebenchViewer {
   setStudio(on: boolean): void {
     this.studioOn = on;
     this.root.classList.toggle('pb-studio', on);
-    this.look.setMode(on, !!this.scene?.sketch);
+    this.look.setMode(on);
     // The grid is for what has no body to stand on the floor.
     if (this.grid) this.grid.visible = !on && !this.parts.size;
     if (this.scene?.sketch) this.paint();
@@ -2005,11 +2031,14 @@ function readPref(key: string, fallback: boolean): boolean {
   }
 }
 
+/** How far a part takes on the colour of its kind while the assembly is pulled apart. */
+const PULLED_TINT = 0.12;
+
 function readTheme(): 'light' | 'dark' {
   try {
-    return localStorage.getItem('pb-theme') === 'dark' ? 'dark' : 'light';
+    return localStorage.getItem('pb-theme') === 'light' ? 'light' : 'dark';
   } catch {
-    return 'light';
+    return 'dark';
   }
 }
 

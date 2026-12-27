@@ -555,7 +555,7 @@ export function LabPage({ openChat }: { openChat: (id: string) => void }) {
                 {item.bench?.card ? (
                   <AdoptedBench key={item.key} taskId={item.bench.taskId} card={item.bench.card} />
                 ) : (
-                  <BenchView key={item.src} src={item.src} panel look="light" />
+                  <BenchView key={item.src} src={item.src} panel />
                 )}
               </div>
               <Downloads files={downloadsOf(item)} />

@@ -17,21 +17,11 @@ export const benchState = (b: Pick<ChatBench, 'status'>): 'working' | 'done' | '
 /**
  * A lab bench in 3D, the provebench viewer: the parts, boards and results a bot builds, set in
  * place as it works, every number with both of its measurements. `panel` adds the side panel with
- * the checks and parts (the big window); the wall shows the model alone.
+ * the checks and parts (the big window); the wall shows the model alone. It wears the app's theme.
  */
-export function BenchView({
-  src,
-  panel,
-  look,
-}: {
-  src: string;
-  panel: boolean;
-  /** 'light' is provebench's own white bench; left out, it follows the app's theme. */
-  look?: 'light' | 'dark';
-}) {
+export function BenchView({ src, panel }: { src: string; panel: boolean }) {
   const host = useRef<HTMLDivElement>(null);
-  const appTheme = useResolvedTheme();
-  const theme = look ?? appTheme;
+  const theme = useResolvedTheme();
   useEffect(() => {
     const el = host.current;
     if (!el) return;

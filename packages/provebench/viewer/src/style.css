@@ -1,26 +1,26 @@
 .pb-root {
-  /* Dark theme: the navy look. */
-  --pb-bg: #07121c;
-  --pb-stage-bg: radial-gradient(62% 72% at 50% 46%, #3d6480 0%, #1c374c 42%, #0a1a29 78%, #06111b 100%);
-  --pb-panel: #0c1925;
-  --pb-panel-bg: linear-gradient(180deg, rgba(12, 27, 40, 0.94) 0%, rgba(7, 18, 28, 0.96) 100%);
-  --pb-surface: #0e1d2b;
-  --pb-card: linear-gradient(180deg, rgba(22, 41, 59, 0.74) 0%, rgba(10, 24, 37, 0.8) 100%);
-  --pb-float: rgba(8, 20, 31, 0.88);
-  --pb-sunken: rgba(120, 150, 180, 0.1);
-  --pb-hover: #12263a;
-  --pb-selected: #15304a;
-  --pb-line: #1c2f41;
-  --pb-line-soft: rgba(140, 190, 235, 0.13);
-  --pb-line-strong: rgba(140, 190, 235, 0.24);
-  --pb-leader: currentColor;
-  --pb-strong: #f0f8ff;
-  --pb-text: #e6eff8;
-  --pb-muted: #93a8bc;
-  --pb-faint: #5a7086;
-  --pb-accent: #72bfff;
-  --pb-accent-tint: rgba(114, 191, 255, 0.16);
-  --pb-on-accent: #0d1320;
+  /* Dark theme: graphite, so that a bright model stands out against it. */
+  --pb-bg: #0f1114;
+  --pb-stage-bg: radial-gradient(78% 74% at 50% 45%, #3a4149 0%, #23282e 38%, #14171b 72%, #0b0d10 100%);
+  --pb-panel: #121417;
+  --pb-panel-bg: #121417;
+  --pb-surface: #1a1d21;
+  --pb-card: rgba(22, 25, 29, 0.9);
+  --pb-float: rgba(20, 23, 27, 0.92);
+  --pb-sunken: rgba(255, 255, 255, 0.07);
+  --pb-hover: rgba(255, 255, 255, 0.06);
+  --pb-selected: rgba(255, 255, 255, 0.1);
+  --pb-line: #2a2e34;
+  --pb-line-soft: rgba(255, 255, 255, 0.09);
+  --pb-line-strong: rgba(255, 255, 255, 0.2);
+  --pb-leader: #8b929c;
+  --pb-strong: #ffffff;
+  --pb-text: #eceef1;
+  --pb-muted: #a0a7b1;
+  --pb-faint: #717984;
+  --pb-accent: #6cc9d4;
+  --pb-accent-tint: rgba(108, 201, 212, 0.16);
+  --pb-on-accent: #0d1013;
   --pb-ok: #5fd3a6;
   --pb-ok-tint: rgba(95, 211, 166, 0.2);
   --pb-bad: #ff7b8a;
@@ -28,7 +28,8 @@
   --pb-warn: #f2b766;
   --pb-warn-tint: rgba(242, 183, 102, 0.16);
   --pb-bar-bad: #3b2130;
-  --pb-shadow: 0 14px 40px rgba(0, 8, 16, 0.35);
+  --pb-shadow: 0 14px 40px rgba(0, 0, 0, 0.38);
+  color-scheme: dark;
   position: relative;
   display: grid;
   grid-template-columns: 1fr 340px;
@@ -43,6 +44,7 @@
 /* Light theme, the default: clean like the "Komplexe Bauteile" film. White, ink-black type,
    grey secondary lines, hairlines instead of boxes, colour only where it means something. */
 .pb-root.pb-light {
+  color-scheme: light;
   --pb-bg: #ffffff;
   --pb-stage-bg: radial-gradient(110% 95% at 50% 42%, #f8f8f9 0%, #f4f4f6 55%, #e9eaee 100%);
   --pb-panel: #ffffff;
@@ -503,7 +505,7 @@
 
 /* ── studio: a light look for presenting ───────────────────────────────────── */
 .pb-root.pb-studio {
-  background: linear-gradient(180deg, #ffffff 0%, #fbfbfd 55%, #f3f3f7 100%);
+  background: radial-gradient(85% 80% at 50% 42%, #ffffff 0%, #f1f2f5 52%, #dcdfe5 100%);
 }
 .pb-studio .pb-head .pb-title {
   color: #15161a;
@@ -899,7 +901,7 @@
 
 /* ── boards: the dark studio and their tour ─────────────────────────────────── */
 .pb-root.pb-dark.pb-studio {
-  background: radial-gradient(120% 90% at 50% 38%, #1d3346 0%, #12202e 48%, #0a121b 100%);
+  background: var(--pb-stage-bg);
 }
 .pb-dark.pb-studio .pb-head .pb-title {
   color: #eef3f8;
@@ -924,7 +926,7 @@
   fill: #eef3f8;
 }
 .pb-dark .pb-show-prompt {
-  background: rgba(14, 24, 35, 0.86);
+  background: rgba(20, 23, 27, 0.88);
   color: #eef3f8;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 12px 30px rgba(0, 0, 0, 0.35);
 }
@@ -968,7 +970,7 @@
   color: #9fb0c3;
 }
 .pb-dark .pb-show-card {
-  background: rgba(13, 22, 32, 0.92);
+  background: rgba(20, 23, 27, 0.94);
   color: #eef3f8;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 24px 60px rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(6px);
@@ -2122,26 +2124,30 @@
   animation: pb-blink 1s ease-in-out infinite;
 }
 
-/* ── light theme: the clean look of the "Komplexe Bauteile" film ─────────── */
-.pb-light .pb-head {
+/* ── the clean look, light and dark: of the "Komplexe Bauteile" film ─────────── */
+.pb-root .pb-head {
   top: 26px;
   left: 32px;
   right: 56px;
 }
-.pb-light .pb-title {
+.pb-root .pb-title {
   font-size: 30px;
   font-weight: 650;
   letter-spacing: -0.025em;
   line-height: 1.15;
 }
-.pb-light .pb-desc {
-  max-width: 560px;
+.pb-root .pb-desc {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+  max-width: min(560px, 34vw);
   margin-top: 8px;
   font-size: 13.5px;
   line-height: 1.5;
 }
 /* The result as a legend line, top right: a dot and the words. */
-.pb-light .pb-badge {
+.pb-root .pb-badge {
   display: inline-flex;
   gap: 8px;
   align-items: center;
@@ -2153,20 +2159,20 @@
   font-size: 14px;
   font-weight: 500;
 }
-.pb-light .pb-badge::before {
+.pb-root .pb-badge::before {
   content: '';
   width: 9px;
   height: 9px;
   border-radius: 50%;
   background: var(--pb-faint);
 }
-.pb-light .pb-badge.pb-good::before { background: var(--pb-ok); }
-.pb-light .pb-badge.pb-bad { color: var(--pb-bad); }
-.pb-light .pb-badge.pb-bad::before { background: var(--pb-bad); }
-.pb-light .pb-badge:hover { color: var(--pb-text); }
+.pb-root .pb-badge.pb-good::before { background: var(--pb-ok); }
+.pb-root .pb-badge.pb-bad { color: var(--pb-bad); }
+.pb-root .pb-badge.pb-bad::before { background: var(--pb-bad); }
+.pb-root .pb-badge:hover { color: var(--pb-text); }
 
 /* Callouts: no box; the name in ink, the value in grey, a thin grey leader to a dot on the part. */
-.pb-light .pb-label {
+.pb-root .pb-label {
   gap: 8px;
   padding: 2px 4px;
   border: 0;
@@ -2174,91 +2180,91 @@
   background: none;
   backdrop-filter: none;
 }
-.pb-light .pb-label:hover {
-  background: rgba(255, 255, 255, 0.85);
+.pb-root .pb-label:hover {
+  background: var(--pb-float);
 }
-.pb-light .pb-ltext b {
+.pb-root .pb-ltext b {
   order: 0;
   color: var(--pb-text);
   font-size: 14.5px;
   font-weight: 650;
   letter-spacing: -0.01em;
 }
-.pb-light .pb-val {
+.pb-root .pb-val {
   color: var(--pb-muted);
   font-size: 12.5px;
   font-weight: 450;
 }
-.pb-light .pb-icon {
+.pb-root .pb-icon {
   width: 8px;
   height: 8px;
   margin-top: 7px;
   font-size: 0;
 }
-.pb-light .pb-leaders line {
+.pb-root .pb-leaders line {
   stroke: var(--pb-leader);
   stroke-width: 1;
 }
 
 /* The toolbar: a quiet white strip with hairlines. */
-.pb-light .pb-toolbar {
+.pb-root .pb-toolbar {
   bottom: 18px;
   padding: 5px;
   border-color: var(--pb-line);
   border-radius: 12px;
   backdrop-filter: none;
 }
-.pb-light .pb-grp {
+.pb-root .pb-grp {
   border-right-color: var(--pb-line);
 }
-.pb-light .pb-btn {
+.pb-root .pb-btn {
   color: var(--pb-text);
   font-weight: 500;
 }
-.pb-light .pb-btn.pb-on {
+.pb-root .pb-btn.pb-on {
   border-color: transparent;
   background: var(--pb-sunken);
   color: var(--pb-text);
 }
-.pb-light.pb-root select {
+.pb-root select {
   border-color: var(--pb-line);
-  background: #fff;
+  background: var(--pb-surface);
 }
 
 /* The side panel: white, one hairline, ink tabs. */
-.pb-light .pb-panel {
+.pb-root .pb-panel {
   border-left-color: var(--pb-line);
 }
-.pb-light .pb-tabs {
+.pb-root .pb-tabs {
   padding: 14px 16px 0;
 }
-.pb-light .pb-tabs button {
+.pb-root .pb-tabs button {
   font-size: 13.5px;
 }
-.pb-light .pb-tabs button.pb-on {
+.pb-root .pb-tabs button.pb-on {
   border-color: var(--pb-text);
 }
-.pb-light .pb-pane {
+.pb-root .pb-pane {
   padding: 14px 16px;
 }
-.pb-light .pb-pane h4 {
+.pb-root .pb-pane h4 {
   color: var(--pb-faint);
   letter-spacing: 0.08em;
 }
-.pb-light .pb-check:hover {
+.pb-root .pb-check:hover {
   border-color: transparent;
 }
-.pb-light .pb-ptoggle {
+.pb-root .pb-ptoggle {
   box-shadow: var(--pb-shadow);
 }
 
 /* Result cards beside the model: white sheets with a hairline and a soft shadow. */
-.pb-light .pb-kpanel {
+.pb-root .pb-kpanel {
   border-color: var(--pb-line);
   border-radius: 16px;
   backdrop-filter: none;
 }
-.pb-light .pb-kpanel h5 {
+.pb-root .pb-kpanel h5 {
   color: var(--pb-muted);
   font-size: 11px;
   letter-spacing: 0.1em;
@@ -2269,7 +2275,7 @@
 .pb-leaders circle {
   fill: var(--pb-c, var(--pb-muted));
 }
-.pb-light .pb-leaders line {
+.pb-root .pb-leaders line {
   stroke: var(--pb-leader);
 }
 
@@ -2311,7 +2317,7 @@
 .pb-pane h4.pb-h-bad {
   color: var(--pb-bad);
 }
-.pb-light .pb-toolbar input[type='range'] {
+.pb-root .pb-toolbar input[type='range'] {
   width: 92px;
 }
 
@@ -2400,7 +2406,7 @@
 }
 .pb-live-prog i {
   font-style: normal;
-  color: #c97a06;
+  color: var(--pb-warn);
   font-weight: 600;
 }
 .pb-live-prog b {
@@ -2415,35 +2421,29 @@
 .pb-rank-warn {
   margin: 4px 0 6px;
   padding: 6px 8px;
-  border-left: 2px solid #c8972a;
-  background: #fdf7e8;
-  color: #6b5312;
+  border-left: 2px solid var(--pb-warn);
+  background: var(--pb-warn-tint);
+  color: var(--pb-text);
 }
 .pb-rank-files {
   margin: 6px 0 0;
   padding: 0;
   list-style: none;
   font-size: 11px;
-  color: #6b7080;
+  color: var(--pb-muted);
 }
 .pb-rank-files b {
   font-weight: 600;
-  color: #3a3f4d;
+  color: var(--pb-text);
 }
 
 /* A sketch: the profile of the slot picked, on the model's left. */
 .pb-sketch .pb-desc {
+  display: block;
   max-width: 420px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.pb-root.pb-sketch:not(.pb-light) {
-  background: #2b2c30;
-}
-.pb-sketch:not(.pb-light) .pb-slot {
-  background: #35373c;
-  border-color: #4a4d54;
 }
 .pb-slot {
   position: absolute;

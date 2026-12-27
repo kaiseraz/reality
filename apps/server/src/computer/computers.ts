@@ -465,12 +465,23 @@ export class BotComputers {
   }
 
   private async control(method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown> {
-    const res = await fetch(`http://127.0.0.1:${this.controlPort}${path}`, {
-      method,
-      headers: { 'x-token': this.gatewayToken, 'content-type': 'application/json' },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      signal: AbortSignal.timeout(5_000),
-    });
+    // Every call says the whole state or only asks, so a dropped connection is simply tried again.
+    const ask = () =>
+      fetch(`http://127.0.0.1:${this.controlPort}${path}`, {
+        method,
+        headers: { 'x-token': this.gatewayToken, 'content-type': 'application/json' },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(5_000),
+      });
+    let res: Response | undefined;
+    for (let i = 0; !res; i++) {
+      try {
+        res = await ask();
+      } catch (err) {
+        if (i >= 3 || (err as Error).name === 'TimeoutError') throw err;
+        await new Promise((r) => setTimeout(r, 250 * 2 ** i));
+      }
+    }
     if (!res.ok) throw new ComputerError(`Gateway control ${res.status}`);
     return res.json();
   }
@@ -603,6 +614,10 @@ export class BotComputers {
 
   /** Starts the bot's computer if needed and returns how to reach it. */
   async ensure(botId: string): Promise<Live> {
+    // It has its place in `live` from the moment its container runs, before it answers: whoever
+    // asks meanwhile waits with the first (seen: a bot's first ten calls all ran into nothing).
+    const coming = this.starting.get(botId);
+    if (coming) return coming;
     const l = this.live.get(botId);
     if (l) {
       l.lastUsed = Date.now();
@@ -629,16 +644,16 @@ export class BotComputers {
       }
       return l;
     }
-    let p = this.starting.get(botId);
-    if (!p) {
-      // A computer still being turned off goes first: its container is removed only after its
-      // settings are saved, and a start in between saw it gone, then lost the new one to that removal.
-      const stopping = this.stopping.get(botId);
-      p = (stopping ? stopping.catch(() => undefined) : Promise.resolve())
-        .then(() => this.start(botId))
-        .finally(() => this.starting.delete(botId));
-      this.starting.set(botId, p);
-    }
+    // Asked for again while the check above ran.
+    const meanwhile = this.starting.get(botId);
+    if (meanwhile) return meanwhile;
+    // A computer still being turned off goes first: its container is removed only after its
+    // settings are saved, and a start in between saw it gone, then lost the new one to that removal.
+    const stopping = this.stopping.get(botId);
+    const p = (stopping ? stopping.catch(() => undefined) : Promise.resolve())
+      .then(() => this.start(botId))
+      .finally(() => this.starting.delete(botId));
+    this.starting.set(botId, p);
     return p;
   }
 
@@ -834,7 +849,13 @@ export class BotComputers {
     if (started.code !== 0) throw new ComputerError(`Computer: ${started.stderr.trim()}`);
     const live: Live = { container, slot, port, key, lastUsed: Date.now() };
     this.live.set(botId, live);
-    await this.pushConfig();
+    try {
+      await this.pushConfig();
+    } catch (err) {
+      // Without its way through the gateway it is not on: the next call starts it anew.
+      this.live.delete(botId);
+      throw err;
+    }
     // Wait until the computer answers.
     for (let i = 0; i < 120; i++) {
       const ok = await this.api(live, 'GET', '/v1/sandbox').catch(() => null);

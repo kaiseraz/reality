@@ -10,8 +10,8 @@ import type { SketchJson, SketchSlotJson } from './types.ts';
 
 export type SlotState = SketchSlotJson['state'];
 
-const LIGHT = { body: '#f1f2f4', line: '#767c86', opacity: 0.6, working: '#ba7517', cut: '#c9ccd2' };
-const DARK = { body: '#6d727a', line: '#ffffff', opacity: 0.7, working: '#ef9f27', cut: '#43464d' };
+const LIGHT = { body: '#e9ebee', line: '#6a717c', opacity: 0.42, working: '#ba7517', cut: '#c9ccd2' };
+const DARK = { body: '#79818c', line: '#ffffff', opacity: 0.5, working: '#ef9f27', cut: '#43464d' };
 export const sketchColors = (light: boolean) => (light ? LIGHT : DARK);
 export const PICKED = '#d85a30';
 

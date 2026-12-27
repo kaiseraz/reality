@@ -1,5 +1,13 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
-import { computerPath, isBackgroundHost, normalizeDomain, siteOf } from './computers.ts';
+import {
+  BotComputers,
+  computerPath,
+  isBackgroundHost,
+  normalizeDomain,
+  siteOf,
+} from './computers.ts';
 import { viewerFor } from '../chat/tools.ts';
 
 describe('paths and programs on a bot computer', () => {
@@ -58,5 +66,55 @@ describe('bot computer access rules', () => {
     expect(isBackgroundHost('update.googleapis.com')).toBe(true);
     expect(isBackgroundHost('example.com')).toBe(false);
     expect(isBackgroundHost('notgoogle.com')).toBe(false);
+  });
+});
+
+describe('a bot computer that is still starting', () => {
+  /** The manager with its Docker side played: `start` puts the computer in its place, then waits. */
+  const manager = () => {
+    const m = new BotComputers({} as never, { namespace: 'test' } as never);
+    return m as unknown as {
+      live: Map<string, { checked: number }>;
+      start: (id: string) => Promise<unknown>;
+      ensure: (id: string) => Promise<unknown>;
+      control: (method: string, path: string) => Promise<unknown>;
+      controlPort: number;
+    };
+  };
+
+  it('makes whoever asks meanwhile wait until it answers', async () => {
+    const m = manager();
+    let starts = 0;
+    let up: () => void = () => undefined;
+    m.start = async (id) => {
+      starts++;
+      const l = { checked: Date.now() };
+      m.live.set(id, l);
+      await new Promise<void>((r) => (up = r));
+      return l;
+    };
+    const first = m.ensure('a');
+    await new Promise((r) => setTimeout(r, 5));
+    let second = false;
+    const other = m.ensure('a').then(() => (second = true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(second).toBe(false);
+    up();
+    await Promise.all([first, other]);
+    expect(starts).toBe(1);
+  });
+
+  it('asks the gateway again when it drops the connection', async () => {
+    let calls = 0;
+    const server = createServer((req, res) => {
+      if (++calls < 3) return void req.socket.destroy();
+      res.end('{"ok":true}');
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const m = manager();
+    m.controlPort = (server.address() as AddressInfo).port;
+    await expect(m.control('POST', '/config')).resolves.toEqual({ ok: true });
+    expect(calls).toBe(3);
+    server.close();
   });
 });

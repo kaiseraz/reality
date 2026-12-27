@@ -46,8 +46,7 @@ export function AdoptedBench({ taskId, card }: { taskId: string; card: LabCard }
     };
   }, [taskId]);
 
-  if (state === 'ready')
-    return <BenchView src={`/api/tasks/${taskId}/bench/adopted/`} panel look="light" />;
+  if (state === 'ready') return <BenchView src={`/api/tasks/${taskId}/bench/adopted/`} panel />;
   if (state === 'reading')
     return (
       <div className="lab-reading">

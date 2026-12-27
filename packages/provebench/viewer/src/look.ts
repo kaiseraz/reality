@@ -65,6 +65,32 @@ const BARE: Record<string, string> = {
 };
 const PAINT: Finish = { roughness: 0.38, coat: 1 };
 
+/** What a bought part looks like, by the words it is described with, where no material is known. */
+const BY_WORDS: [RegExp, string, string][] = [
+  [/\b(lipo|li-?ion|akku|batter(y|ie))/, 'lipo', '#2f3540'],
+  [/(platine|\bpcb\b|circuit board|flugsteuerung|flight controller|leiterplatte)/, 'fr4', '#1f5a45'],
+  [/(polycarbonat|\bpropell(er|or)s?\b)/, 'abs', '#24272c'],
+  [/(motor\b|motors\b|brushless|servo)/, 'aluminium', '#aab1ba'],
+  [/(carbon|\bcfk\b|cfrp|kohlefaser)/, 'cfrp', '#2b2f36'],
+  [/(edelstahl|stainless)/, 'stainless', '#b8bec7'],
+  [/(messing|\bbrass)/, 'brass', '#c8a24a'],
+  [/(kupfer|\bcopper)/, 'copper', '#c87a4a'],
+  [/(alumini|\balu\b)/, 'aluminium', '#c9ced6'],
+  [/(\bstahl|\bsteel|schraube|\bscrews?\b|\bbolts?\b)/, 'steel', '#9aa1ab'],
+  [/(gummi|\brubber|silikon|silicone|\btpu\b)/, 'rubber', '#2b2d31'],
+  [/(sperrholz|plywood|\bholz|\bwood)/, 'plywood', '#d8b98a'],
+  [/(\bpappe|karton|cardboard)/, 'kraft', '#b98d5e'],
+];
+
+/** The looks of a part whose material the bench does not know: read from what it is said to be. */
+export function looksOf(material: string, name: string): { material: string; color: string } | null {
+  for (const text of [material, name].map((t) => t.toLowerCase())) {
+    const hit = BY_WORDS.find(([words]) => words.test(text));
+    if (hit) return { material: hit[1], color: hit[2] };
+  }
+  return null;
+}
+
 export function finishOf(material: string, color: string | null | undefined): Finish {
   const bare = BARE[material];
   if (bare && color && color.toLowerCase() !== bare) return PAINT;
@@ -122,6 +148,46 @@ float noise(vec3 x) {
 float seen(float freq) { return 1.0 - smoothstep(0.3, 1.0, length(fwidth(vGrainAt)) / uGrainSize * freq); }
 `;
 
+/** How a surface meets the light beyond what three.js does: see dress(). */
+type Rim = 'part' | 'sketch';
+const RIMS: Record<Rim, Record<'light' | 'dark', [string, number]>> = {
+  part: { light: ['#8d95a1', 0.16], dark: ['#eef4fb', 0.3] },
+  sketch: { light: ['#8b93a0', 0.4], dark: ['#f4f8fc', 0.6] },
+};
+
+/** How much of the room's even light is left. */
+const EVEN = { light: 0.82, dark: 0.5 };
+
+/**
+ * Gives a surface depth. The room's even light is turned down, since it falls into every corner
+ * alike; the sampled sky, which does cast shadows, takes its place. And where a surface turns away
+ * from the eye it catches a line of light (in the dark) or falls off (on white), so that the shape
+ * stands out from what is behind it.
+ */
+export function dress<T extends THREE.MeshStandardMaterial>(m: T, rim: Rim): T {
+  const at = { value: new THREE.Vector4() };
+  const even = { value: EVEN.dark };
+  m.userData.rim = { kind: rim, at, even };
+  const own = m.onBeforeCompile;
+  const key = Object.hasOwn(m, 'customProgramCacheKey') ? m.customProgramCacheKey() : '';
+  m.onBeforeCompile = (s, r) => {
+    own.call(m, s, r);
+    s.uniforms.uRim = at;
+    s.uniforms.uEven = even;
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform vec4 uRim;\nuniform float uEven;')
+      .replace('#include <lights_fragment_maps>', '#include <lights_fragment_maps>\niblIrradiance *= uEven;')
+      .replace(
+        '#include <opaque_fragment>',
+        `float turned = 1.0 - clamp(abs(dot(normal, normalize(vViewPosition))), 0.0, 1.0);
+        outgoingLight = mix(outgoingLight, uRim.rgb, uRim.a * turned * turned * turned);
+        #include <opaque_fragment>`,
+      );
+  };
+  m.customProgramCacheKey = () => `dress-${key}`;
+  return m;
+}
+
 /** The surface of a part. `lite`: for a computer that draws without a graphics card. */
 export function surface(
   part: { material: string; color?: string | null },
@@ -152,7 +218,7 @@ export function surface(
   // What the finish asks for, to come back to after colouring by part or fading in.
   m.userData.finish = { metalness: m.metalness, roughness: m.roughness, opacity: f.opacity ?? 1 };
   const grain = f.grain ?? 'none';
-  if (grain === 'none' || lite) return m;
+  if (grain === 'none' || lite) return dress(m, 'part');
   geometry.computeBoundingBox();
   const mid = geometry.boundingBox!.getCenter(new THREE.Vector3());
   const size = Math.max(geometry.boundingBox!.getSize(new THREE.Vector3()).length(), 1e-3);
@@ -176,7 +242,7 @@ export function surface(
       );
   };
   m.customProgramCacheKey = () => `grain-${grain}`;
-  return m;
+  return dress(m, 'part');
 }
 
 /**
@@ -258,28 +324,28 @@ function studioRoom(light: boolean): THREE.Scene {
   // Brighter above than at the horizon, so that even a flat face is never one flat grey.
   const shell = new THREE.SphereGeometry(20, 48, 32).rotateX(Math.PI / 2);
   const at = shell.getAttribute('position');
-  const tint = new THREE.Color(light ? 0xffffff : 0x5f86a8);
+  const tint = new THREE.Color(light ? 0xffffff : 0x9aa6b4);
   const shades = new Float32Array(at.count * 3);
   for (let i = 0; i < at.count; i++) {
     const h = at.getZ(i) / 20;
     const round = 0.5 + 0.5 * Math.cos(Math.atan2(at.getY(i), at.getX(i)) - 3.9);
-    tint.clone().multiplyScalar((light ? 0.95 : 0.24) * (0.55 + 0.65 * Math.max(0, h) + 0.45 * round)).toArray(shades, i * 3);
+    tint.clone().multiplyScalar((light ? 0.95 : 0.2) * (0.55 + 0.65 * Math.max(0, h) + 0.45 * round)).toArray(shades, i * 3);
   }
   shell.setAttribute('color', new THREE.BufferAttribute(shades, 3));
   const room = new THREE.Mesh(shell, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide }));
   s.add(room);
-  const cool = light ? 0xf4f8ff : 0xbfe0ff;
-  card(9, 9, [0, 0, 10], light ? 4.2 : 3); // overhead
-  card(3, 14, [-10, -3, 4], light ? 6.5 : 7, cool); // a long strip on the left
-  card(2.4, 14, [8, -8, 3], light ? 5.5 : 4.5); // a narrow one beside the camera
-  card(5, 8, [6, 10, 5], light ? 3 : 5, cool); // from behind, for the rim
+  const cool = light ? 0xf4f8ff : 0xe2edfa;
+  card(9, 9, [0, 0, 10], light ? 4.2 : 4.4); // overhead
+  card(3, 14, [-10, -3, 4], light ? 6.5 : 10, cool); // a long strip on the left
+  card(2.4, 14, [8, -8, 3], light ? 5.5 : 6); // a narrow one beside the camera
+  card(5, 8, [6, 10, 5], light ? 3 : 9, cool); // from behind, for the rim
   card(3.2, 9, [11, 2, 1], light ? 0.12 : 0.01); // flags: what makes metal look like metal
   card(2.6, 9, [-1, -12, 1], light ? 0.2 : 0.01);
   card(4, 9, [-7, 9, 1], light ? 0.12 : 0.01);
   // The floor it stands on.
   const floor = new THREE.Mesh(
     new THREE.CircleGeometry(19, 32),
-    new THREE.MeshBasicMaterial({ color: new THREE.Color(light ? 0xffffff : 0x1d3246).multiplyScalar(light ? 0.8 : 0.25), side: THREE.DoubleSide }),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(light ? 0xffffff : 0x2a2f36).multiplyScalar(light ? 0.8 : 0.25), side: THREE.DoubleSide }),
   );
   floor.position.z = -3;
   s.add(floor);
@@ -289,14 +355,24 @@ function studioRoom(light: boolean): THREE.Scene {
 const SAMPLES = 128;
 /** On a slow graphics card: fewer, still smooth, or the picture would take too long to settle. */
 const SAMPLES_SLOW = 48;
+/** Without a graphics card, and only once the picture has rested for a moment. */
+const SAMPLES_LITE = 20;
+const REST_MS = 900;
 const KEY_DIR = new THREE.Vector3(-0.42, -0.5, 1).normalize();
 
 export class Look {
-  /** Drawing without a graphics card (a bot's desktop): one plain frame each time. */
+  /** Drawing without a graphics card (a bot's desktop): one plain frame each time, finished at rest. */
   readonly lite: boolean;
+  /** Whether frames can be added up at all. */
+  private readonly adds: boolean;
+  private restFrom = 0;
   private env: Partial<Record<'light' | 'dark', THREE.Texture>> = {};
   private key = new THREE.DirectionalLight(0xffffff, 1);
   private sky = new THREE.DirectionalLight(0xffffff, 1);
+  /** From behind, in the dark: draws the outline of the thing in light. */
+  private back = new THREE.DirectionalLight(0xe6f0ff, 0);
+  /** The pool of light it stands in, in the dark. */
+  private pool: THREE.Mesh<THREE.CircleGeometry, THREE.ShaderMaterial>;
   private fill = new THREE.HemisphereLight(0xffffff, 0xffffff, 0.2);
   private ground: THREE.Mesh<THREE.PlaneGeometry, THREE.ShadowMaterial>;
   private center = new THREE.Vector3();
@@ -327,22 +403,36 @@ export class Look {
     const gl = renderer.getContext();
     const info = gl.getExtension('WEBGL_debug_renderer_info');
     const name = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : '';
-    this.lite = /swiftshader|llvmpipe|softpipe|software|basic render/i.test(name) || !gl.getExtension('EXT_color_buffer_float');
+    this.adds = !!gl.getExtension('EXT_color_buffer_float');
+    this.lite = /swiftshader|llvmpipe|softpipe|software|basic render/i.test(name) || !this.adds;
 
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.autoUpdate = false;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.NeutralToneMapping;
     for (const l of [this.key, this.sky]) {
-      l.castShadow = !(this.lite && l === this.sky);
-      l.shadow.mapSize.setScalar(1024);
+      l.castShadow = true;
+      l.shadow.mapSize.setScalar(this.lite && l === this.sky ? 512 : 1024);
       world.add(l, l.target);
     }
     this.fill.position.set(0, 0, 1);
-    world.add(this.fill);
+    world.add(this.fill, this.back, this.back.target);
+    this.pool = new THREE.Mesh(
+      new THREE.CircleGeometry(1, 64),
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        vertexShader: 'varying vec2 vAt; void main() { vAt = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+        fragmentShader: 'varying vec2 vAt; void main() { float k = max(0.0, 1.0 - length(vAt)); gl_FragColor = vec4(vec3(0.62, 0.67, 0.73), 0.3 * k * k); }',
+      }),
+    );
+    this.pool.raycast = () => {};
+    this.pool.renderOrder = -2;
+    world.add(this.pool);
     this.ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ color: 0x12161f }));
     this.ground.receiveShadow = true;
     this.ground.raycast = () => {};
+    this.ground.renderOrder = -1;
     world.add(this.ground);
 
     const target = (type: THREE.TextureDataType, samples = 0) =>
@@ -378,29 +468,37 @@ export class Look {
     this.sheet.frustumCulled = false;
   }
 
-  /** The white studio, or the dark one; `plain` turns the lights down without the dark one's blue. */
-  setMode(light: boolean, plain = false): void {
-    const mode = light || plain ? 'light' : 'dark';
+  /** The white studio, or the dark one. */
+  setMode(light: boolean): void {
+    const mode = light ? 'light' : 'dark';
+    this.world.traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.Material | undefined;
+      const rim = m && !Array.isArray(m) ? (m.userData.rim as { kind: Rim; at: { value: THREE.Vector4 }; even: { value: number } } | undefined) : undefined;
+      if (!(rim?.at.value instanceof THREE.Vector4)) return; // a copy of a material carries plain numbers
+      const [color, k] = RIMS[rim.kind][mode];
+      const c = new THREE.Color(color);
+      rim.at.value.set(c.r, c.g, c.b, k);
+      rim.even.value = EVEN[mode];
+    });
     if (!this.env[mode]) {
       const pmrem = new THREE.PMREMGenerator(this.renderer);
       this.env[mode] = pmrem.fromScene(studioRoom(mode === 'light'), 0.015).texture;
       pmrem.dispose();
     }
     this.world.environment = this.env[mode]!;
-    this.world.environmentIntensity = light ? 0.82 : plain ? 0.62 : 1.25;
-    this.key.color.set(light ? 0xfffaf2 : 0xf3f8ff);
-    this.key.intensity = light ? 1.9 : 2.3;
-    this.sky.color.set(light ? 0xf3f7ff : 0x9cc6ec);
-    this.sky.intensity = light ? 0.8 : 0.5;
-    this.fill.groundColor.set(light ? 0xe9e7e4 : 0x16283a);
-    this.fill.color.set(light ? 0xffffff : 0x6d9cc4);
-    this.fill.intensity = light ? 0.28 : 0.3;
-    this.ground.material.opacity = light ? 0.46 : 0.62;
-    if (plain && !light) {
-      for (const l of [this.key, this.sky]) l.color.set(0xffffff);
-      this.fill.color.set(0xffffff);
-      this.fill.groundColor.set(0x55585e);
-    }
+    this.world.environmentIntensity = light ? 0.86 : 1.05;
+    this.key.color.set(light ? 0xfffdf9 : 0xfbfcff);
+    this.key.intensity = light ? 2 : 2.05;
+    this.sky.color.set(light ? 0xf3f7ff : 0xd3e0f0);
+    this.sky.intensity = light ? 1 : 0.75;
+    this.fill.groundColor.set(light ? 0xe4e5e8 : 0x15181c);
+    this.fill.color.set(light ? 0xffffff : 0x8f9cab);
+    this.fill.intensity = light ? 0.18 : 0.22;
+    this.back.intensity = light ? 0 : 2.4;
+    this.pool.userData.on = !light;
+    this.pool.visible = !light && this.ground.visible;
+    this.ground.material.color.set(light ? 0x12161f : 0x050607);
+    this.ground.material.opacity = light ? 0.42 : 0.7;
     this.renderer.toneMappingExposure = light ? 0.92 : 1;
     this.refresh();
   }
@@ -408,6 +506,7 @@ export class Look {
   /** The lights and the floor follow the model; `floor` off for what floats (a molecule, an orbit). */
   place(box: THREE.Box3, floor: boolean): void {
     this.ground.visible = floor && !box.isEmpty();
+    this.pool.visible = this.ground.visible && !!this.pool.userData.on;
     if (box.isEmpty()) return;
     box.getCenter(this.center);
     const size = box.getSize(new THREE.Vector3());
@@ -415,6 +514,10 @@ export class Look {
     this.spread = THREE.MathUtils.clamp((Math.max(size.x, size.y) / Math.max(size.z, 1e-6)) * 1.4, 0.35, 1);
     this.ground.position.set(this.center.x, this.center.y, box.min.z - r * 0.004);
     this.ground.scale.setScalar(r * 14);
+    this.pool.position.copy(this.ground.position);
+    this.pool.scale.setScalar(Math.max(size.x, size.y, r * 0.5) * 2.2);
+    this.back.target.position.copy(this.center);
+    this.back.position.copy(this.center).add(new THREE.Vector3(0.75, 0.9, 0.35).multiplyScalar(r * 3));
     for (const l of [this.key, this.sky]) {
       l.target.position.copy(this.center);
       const cam = l.shadow.camera;
@@ -437,7 +540,7 @@ export class Look {
 
   resize(): void {
     const s = this.renderer.getDrawingBufferSize(new THREE.Vector2());
-    if (!this.lite) {
+    if (this.adds) {
       for (const t of [this.shot, ...this.sum]) t.setSize(s.x, s.y);
       this.quick.setSize(Math.ceil(s.x * this.sharp), Math.ceil(s.y * this.sharp));
     }
@@ -574,8 +677,10 @@ export class Look {
         // Without a graphics card every frame costs whole processor cores: draw only what changed.
         camera.updateMatrixWorld();
         const sign = this.signature(camera);
-        if (sign === this.sign) return;
+        if (sign === this.sign) return this.rest(camera);
         this.sign = sign;
+        this.n = 0;
+        this.restFrom = performance.now();
       }
       this.lightsStill();
       if (plain || this.stage !== this.shadowStage) this.renderer.shadowMap.needsUpdate = true;
@@ -603,6 +708,13 @@ export class Look {
     this.present(THREE.MathUtils.smoothstep(this.n, 6, 26));
   }
 
+  /** Without a graphics card: once nothing has moved for a moment, the fine picture is worked out behind the plain one. */
+  private rest(camera: THREE.PerspectiveCamera): void {
+    if (!this.adds || this.n >= SAMPLES_LITE || performance.now() - this.restFrom < REST_MS) return;
+    this.sample(camera);
+    if (this.n === SAMPLES_LITE) this.present(1);
+  }
+
   /** The finished picture at once (a thumbnail, a frame of a video). */
   finish(camera: THREE.PerspectiveCamera, samples = SAMPLES): void {
     if (this.lite) {
@@ -624,6 +736,8 @@ export class Look {
     this.add.dispose();
     this.show.dispose();
     this.sheet.geometry.dispose();
+    this.pool.geometry.dispose();
+    this.pool.material.dispose();
     this.ground.geometry.dispose();
     this.ground.material.dispose();
   }

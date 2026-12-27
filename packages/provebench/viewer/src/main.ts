@@ -6,6 +6,8 @@ const picker = document.querySelector<HTMLSelectElement>('#bundle')!;
 // The 3D view is made when there is a bench to show: starting it holds the page for a while on a
 // computer without a graphics card, and the list should come first.
 const viewer = document.createElement('provebench-viewer') as ProvebenchViewerElement;
+// The bar above it wears the same theme.
+document.addEventListener('pb-theme', (e) => (document.documentElement.dataset.theme = (e as CustomEvent<string>).detail));
 
 // The list comes from a small server that may still be starting (on a bot's computer): ask again.
 const list = async (): Promise<string[]> => {
