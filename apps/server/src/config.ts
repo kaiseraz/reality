@@ -108,7 +108,7 @@ const ConfigSchema = z.object({
    * code and the host kernel; recommended for multi-user servers. Unset = Docker's default.
    */
   SANDBOX_RUNTIME: optionalString(),
-  PLANNER_MODEL: z.string().default('claude-opus-5-5'),
+  PLANNER_MODEL: z.string().default('claude-sonnet-5-6'),
   /** Test hook: artificial delay per executed step, to make crash/resume observable. */
   FAKE_STEP_DELAY_MS: z.coerce.number().int().nonnegative().default(0),
 });
@@ -218,8 +218,8 @@ export function availableModels(config: Config): ModelChoice[] {
   if (config.ANTHROPIC_API_KEY) {
     for (const model of [
       config.PLANNER_MODEL,
-      'claude-opus-5-5',
-      'claude-sonnet-5-5',
+      'claude-sonnet-5-6',
+      'claude-opus-5-6',
       'claude-haiku-5-5',
     ]) {
       add({ provider: 'anthropic', model, apiKey: config.ANTHROPIC_API_KEY }, `Claude · ${model}`);

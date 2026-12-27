@@ -17,8 +17,8 @@ describe('the models a bot can be put on', () => {
     expect(both.map((m) => m.id)).toEqual([
       'kimi:kimi-k3',
       'kimi:kimi-k3.1-pro',
-      'anthropic:claude-opus-5-5',
-      'anthropic:claude-sonnet-5-5',
+      'anthropic:claude-sonnet-5-6',
+      'anthropic:claude-opus-5-6',
       'anthropic:claude-haiku-5-5',
     ]);
     // Each carries the key of its own provider, and no other.
@@ -134,7 +134,7 @@ describe('a bot that is yours: title, character, instructions, model, memory (da
     const refused = await app.inject({
       method: 'POST',
       url: '/api/bots',
-      payload: { name: 'Ghost', role: 'analyst', model: 'anthropic:claude-opus-5-5' },
+      payload: { name: 'Ghost', role: 'analyst', model: 'anthropic:claude-opus-5-6' },
     });
     expect(refused.statusCode).toBe(422);
     const names = (await app.inject({ url: '/api/bots' })).json<BotView[]>().map((b) => b.name);
@@ -160,7 +160,7 @@ describe('a bot that is yours: title, character, instructions, model, memory (da
     const no = await app.inject({
       method: 'PATCH',
       url: `/api/bots/${bot.id}`,
-      payload: { model: 'anthropic:claude-opus-5-5' },
+      payload: { model: 'anthropic:claude-opus-5-6' },
     });
     expect(no.statusCode).toBe(422);
     const yes = await app.inject({

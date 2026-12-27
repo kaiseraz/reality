@@ -35,6 +35,12 @@ const CLAUDE = {
   apiKey: 'claude-test-key',
 };
 
+interface Sent {
+  system?: unknown;
+  cache_control?: unknown;
+  tools?: unknown;
+}
+
 describe('what model use costs', () => {
   it('counts tokens the provider had cached at a tenth of the input price, unless a price is set', () => {
     const p = pricingOf({ MODEL_PRICE_INPUT: 2, MODEL_PRICE_OUTPUT: 8, MODEL_PRICE_UNIT: 'USD' });
@@ -48,7 +54,7 @@ describe('what model use costs', () => {
   });
 
   it('sends what stays the same first, so a repeated start can be served from the cache', async () => {
-    const sent: { system?: unknown }[] = [];
+    const sent: Sent[] = [];
     const answer = {
       content: [{ type: 'text', text: 'ok' }],
       stop_reason: 'end_turn',
@@ -58,7 +64,7 @@ describe('what model use costs', () => {
     const stub = (model: SdkAgentModel) => {
       (model as unknown as { client: unknown }).client = {
         messages: {
-          create: async (req: { system?: unknown }) => {
+          create: async (req: Sent) => {
             sent.push(req);
             return answer;
           },
@@ -71,6 +77,7 @@ describe('what model use costs', () => {
     const kimi = stub(new SdkAgentModel({ provider: 'kimi', model: 'kimi-k3.1-pro', apiKey: 'k' }));
     const res = await kimi.turn(req);
     expect(sent[0]?.system).toBe('STABLE NOTEBOOK');
+    expect(sent[0]).not.toHaveProperty('cache_control');
     expect(res.usage).toEqual({ inputTokens: 100, outputTokens: 5, cachedTokens: 900 });
     // Claude caches what is marked: the stable part carries the marker, the rest follows it.
     const claude = stub(new SdkAgentModel(CLAUDE));
@@ -79,6 +86,18 @@ describe('what model use costs', () => {
       { type: 'text', text: 'STABLE', cache_control: { type: 'ephemeral' } },
       { type: 'text', text: ' NOTEBOOK' },
     ]);
+    // And the conversation, marked at its end, wherever that is by now.
+    expect(sent[1]?.cache_control).toEqual({ type: 'ephemeral' });
+    // The tools have a marker of their own, for when the instructions change; the list itself stays.
+    const tools = ['a', 'b'].map((name) => ({ name, description: '', input_schema: {} }));
+    await claude.turn({ ...req, tools });
+    expect(sent[2]?.tools).toEqual([
+      tools[0],
+      { ...tools[1], cache_control: { type: 'ephemeral' } },
+    ]);
+    expect(tools[1]).not.toHaveProperty('cache_control');
+    await kimi.turn({ ...req, tools });
+    expect(sent[3]?.tools).toEqual(tools);
   });
 });
 
@@ -172,7 +191,7 @@ describe('choosing the model', () => {
   it('falls back to Claude, then to the rule-based planner', () => {
     expect(modelConfig(loadConfig({ ...env, ANTHROPIC_API_KEY: 'a' }))).toMatchObject({
       provider: 'anthropic',
-      model: 'claude-opus-5-5',
+      model: 'claude-sonnet-5-6',
     });
     const none = loadConfig(env);
     expect(resolvePlannerKind(none)).toBe('rules');

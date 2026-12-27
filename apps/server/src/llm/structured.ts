@@ -279,6 +279,9 @@ function isUnsupportedToolChoice(err: unknown): boolean {
 
 function stopCheck(reason: string | null) {
   if (reason === 'refusal') throw new ModelCallError('The model declined this request.', false);
+  if (reason === 'schema_enforcement_failed') {
+    throw new ModelCallError('The model returned no structured result.', true);
+  }
   if (reason === 'max_tokens') throw new ModelCallError('The model output was truncated.', true);
 }
 

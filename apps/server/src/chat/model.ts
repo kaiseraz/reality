@@ -87,6 +87,11 @@ export class SdkAgentModel implements AgentModel {
         const res = await this.client.messages.create({
           model: this.config.model,
           max_tokens: 16000,
+          // Claude also caches the conversation so far: the marker sits on its last block and moves
+          // on with every step, so a step pays in full only for what is new since the one before.
+          ...(this.config.provider === 'anthropic'
+            ? { cache_control: { type: 'ephemeral' as const } }
+            : {}),
           // Claude caches what is marked; Kimi and Meta cache a repeated start by themselves (and
           // ignore or refuse markers), so there the stable part simply comes first.
           system:
@@ -97,7 +102,14 @@ export class SdkAgentModel implements AgentModel {
                 ]
               : req.system + (req.volatile ?? ''),
           messages: req.messages as Anthropic.MessageParam[],
-          ...(req.tools.length ? { tools: req.tools as Anthropic.Tool[] } : {}),
+          ...(req.tools.length
+            ? {
+                tools:
+                  this.config.provider === 'anthropic'
+                    ? markedTools(req.tools)
+                    : (req.tools as Anthropic.Tool[]),
+              }
+            : {}),
           ...providerExtras(this.config.provider),
         });
         const content: Block[] = [];
@@ -139,6 +151,17 @@ export class SdkAgentModel implements AgentModel {
       }
     }
   }
+}
+
+/**
+ * The tools with a cache marker of their own: they come first in what Claude caches, so they are
+ * still served from it when a bot's instructions changed, or for another bot with the same tools.
+ */
+function markedTools(tools: ToolSpec[]): Anthropic.Tool[] {
+  return tools.map((t, i) => ({
+    ...(t as Anthropic.Tool),
+    ...(i === tools.length - 1 ? { cache_control: { type: 'ephemeral' as const } } : {}),
+  }));
 }
 
 /** Waits before the retries of a call that failed for a passing reason. */
