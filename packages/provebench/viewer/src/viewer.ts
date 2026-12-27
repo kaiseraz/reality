@@ -963,6 +963,11 @@ export class ProvebenchViewer {
     return this.studioOn;
   }
 
+  /** Drawn without a graphics card: whatever is added to the picture stays cheap. */
+  get lite(): boolean {
+    return this.look.lite;
+  }
+
   /** The stage element the model is drawn in (for overlays). */
   /** The mesh of a part (its children move with it). */
   partMesh(id: string): THREE.Mesh | undefined {
@@ -1287,7 +1292,10 @@ export class ProvebenchViewer {
     const w = this.viewW || this.els.stage.clientWidth;
     const tan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
     const freeY = Math.max(0.55, 1 - 170 / h);
-    const freeX = Math.max(0.5, 1 - (this.labels.length && this.showLabels ? 420 : 120) / Math.max(w, 1));
+    // Something flat, a board, runs to a point at both sides: labels fit beside that point.
+    const size = box.getSize(new THREE.Vector3());
+    const flat = size.z < 0.2 * Math.min(size.x, size.y) && Math.abs(dir.z) < 0.9;
+    const freeX = Math.max(0.5, 1 - (this.labels.length && this.showLabels ? (flat ? 230 : 420) : 120) / Math.max(w, 1));
     let dist = 0;
     for (let i = 0; i < 8; i++) {
       const c = new THREE.Vector3(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).sub(center);

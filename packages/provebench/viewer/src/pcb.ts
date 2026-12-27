@@ -7,13 +7,15 @@ import type { PcbJson, PcbLayerJson } from './types.ts';
  */
 
 const ART_PX = 2048;
+/** Without a graphics card every pixel of every layer is worked out by the processor. */
+const ART_PX_LITE = 1280;
 const GROW_MS = 900;
 
-function rasterize(url: string, w: number, h: number): Promise<HTMLCanvasElement> {
+function rasterize(url: string, w: number, h: number, px = ART_PX): Promise<HTMLCanvasElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
-      const s = ART_PX / Math.max(w, h);
+      const s = px / Math.max(w, h);
       const c = document.createElement('canvas');
       c.width = Math.round(w * s);
       c.height = Math.round(h * s);
@@ -109,6 +111,37 @@ function drawCopper(pcb: PcbJson, i: number, W: number, H: number, into?: HTMLCa
   return c;
 }
 
+/**
+ * An outer layer as it is made: the lacquer deep, the gold pads and rings bare metal, the print
+ * white. The artwork is drawn flat, so which is which is read off the picture's own colours. Deepens
+ * the lacquer in place and answers roughness (green) and metalness (blue), as three.js wants them.
+ */
+function finishMask(art: HTMLCanvasElement): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = art.width;
+  c.height = art.height;
+  const ink = art.getContext('2d', { willReadFrequently: true })!;
+  const img = ink.getImageData(0, 0, c.width, c.height);
+  const g = c.getContext('2d')!;
+  const out = g.createImageData(c.width, c.height);
+  const d = img.data;
+  const o = out.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const gold = d[i] > 150 && d[i] > d[i + 1] * 1.15 && d[i + 1] > d[i + 2] * 1.3;
+    if (!gold && d[i] < 120) {
+      d[i] *= 0.4;
+      d[i + 1] *= 0.66;
+      d[i + 2] *= 0.54;
+    }
+    o[i + 1] = gold ? 95 : 150;
+    o[i + 2] = gold ? 140 : 0;
+    o[i + 3] = 255;
+  }
+  ink.putImageData(img, 0, 0);
+  g.putImageData(out, 0, 0);
+  return new THREE.CanvasTexture(c);
+}
+
 /** The board outline with its mounting holes, as a flat shape in board coordinates. */
 function boardShape(pcb: PcbJson): THREE.Shape {
   const [W, H] = pcb.size;
@@ -137,6 +170,8 @@ export interface ArtHost {
   partMesh(id: string): THREE.Mesh | undefined;
   fileUrl(name: string): string;
   requestRender?(): void;
+  /** Drawn without a graphics card. */
+  readonly lite?: boolean;
 }
 
 /** Put each layer's artwork on its slab: on top, and for the bottom layer also underneath. */
@@ -157,7 +192,12 @@ export async function addArtwork(host: ArtHost, pcb: PcbJson, seen?: Set<string>
       if (!mesh) return;
       const canvas = pcb.live
         ? drawCopper(pcb, i, W, H, undefined, seen, seen ? 0 : 1)
-        : await rasterize(host.fileUrl(layer.art), W, H).catch(() => drawCopper(pcb, i, W, H));
+        : await rasterize(host.fileUrl(layer.art), W, H, host.lite ? ART_PX_LITE : ART_PX).catch(() => drawCopper(pcb, i, W, H));
+      // The outer layers wear solder mask under a clear coat. The inner ones, seen only fanned
+      // out, keep a little light of their own so their copper reads.
+      const outer = (i === 0 || i === last) && !pcb.live;
+      const metal = outer ? finishMask(canvas) : null;
+      if (metal) metal.anisotropy = 8;
       const tex = new THREE.CanvasTexture(canvas);
       tex.colorSpace = THREE.SRGBColorSpace;
       if (pcb.live && seen) {
@@ -173,14 +213,17 @@ export async function addArtwork(host: ArtHost, pcb: PcbJson, seen?: Set<string>
         requestAnimationFrame(grow);
       }
       tex.anisotropy = 8;
-      const mat = new THREE.MeshStandardMaterial({
+      const paint = {
         map: tex,
         transparent: true,
-        roughness: 0.42,
-        metalness: 0.15,
+        roughness: metal ? 1 : 0.42,
+        metalness: metal ? 1 : 0.15,
+        roughnessMap: metal,
+        metalnessMap: metal,
+        color: outer || pcb.live ? 0xffffff : 0xa8a8a8,
         emissive: 0xffffff,
         emissiveMap: tex,
-        emissiveIntensity: 0.22,
+        emissiveIntensity: pcb.live ? 0.22 : outer ? 0.05 : 0.08,
         depthWrite: false,
         polygonOffset: true,
         polygonOffsetFactor: -2,
@@ -188,7 +231,11 @@ export async function addArtwork(host: ArtHost, pcb: PcbJson, seen?: Set<string>
         side: THREE.DoubleSide,
         // Flat artwork needs no back-then-front pass, which would set the material up anew every frame.
         forceSinglePass: true,
-      });
+      };
+      const mat =
+        outer && !host.lite
+          ? new THREE.MeshPhysicalMaterial({ ...paint, specularIntensity: 0.45, clearcoat: 0.22, clearcoatRoughness: 0.12 })
+          : new THREE.MeshStandardMaterial(paint);
       const top = new THREE.Mesh(geo, mat);
       top.position.z = layer.top + 0.004;
       top.name = `${layer.part}_art`;
