@@ -5,6 +5,7 @@ import {
   EquipmentService,
   installCommand,
   registryInstalls,
+  runsOn,
   safeVersion,
   vetPackage,
 } from '../src/bots/equipment.ts';
@@ -88,6 +89,33 @@ describe('what a bot may put on its own computer', () => {
     expect(
       (await vetPackage('git', 'someone/thing', registry({ stars: 3 }), NOW)).reasons.join(),
     ).toMatch(/3 stars/);
+  });
+
+  it('takes the newest release that runs on the computer, not the newest of all', async () => {
+    const doc = (async (input: string | URL | Request) =>
+      String(input).startsWith('https://pypi.org/')
+        ? Response.json({
+            info: { version: '0.26.2', requires_python: '>=3.12' },
+            urls: [],
+            releases: {
+              '0.24': [{ upload_time_iso_8601: OLD, requires_python: '>=3.9' }],
+              '0.24.4': [{ upload_time_iso_8601: OLD, requires_python: '>=3.10,<4' }],
+              '0.24.5': [{ upload_time_iso_8601: OLD, requires_python: '>=3.10', yanked: true }],
+              '0.25rc1': [{ upload_time_iso_8601: OLD, requires_python: '>=3.9' }],
+              '0.9': [{ upload_time_iso_8601: OLD, requires_python: null }],
+              '0.26.2': [{ upload_time_iso_8601: OLD, requires_python: '>=3.12' }],
+            },
+          })
+        : registry({})(input)) as typeof fetch;
+    const on = (python?: string) => vetPackage('pip', 'pint', doc, NOW, python);
+    expect((await on('3.10.12')).version).toBe('0.24.4');
+    expect((await on('3.13.1')).version).toBe('0.26.2');
+    expect((await on('3.8.1')).version).toBe('0.9');
+    expect((await on()).version).toBe('0.26.2');
+    expect(runsOn('>=3.9,!=3.9.7,<4', '3.9.7')).toBe(false);
+    expect(runsOn('~=3.8', '3.10.2')).toBe(true);
+    expect(runsOn('==3.10.*', '3.10.2')).toBe(true);
+    expect(runsOn('!=3.10.*', '3.10.2')).toBe(false);
   });
 
   it('takes the Ubuntu archive as it is and refuses names that are no names', async () => {
@@ -228,7 +256,8 @@ describe('a bot equips itself (database)', () => {
       computers,
       fetchImpl: registry({ downloads: 12 }),
     });
-    const before = ran.length;
+    const installs = () => ran.filter((c) => c.includes('install')).length;
+    const before = installs();
     const out = await strict.equip(bot, {
       manager: 'pip',
       name: 'scikit-rff',
@@ -236,7 +265,7 @@ describe('a bot equips itself (database)', () => {
       test: 'python3 -c "import skrff"',
     });
     expect(out.ok).toBe(false);
-    expect(ran.length).toBe(before);
+    expect(installs()).toBe(before);
     expect((await strict.list(bot.id)).find((i) => i.name === 'scikit-rff')?.status).toBe(
       'refused',
     );

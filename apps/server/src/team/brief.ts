@@ -53,6 +53,10 @@ export function briefStatus(brief: ProjectBrief, evidence: Evidence[]): Criterio
 export function briefLines(brief: ProjectBrief, evidence: Evidence[]): string[] {
   const results = briefStatus(brief, evidence);
   const met = results.filter((r) => r.status === 'met').length;
+  if (!results.length)
+    return [
+      `Project brief (nothing the lab measures; the contracts' own checks decide): ${brief.purpose}`,
+    ];
   return [
     `Project brief (${met} of ${results.length} met by checked lab results): ${brief.purpose}`,
     ...brief.done
@@ -72,7 +76,10 @@ export function briefPrompt(brief: ProjectBrief): string {
 
 # Project brief (agreed with the person)
 Purpose: ${brief.purpose}
-Done when (values a checked lab task reports, under these names):
-${brief.done.map((c) => `- ${criterionText(c)}`).join('\n')}${list('Limits', brief.limits)}${list('Assumed by the lead', brief.assumptions)}
-Your part serves this brief: report the values it names under exactly those names, and tell the lead at once when something you find makes a criterion or a limit impossible.`;
+${
+  brief.done.length
+    ? `Done when (values a checked lab task reports, under these names):\n${brief.done.map((c) => `- ${criterionText(c)}`).join('\n')}`
+    : "Done when every contract's own check passed: nothing here is measured in the lab."
+}${list('Limits', brief.limits)}${list('Assumed by the lead', brief.assumptions)}
+Your part serves this brief: ${brief.done.length ? 'report the values it names under exactly those names, and ' : ''}tell the lead at once when something you find makes a criterion or a limit impossible.`;
 }

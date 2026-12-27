@@ -439,7 +439,13 @@ describe('the lead hires a team under contracts judged by code (database)', () =
       ]);
       return (await rt.team.contract(c.id))!;
     };
-    const notes = await rt.team.handovers(await end(nia.contract, 'met'), nia.bot);
+    const met = await end(nia.contract, 'met');
+    // Asked twice in one moment, as when two researchers finish together: told once.
+    const both = await Promise.all([
+      rt.team.handovers(met, nia.bot),
+      rt.team.handovers(met, nia.bot),
+    ]);
+    const notes = both.flat();
     expect(notes.map((h) => h.botId)).toEqual([pio.bot.id]);
     expect(notes[0]?.text).toContain('sources they did not use');
     const found = await rt.team.handovers(await end(pio.contract, 'met'), pio.bot);

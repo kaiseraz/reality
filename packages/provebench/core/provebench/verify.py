@@ -249,7 +249,7 @@ def measure(scene: dict, mesh: _Mesh, ann: dict) -> float:
         for p in parts:
             vol = mesh.volume(p["id"])[0]
             if kind == "mass":
-                m = M.mass_g(vol, p["material"])
+                m = vol / 1000 * p["density_g_cm3"] if p.get("density_g_cm3") else M.mass_g(vol, p["material"])
                 if m is None:
                     raise ValueError(f'{p["id"]} has no density.')
                 total += m

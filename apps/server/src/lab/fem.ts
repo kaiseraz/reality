@@ -296,6 +296,33 @@ def build(doc):
         an.addObject(pr)
     return part, an, shape
 
+def whole_load(path, an):
+    """
+    Every force in the deck as large as it was asked for. FreeCAD gives each node of a face its
+    share of the face's true area, but on the mesh a round face is a polygon and a little smaller:
+    on the tip of a thin pin 15 N came out as 14.8 N, and no other shape or mesh of the part's
+    builder could put that right.
+    """
+    want = {o.Name: float(o.Force) for o in an.Group if o.isDerivedFrom("Fem::ConstraintForce")}
+    if not want:
+        return
+    lines = open(path).read().split("\n")
+    at, name, block = {n: [] for n in want}, None, False
+    for i, l in enumerate(lines):
+        if l.startswith("**"):
+            if l[2:].strip() in want: name = l[2:].strip()
+        elif l.startswith("*"):
+            block, name = l.upper().startswith("*CLOAD"), None
+        elif block and name:
+            v = l.split(",")
+            if len(v) == 3: at[name].append((i, v[0], int(v[1]), float(v[2])))
+    for n, rows in at.items():
+        got = math.sqrt(sum(sum(r[3] for r in rows if r[2] == k) ** 2 for k in (1, 2, 3)))
+        if got < 0.75 * want[n]:
+            raise RuntimeError("The mesh is too coarse for a loaded face: only %.0f%% of its force is on it. Give a smaller mesh_mm, or put the force on a larger face." % (100 * got / want[n]))
+        for i, node, dof, v in rows: lines[i] = "%s,%d,%.13E" % (node, dof, v * want[n] / got)
+    open(path, "w").write("\n".join(lines))
+
 def solve(size):
     doc = FreeCAD.newDocument("lab%d" % int(size * 1000))
     part, an, shape = build(doc)
@@ -321,7 +348,7 @@ def solve(size):
     msg = fea.check_prerequisites()
     if msg:
         raise RuntimeError("The analysis is incomplete: %s" % msg)
-    fea.write_inp_file(); fea.ccx_run(); fea.load_results()
+    fea.write_inp_file(); whole_load(fea.inp_file_name, an); fea.ccx_run(); fea.load_results()
     res = [o for o in doc.Objects if o.isDerivedFrom("Fem::FemResultObject")]
     if not res:
         raise RuntimeError("CalculiX gave no result")

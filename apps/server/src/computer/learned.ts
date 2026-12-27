@@ -105,7 +105,7 @@ export function restoreCommands(installs: Install[]): string[] {
     );
   }
   if (of('pip')) cmds.push(each(of('pip'), 'python3 -m pip install -q'));
-  if (of('conda')) cmds.push(each(of('conda'), 'conda install -y'));
+  // What conda and npm brought lies in the workspace (toolbelt.ts), which is kept.
   return cmds;
 }
 

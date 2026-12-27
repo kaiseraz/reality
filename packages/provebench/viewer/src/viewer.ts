@@ -76,6 +76,8 @@ const ARRIVE_MS = 1100;
 const HANDS_OFF_MS = 15_000;
 /** More than this between two frames does not count for what moves. */
 const LONG_FRAME_MS = 200;
+/** Below this width the panel no longer stands beside the model but over it. */
+const SMALL_WINDOW = 720;
 
 /** 1 → 0 with a little give at the end: what is left of the way down at k (0..1). */
 function settle(k: number): number {
@@ -318,7 +320,12 @@ export class ProvebenchViewer {
       this.scene = scene;
       this.build(scene, gltf);
       // The parts tree says who builds what and how it stands: beside a sketch it is open.
-      if (!keepView && scene.sketch && this.focusOn) this.setFocus(false, false, false);
+      // In a small window it would leave no room for the model, which comes first there.
+      if (!keepView && scene.sketch && this.focusOn && this.root.clientWidth >= SMALL_WINDOW) this.setFocus(false, false, false);
+      if (!keepView && scene.parts.length && this.root.clientWidth < SMALL_WINDOW) {
+        this.root.classList.add('pb-panel-closed');
+        this.setFocus(true, false, false);
+      }
       if (!keepView) this.kindObjects.clear();
       this.mountKinds(scene, !!before);
       this.applyTheme();
@@ -1711,6 +1718,7 @@ export class ProvebenchViewer {
     }
     badge.onclick = () => {
       if (this.focusOn) this.setFocus(false);
+      this.root.classList.remove('pb-panel-closed');
       this.tab('checks');
     };
 
@@ -1850,6 +1858,7 @@ export class ProvebenchViewer {
   // ── frame loop ─────────────────────────────────────────────────────────────
 
   private onResize(): void {
+    this.root.classList.toggle('pb-small', this.root.clientWidth < SMALL_WINDOW);
     const w = Math.max(this.els.stage.clientWidth, 1);
     const h = Math.max(this.els.stage.clientHeight, 1);
     this.renderer.setSize(w, h, false);

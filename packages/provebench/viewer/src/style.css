@@ -2707,3 +2707,21 @@
     max-height: 38cqh;
   }
 }
+
+/* A small window: the model has all of it, and the panel lies over it when it is asked for. */
+.pb-root.pb-small {
+  grid-template-columns: 1fr 0;
+}
+.pb-small .pb-panel {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 6;
+  width: min(340px, calc(100% - 44px));
+}
+.pb-small.pb-panel-closed .pb-panel {
+  width: 0;
+}
+/* When all of it is real, the last event is no news any more and only covers the model. */
+.pb-small.pb-sketch .pb-live:has(.pb-live-done) ol {
+  display: none;
+}

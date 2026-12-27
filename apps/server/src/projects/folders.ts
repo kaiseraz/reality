@@ -10,6 +10,7 @@ import {
   readFile,
   rename,
   rm,
+  stat,
   writeFile,
 } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -367,6 +368,23 @@ export class ProjectFolders {
    * A checked board or assembly from the lab goes to the person's folder in full, directly from
    * Reality's file store. The bots' copy leaves out big files, and a computer may be off.
    */
+  async deliverFiles(
+    chatId: string,
+    folder: string,
+    files: { name: string; path: string }[],
+  ): Promise<void> {
+    const chat = await this.deps.store.get(chatId);
+    const host = chat && (await this.folderFor(chat));
+    if (!chat || !host) return;
+    const known = await this.remembered(chat.id);
+    for (const f of files) {
+      const rel = `${folder}/${f.name}`;
+      const placed = await this.place(host, rel, f.path, await sha256(f.path), known[rel]);
+      known[rel] = { ...placed, size: (await stat(f.path)).size };
+    }
+    await this.remember(chat.id, known);
+  }
+
   async deliverResult(chatId: string, taskId: string, folder: string): Promise<void> {
     const chat = await this.deps.store.get(chatId);
     if (!chat) return;

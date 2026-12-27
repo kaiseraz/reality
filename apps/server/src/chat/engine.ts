@@ -1,4 +1,4 @@
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
 import {
   TERMINAL_STATUSES,
   type BotLesson,
@@ -12,7 +12,7 @@ import {
   type Presence,
   type TaskSpec,
 } from '@reality/schemas';
-import { readFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import Papa from 'papaparse';
 import { LESSONS_KEPT, type BotService } from '../bots/bots.ts';
 import { ModelCallError } from '../llm/structured.ts';
@@ -23,7 +23,7 @@ import { TaskStateError } from '../tasks/task-service.ts';
 import { unbackedNumbers } from '../verification/criteria.ts';
 import { LabDesktop } from '../lab/desktop.ts';
 import type { ProjectFolders } from '../projects/folders.ts';
-import { totalmem } from 'node:os';
+import { tmpdir, totalmem } from 'node:os';
 import { maxComputers, projectFolder, siteOf } from '../computer/computers.ts';
 import { describeLearned, installsIn } from '../computer/learned.ts';
 import { getLabEngine } from '../lab/engines.ts';
@@ -79,7 +79,7 @@ import {
   sheetTool,
   type TeamSheet,
 } from '../team/sheet.ts';
-import type { PartEvidence } from '../team/parts.ts';
+import { type PartEvidence, refusedWhy } from '../team/parts.ts';
 import { runFacts } from '../team/run-shapes.ts';
 import {
   SKETCH_PRESENCE,
@@ -87,6 +87,7 @@ import {
   sketchPrompt,
   sketchTool,
   sketchTools,
+  type BuildPackage,
   type SketchBoard,
   type SketchVersion,
 } from '../team/sketch.ts';
@@ -158,6 +159,14 @@ const NEEDS_PLAN = new Set([
   'analyze_data',
   'computer_open',
 ]);
+/** What of a checked board goes into the build package, and as what. */
+const BOARD_FILES: Record<string, { end: string; note: string }> = {
+  'board.kicad_pcb': { end: '.kicad_pcb', note: 'the circuit board, to open and change in KiCad' },
+  'board-fabrication.zip': {
+    end: '-fabrication.zip',
+    note: 'Gerbers, drill file and placement list: what a board house needs',
+  },
+};
 /** How often an independent reviewer looks at one contract's work, unless configured. */
 const DEFAULT_REVIEW_ROUNDS = 1;
 /** How long a server's tool list is kept before it is asked again. */
@@ -231,6 +240,15 @@ const LOOK_BACK =
  */
 const CHAT_PARALLEL = Math.min(4, maxComputers(totalmem()));
 const MAX_TURNS_PER_RUN = 24;
+/**
+ * On top of that for every open contract: each lab result and each part handed in costs a turn, so
+ * a team of four was sent on a break in the middle of its work. Budget and deadline hold it.
+ */
+const TURNS_PER_CONTRACT = 60;
+/** How often a specialist with an open contract is asked to go on before the lead hears of it. */
+const IDLE_TURNS = 2;
+/** How often the lead hears that the same specialist stopped, until the person writes again. */
+const IDLE_REPORTS = 2;
 /** A mission works through the night: its budgets stop it, not a turn count. */
 const MISSION_TURNS_PER_RUN = 400;
 const TRANSCRIPT = 40;
@@ -264,6 +282,14 @@ interface Runner {
   own: Map<string, number>;
   /** The last bot came from its own board task, not from the queue. */
   pickedOwn: boolean;
+  /** Turns this run may take; it grows with the contracts that were open during it. */
+  limit: number;
+  /** Turns a specialist was given only because its contract is open, since anything came for it. */
+  idle: Map<string, number>;
+  /** How often the lead was told that a specialist stopped before it was done. */
+  reported: Map<string, number>;
+  /** When the last job was closed of which the lead was told that all of them are done. */
+  allDone: string;
 }
 
 /** A bot whose desktop the person holds: its turn waits at the next checkpoint. */
@@ -366,7 +392,7 @@ export class ChatEngine {
 
   async state(chat: Chat): Promise<ChatState> {
     const [messages, tasks, list, benches] = await Promise.all([
-      this.deps.store.messages(chat.id),
+      this.deps.store.history(chat.id),
       this.deps.store.tasks(chat.id),
       this.deps.store.list(chat.ownerId),
       this.deps.store.benches(chat.id),
@@ -422,6 +448,8 @@ export class ChatEngine {
     r.passes.clear();
     // The person spoke: everyone may pick their own work up again.
     r.own.clear();
+    r.idle.clear();
+    r.reported.clear();
     r.stopped = false;
     const mentioned = mentions(text, team);
     const targets = chat.kind === 'dm' ? team : mentioned.length ? mentioned : team.slice(0, 1);
@@ -575,7 +603,7 @@ export class ChatEngine {
   async decideSketch(chat: Chat, version: number, ok: boolean, note = ''): Promise<boolean> {
     if (!(await this.deps.sketches?.decide(chat.id, version, ok))) return false;
     let botId: string | null = null;
-    for (const m of await this.deps.store.messages(chat.id))
+    for (const m of await this.deps.store.cards(chat.id, 'sketch'))
       if (m.card?.kind === 'sketch' && m.card.version === version && m.card.status === 'open') {
         botId = m.botId;
         await this.deps.store.setCard(m.id, { ...m.card, status: ok ? 'approved' : 'changes' });
@@ -636,9 +664,20 @@ export class ChatEngine {
     const out: PartEvidence[] = [];
     for (const t of got.tasks) {
       const id = t.id.slice(0, 8);
-      // A run nothing checked proves nothing.
-      if (!wanted.has(id) || !t.trusted || t.checks === 0) continue;
-      const results = ((await tasks.get(t.id))?.state?.stepResults ?? []) as StepResult[];
+      if (!wanted.has(id)) continue;
+      const run = await tasks.get(t.id);
+      // A run nothing checked proves nothing, and the builder is told which of the two it was.
+      if (!t.trusted || t.checks === 0) {
+        out.push({
+          id: `P${out.length + 1}`,
+          stepId: `${id}/refused`,
+          values: {},
+          shapes: [],
+          refused: refusedWhy(run),
+        });
+        continue;
+      }
+      const results = (run?.state?.stepResults ?? []) as StepResult[];
       const facts = await runFacts(
         { presets, files },
         t.id,
@@ -658,9 +697,57 @@ export class ChatEngine {
     return out;
   }
 
+  /** The finished package: its files in the chat to download, and in the person's folder. */
+  private async deliverPackage(chat: Chat, botId: string, made: BuildPackage): Promise<void> {
+    const files = this.deps.files;
+    if (!files) return;
+    const notes: Record<string, string> = {
+      'buildplan.pdf': `${made.sheets} sheets: parts list, ${made.steps} assembly steps, a drawing of every part`,
+      'parts-list.csv': `${made.parts} parts of ${made.kinds} kinds`,
+      'model.step': 'the whole, put together',
+      'parts.zip': 'every part as STEP and STL',
+    };
+    // A board is ordered from its own files, not from its shape.
+    const runs = Object.entries(made.runs).filter(([, tasks]) => tasks.length);
+    const known = runs.length ? ((await this.deps.missions?.evidence(chat.id))?.tasks ?? []) : [];
+    for (const [slot, tasks] of runs)
+      for (const run of known.filter((t) => tasks.some((id) => t.id.startsWith(id))))
+        for (const f of await files.forTask(run.id)) {
+          const as = BOARD_FILES[f.name];
+          const name = as && `${slot}${as.end}`;
+          if (!name || made.files.some((x) => x.name === name)) continue;
+          made.files.push({ name, path: files.filePath(f) });
+          notes[name] = as.note;
+        }
+    for (const f of made.files) {
+      // The store takes the file it is given; the package stays where it was made.
+      const tmp = await mkdtemp(join(tmpdir(), 'reality-package-'));
+      try {
+        await copyFile(f.path, join(tmp, f.name));
+        const stored = await files.put(null, null, f.name, join(tmp, f.name), chat.ownerId);
+        await this.deps.store.add(chat.id, {
+          role: 'card',
+          botId,
+          card: {
+            kind: 'file',
+            fileId: stored.id,
+            name: f.name,
+            sizeBytes: stored.sizeBytes,
+            note: notes[f.name] ?? '',
+          },
+        });
+      } finally {
+        await rm(tmp, { recursive: true, force: true });
+      }
+    }
+    await this.deps.folders
+      ?.deliverFiles(chat.id, 'build-package', made.files)
+      .catch((err: unknown) => this.deps.log?.error({ err }, 'package to the folder'));
+  }
+
   /** Shows a version of the sketch as a card that waits; an older one still open is replaced. */
   private async showSketch(chat: Chat, botId: string, s: SketchVersion, note: string) {
-    for (const m of await this.deps.store.messages(chat.id))
+    for (const m of await this.deps.store.cards(chat.id, 'sketch'))
       if (m.card?.kind === 'sketch' && m.card.status === 'open')
         await this.deps.store.setCard(m.id, { ...m.card, status: 'replaced' });
     await this.deps.store.add(chat.id, {
@@ -968,9 +1055,7 @@ export class ChatEngine {
 
   /** The newest lab result in this chat, if its independent check failed: what it says failed. */
   private async failedResult(chatId: string): Promise<string | null> {
-    const last = (await this.deps.store.messages(chatId, 80))
-      .filter((m) => m.card?.kind === 'result')
-      .at(-1)?.card as
+    const last = (await this.deps.store.cards(chatId, 'result')).at(-1)?.card as
       | { verified?: { passed: number; total: number }; lines?: string[]; taskId?: string }
       | undefined;
     if (!last?.verified || last.verified.total === 0 || last.verified.passed >= last.verified.total)
@@ -1055,7 +1140,7 @@ export class ChatEngine {
       this.deps.keepAwake.set(((await this.deps.missions?.runningChats()) ?? []).length > 0);
     }
     // Contracts past their budget fail; the lead hears about it.
-    for (const chatId of (await this.deps.team?.expire()) ?? []) {
+    for (const chatId of (await this.deps.team?.expire((c) => this.heldBy(c))) ?? []) {
       const chat = await this.deps.store.get(chatId);
       const lead = chat ? (await this.team(chat)).find((b) => b.isMain) : undefined;
       if (chat && lead) {
@@ -1443,6 +1528,10 @@ export class ChatEngine {
         chime: null,
         own: new Map(),
         pickedOwn: false,
+        limit: MAX_TURNS_PER_RUN,
+        idle: new Map(),
+        reported: new Map(),
+        allDone: '',
       };
       this.runners.set(chatId, r);
     }
@@ -1454,6 +1543,7 @@ export class ChatEngine {
     r.queue = [botId, ...r.queue.filter((id) => id !== botId)];
     if (mustReply) r.mustReply.add(botId);
     r.passes.delete(botId);
+    r.idle.delete(botId);
   }
 
   /** Stops every chat and waits for turns in flight, so nothing writes after shutdown. */
@@ -1477,7 +1567,9 @@ export class ChatEngine {
   private pump(chat: Chat) {
     const r = this.runner(chat.id);
     if (r.pumping) {
+      // The pass under way looks once more; until it has, nobody may take the room for idle.
       r.wakeAgain = true;
+      r.busy = true;
       return;
     }
     r.pumping = true;
@@ -1487,7 +1579,7 @@ export class ChatEngine {
     void (async () => {
       try {
         const mission = await this.deps.missions?.forChat(chat.id);
-        const limit = mission?.status === 'running' ? MISSION_TURNS_PER_RUN : MAX_TURNS_PER_RUN;
+        const night = mission?.status === 'running';
         // A running mission keeps its deliberate rounds: the lead reviews only when
         // results are in, and parallel passes would burn the team's turns before the
         // tasks land. Team chats parallelize; missions stay sequential by design.
@@ -1498,8 +1590,15 @@ export class ChatEngine {
             break;
           }
           if (r.active.size >= parallel) break;
-          if (r.turns >= limit) {
+          if (!r.counting) r.limit = 0;
+          const base = night ? MISSION_TURNS_PER_RUN : MAX_TURNS_PER_RUN;
+          const open = ((await this.deps.team?.forChat(chat.id)) ?? []).filter(isOpen).length;
+          r.limit = Math.max(r.limit, base + open * TURNS_PER_CONTRACT);
+          if (r.counting && r.turns >= r.limit) {
+            // Whoever is queued goes no further. The last turn left the queue full, so the run
+            // ends here: it used to stay counted, and the room answered nobody any more.
             r.queue = [];
+            if (r.active.size === 0) await this.endRun(chat, r);
             break;
           }
           if (!(await this.withinBudget(chat))) {
@@ -1524,7 +1623,7 @@ export class ChatEngine {
           r.turns++;
           r.active.add(bot.id);
           r.busy = true;
-          void this.runTurn(now, r, bot, mustReply, limit);
+          void this.runTurn(now, r, bot, mustReply);
         }
       } finally {
         r.pumping = false;
@@ -1544,13 +1643,7 @@ export class ChatEngine {
   }
 
   /** One bot's turn in a parallel chat; frees its slot and re-pumps when done. */
-  private async runTurn(
-    chat: Chat,
-    r: Runner,
-    bot: BotView,
-    mustReply: boolean,
-    limit: number,
-  ): Promise<void> {
+  private async runTurn(chat: Chat, r: Runner, bot: BotView, mustReply: boolean): Promise<void> {
     try {
       const res = await this.turn(chat, bot, mustReply).catch(async (err: unknown) => {
         this.deps.log?.error({ err }, 'bot turn');
@@ -1616,23 +1709,27 @@ export class ChatEngine {
     } finally {
       r.active.delete(bot.id);
       if (r.active.size === 0 && r.queue.length === 0) {
-        // The run is over: say once if the turn limit cut it short, then reset.
-        if (r.counting && r.turns >= limit && !r.limitNoted) {
-          r.limitNoted = true;
-          await this.deps.store
-            .add(chat.id, {
-              role: 'system',
-              text: 'Many turns in a row; the bots take a break. Write to continue.',
-            })
-            .catch(() => undefined);
-        }
-        r.counting = false;
+        await this.endRun(chat, r);
       }
       // Synchronously re-pump (the scheduler re-claims busy in the same tick), so
       // no waiter can slip into the gap between this turn and the next one.
       r.busy = r.active.size > 0 || r.queue.length > 0;
       this.pump(chat);
     }
+  }
+
+  /** The run is over: says once if the turn limit cut it short; the next one counts anew. */
+  private async endRun(chat: Chat, r: Runner): Promise<void> {
+    if (r.counting && r.turns >= r.limit && !r.limitNoted) {
+      r.limitNoted = true;
+      await this.deps.store
+        .add(chat.id, {
+          role: 'system',
+          text: 'Many turns in a row; the bots take a break. Write to continue.',
+        })
+        .catch(() => undefined);
+    }
+    r.counting = false;
   }
 
   private async nextBot(chat: Chat, r: Runner): Promise<BotView | null> {
@@ -1657,7 +1754,7 @@ export class ChatEngine {
     // such a question: they go on with what does not need it.
     const tasks = await this.deps.store.tasks(chat.id);
     const asking = new Set(
-      (await this.deps.store.messages(chat.id))
+      (await this.deps.store.cards(chat.id, 'question', 'team', 'contract'))
         .filter(
           (m) =>
             ((m.card?.kind === 'question' || m.card?.kind === 'team') &&
@@ -1700,8 +1797,14 @@ export class ChatEngine {
       }
       return null;
     }
+    // A specialist's contract is on the board too, but whether it can go on depends on its lab runs
+    // and on whom it waits for: openWork decides that.
+    const hired = new Set(
+      ((await this.deps.team?.forChat(chat.id)) ?? []).filter(isOpen).map((c) => c.botId),
+    );
     const busy = team.filter(
       (b) =>
+        !hired.has(b.id) &&
         tasks.some((t) => t.ownerBot === b.id && (t.status === 'open' || t.status === 'doing')) &&
         !asking.has(b.id) &&
         // A bot mid-turn must not be handed out again here: the pump would break
@@ -1712,9 +1815,81 @@ export class ChatEngine {
         (r.own.get(b.id) ?? 0) < OWN_TURNS &&
         (r.passes.get(b.id) ?? 0) < 2,
     );
-    if (busy.length === 0) return null;
+    if (busy.length === 0) return this.openWork(chat, r, team);
     r.pickedOwn = true;
     return busy[r.turns % busy.length] ?? null;
+  }
+
+  /** What a specialist waits for that is not its own doing: a lab run, or the person's answer. */
+  private async heldBy(c: Contract): Promise<'person' | 'run' | false> {
+    if ((await this.deps.store.openCardBots(c.chatId)).has(c.botId)) return 'person';
+    const runs = await this.deps.store.openRuns();
+    return runs.some((x) => x.chatId === c.chatId && x.botId === c.botId) ? 'run' : false;
+  }
+
+  /**
+   * A specialist whose contract is open and for whom nothing is on its way: it is asked to go on,
+   * and when that brings nothing the lead hears of it. Before this a bot that ended its turn with
+   * "I will do that now" left the whole team waiting for its deadline.
+   */
+  private async openWork(chat: Chat, r: Runner, team: BotView[]): Promise<BotView | null> {
+    const all = (await this.deps.team?.forChat(chat.id)) ?? [];
+    const contracts = all.filter((c) => c.status === 'active');
+    const lead = team.find((b) => b.isMain);
+    if (!contracts.length) return lead ? this.allDone(chat, r, lead, all) : null;
+    const runs = (await this.deps.store.openRuns()).filter((x) => x.chatId === chat.id);
+    const waits = await this.deps.store.openCardBots(chat.id);
+    const stuck: { bot: BotView; contract: Contract }[] = [];
+    for (const contract of contracts) {
+      const bot = team.find((b) => b.id === contract.botId);
+      if (!bot || r.active.has(bot.id) || waits.has(bot.id)) continue;
+      if (runs.some((x) => x.botId === bot.id)) continue;
+      if ((await this.deps.team?.waitingOn(contract))?.length) continue;
+      const asked = r.idle.get(bot.id) ?? 0;
+      if (asked < IDLE_TURNS) {
+        r.idle.set(bot.id, asked + 1);
+        return bot;
+      }
+      if ((r.reported.get(bot.id) ?? 0) < IDLE_REPORTS) stuck.push({ bot, contract });
+    }
+    // Only once nobody works any more: a neighbour's part may be what this one waits for.
+    if (!stuck.length || !lead || r.active.size) return null;
+    // Told once already: the same words again would only be read as an echo.
+    const again = stuck.every(({ bot }) => (r.reported.get(bot.id) ?? 0) > 0);
+    for (const { bot } of stuck) r.reported.set(bot.id, (r.reported.get(bot.id) ?? 0) + 1);
+    await this.deps.store.add(chat.id, {
+      role: 'system',
+      text: `${stuck.map(({ bot, contract }) => `${bot.name} ${again ? 'still has not gone on' : 'stopped before the work was done'} (${contract.deliverable.slice(0, 160)})`).join('; ')}. @${lead.name}: ${again ? 'nothing moves here any more. Give them the next step by name (@name), change the job, or tell the person now what stands and what you need.' : 'find out what is in the way and tell them how to go on, change the job, or say to the person what you need.'}`,
+    });
+    r.mustReply.add(lead.id);
+    return lead;
+  }
+
+  /**
+   * The last job is done and everybody has stopped: the lead puts it together for the person. A
+   * specialist that ended with "done" and named nobody left the person without an answer.
+   */
+  private async allDone(
+    chat: Chat,
+    r: Runner,
+    lead: BotView,
+    all: Contract[],
+  ): Promise<BotView | null> {
+    if (r.active.size || all.some(isOpen)) return null;
+    const last = all
+      .flatMap((c) => (c.status === 'met' && c.closedAt ? [c.closedAt] : []))
+      .sort()
+      .at(-1);
+    if (!last || last <= r.allDone) return null;
+    r.allDone = last;
+    // It has taken it up already, in words or in what it does next.
+    const since = (await this.deps.store.history(chat.id)).filter((m) => m.createdAt > last);
+    if (since.some((m) => m.botId === lead.id || m.role === 'user')) return null;
+    await this.deps.store.add(chat.id, {
+      role: 'system',
+      text: `Every job of the team is done. @${lead.name}: look at what came out, then tell the person what they have, how it was checked and what is still open. If you told them all of it already, pass.`,
+    });
+    return lead;
   }
 
   private async team(chat: Chat): Promise<BotView[]> {
@@ -1802,7 +1977,8 @@ export class ChatEngine {
     bot: BotView,
     mustReply: boolean,
   ): Promise<{ passed: boolean; error?: boolean; fatal?: boolean }> {
-    const messages = await this.deps.store.messages(chat.id, TRANSCRIPT);
+    const job = bot.isMain ? undefined : await this.deps.team?.openContract(chat.id, bot.id);
+    const messages = await this.deps.store.readBy(chat.id, bot.id, TRANSCRIPT, Boolean(job));
     const team = await this.team(chat);
     // The language the person writes in, from their own words (not the notes Reality writes in
     // their name, such as "Allowed your computer to reach ...").
@@ -1847,7 +2023,7 @@ export class ChatEngine {
     // What the person and the lead agreed: the team works towards it.
     const brief =
       this.deps.team && (contract || bot.isMain)
-        ? hiredBrief(await this.deps.store.messages(chat.id).catch(() => []))
+        ? hiredBrief(await this.deps.store.cards(chat.id, 'team').catch(() => []))
         : undefined;
     const skills = await this.deps.skills?.enabled(chat.ownerId).catch(() => []);
     // A new specialist first equips itself for its field. Without a computer there is nothing
@@ -1957,6 +2133,11 @@ export class ChatEngine {
       mustReply
         ? `You were addressed or something new arrived, ${bot.name}. Answer the person or teammate who spoke last, briefly.`
         : `It is your turn, ${bot.name}.`,
+      ...(!mustReply && contract?.status === 'active' && !onboarding
+        ? [
+            'Your contract is still open and nothing of yours is running: nothing will wake you, so go on now with the next step of your plan and hand in with submit_work when it is done. When you cannot go on, say to the lead by @Name exactly what is missing.',
+          ]
+        : []),
       // Said every turn: everything else here is English, and bots drifted into it.
       ...(language === 'de'
         ? [
@@ -2140,6 +2321,9 @@ export class ChatEngine {
                         },
                         part: (from) => this.partBytes(chat, bot, from),
                         evidence: (tasks) => this.partEvidence(chat, tasks),
+                        ...(this.deps.files
+                          ? { deliver: (made) => this.deliverPackage(chat, bot.id, made) }
+                          : {}),
                         ...(this.deps.computers && this.deps.team
                           ? { research: this.deps.team.research.bind(this.deps.team, chat.id) }
                           : {}),
@@ -2456,7 +2640,7 @@ export class ChatEngine {
         const have = (await library.sources(bot.id).catch(() => [])).length;
         if (have < MIN_ONBOARD_SOURCES) {
           return {
-            text: `Not yet: your library has ${have} source${have === 1 ? '' : 's'}, and you start the job with at least ${MIN_ONBOARD_SOURCES}. Search for what this work stands on (the standard, the handbook chapter, data of real designs of this kind, the manual of your program), fetch each on your computer and put it in with study. Then finish_onboarding again.`,
+            text: `Not yet: your library has ${have} source${have === 1 ? '' : 's'}, and you start the job with at least ${MIN_ONBOARD_SOURCES}. Search (search_web, search_literature) for what this work stands on (the standard, the handbook chapter, data of real designs of this kind, the manual of your program), fetch each on your computer and put it in with study. Then finish_onboarding again.`,
             isError: true,
           };
         }
@@ -2813,7 +2997,7 @@ export class ChatEngine {
   /** One card with everything the bot waits for that no card shows yet; returns how many. */
   private async postEquipmentCard(chat: Chat, bot: BotView): Promise<number> {
     const waiting = (await this.deps.equipment?.waiting(bot.id)) ?? [];
-    const open = (await this.deps.store.messages(chat.id))
+    const open = (await this.deps.store.cards(chat.id, 'equipment'))
       .flatMap((m) =>
         m.card?.kind === 'equipment' && m.card.status === 'open' ? m.card.items : [],
       )
@@ -2945,7 +3129,7 @@ export class ChatEngine {
     if (!proposed || proposed.isError) {
       return proposed ?? { text: 'No team could be proposed.', isError: true };
     }
-    const card = (await this.deps.store.messages(chat.id)).findLast(
+    const card = (await this.deps.store.cards(chat.id, 'team')).findLast(
       (m) => m.card?.kind === 'team' && m.card.status === 'open',
     );
     if (!card || !(await this.answer(chat, card.id, 'Hire'))) return proposed;
@@ -3279,11 +3463,13 @@ You are Reality's lead. The user says what they want; you get it done with a tea
 - A check must test the work itself, never only that a file is there: "test -f board.kicad_pcb" or a file check without contains is refused. Parse it, count what must be in it, recompute a number from the raw file, or run its tests.
 - For hardware jobs name what the thing must do, not the program: which one designs the board, the part or the engine is the specialist's own choice for exactly this job (choose_tools), and a mission that prescribes one takes that away. Give it the domains it needs to fetch programs (pypi.org, github.com, the makers' sites). The team computers already have kicad, freecad and cadquery as one option among others. Its work opens live on its desktop, where the person watches it.
 - Every other field the same way (biology, chemistry, maps, audio, finance, anything): hire the specialist the field needs and give it the domains of its data sources and the freedom to pick its programs for the job (choose_tools), so its work shows on its computer too. One job may need several fields at once: one specialist each, working in parallel.
-- Something several parts make up (a rocket, a drone, a machine, a device in a case) starts with research and a sketch, before any team that builds. First ask what is missing, then propose_team with before_sketch true: researchers only, as many as the thing has separate fields (one for a sensor in a case, about two for a drone, about four for a rocket), the last one after the others to confirm their numbers and write research/dossier.md. When it is there, read it, size the thing from its real designs and numbers (masses, dimensions, loads; run_python or the lab when it takes more than a line), then write_sketch: every part somebody will build or buy as a slot with its place, its space, its highest mass and its interfaces. Correct it until all its checks pass, then propose_sketch; the person sees it in 3D and approves it or says what to change. Nobody builds before that, and every specialist then builds to its slot. Every slot also gets its checklist (proofs): what the finished part has to prove in the lab before it goes in, with the margin in the number, chosen for this very part; the person approves it with the sketch. Tell each member of propose_team in its mission which slots are its own, give it the check {"type":"part"}, and once hired write its name into them (builder). A part goes in only when all of its list passed and it fits; Reality tries it, not you. A single part, a calculation or a study needs no sketch; when several engineers work on things that are never put together, say why with no_sketch.
+- Something several parts make up (a rocket, a drone, a machine, a device in a case) starts with research and a sketch, before any team that builds. First ask what is missing, then propose_team with before_sketch true: researchers only, as many as the thing has separate fields (one for a sensor in a case, about two for a drone, about four for a rocket), the last one after the others to confirm their numbers and write research/dossier.md. When it is there, read it, size the thing from its real designs and numbers (masses, dimensions, loads; run_python or the lab when it takes more than a line), then write_sketch: every part somebody will build or buy as a slot with its place, its space, its highest mass and its interfaces. Correct it until all its checks pass, then propose_sketch; the person sees it in 3D and approves it or says what to change. Nobody builds before that, and every specialist then builds to its slot. When the last part is in, Reality makes the build package by itself (build plan, parts list, STEP and STL of every part) and you tell the person what they have. Every slot also gets its checklist (proofs): what the finished part has to prove in the lab before it goes in, with the margin in the number, chosen for this very part; the person approves it with the sketch. Tell each member of propose_team in its mission which slots are its own, give it the check {"type":"part"}, and once hired write its name into them (builder). A part goes in only when all of its list passed and it fits; Reality tries it, not you. A single part, a calculation or a study needs no sketch; when several engineers work on things that are never put together, say why with no_sketch.
 - A teammate who cannot keep its slot asks you (ask_sketch_change). An interface belongs to both neighbours: look what the change does to the other one before you write it. Reality tells those it touches, and asks the person again when the change is big (length, mass, limits, what the thing is made of).
 - After hiring: coordinate, unblock, keep everyone within budget. Never call a teammate's work done yourself; only its contract check does. Use results of met contracts, and release teammates you no longer need.
-- Before a team builds, the project brief: when the person is here, ask with ask_user what is theirs to decide (what it is for, how big or how good it must be, limits such as budget, rules and tools at hand), explaining in a line what each choice changes; then propose_team with brief (purpose; done as values a checked lab task reports with their ranges, e.g. stability_cal min 1 max 2; limits; your assumptions). Hiring the team confirms the brief. Judge the work by the brief: team_status shows which of its criteria checked lab results meet.
+- Before a team builds, the project brief: when the person is here, ask with ask_user what is theirs to decide (what it is for, how big or how good it must be, limits such as budget, rules and tools at hand), explaining in a line what each choice changes; then propose_team with brief (purpose; done as values a checked lab task reports with their ranges, e.g. stability_cal min 1 max 2, or [] for work no lab measures, such as software or a text, where the checks of the contracts decide; limits; your assumptions). Hiring the team confirms the brief. Judge the work by the brief: team_status shows which of its criteria checked lab results meet.
 - Report the final result to the user and say what was checked and how. When the person asked for something to read (a report, a summary of the team's work), the result is a document: write it yourself with write_page from the teammates' checked results, so it shows in the chat as a document card.`;
+
+const isOpen = (c: Contract) => c.status === 'active' || c.status === 'review';
 
 function contractPrompt(
   c: Contract,
@@ -3401,7 +3587,7 @@ This is a team room, not a queue of assistants: the others read every message, a
 - Every number you write must come from a tool result or a verified result in this chat. Reality checks your messages and marks numbers it cannot find there. Never claim something was verified unless a result card says so.
 - Split bigger work into board tasks (create_task) and hand parts to teammates by owner or @Name. Keep task status current.
 ${away ? AWAY_RULE : PRESENT_RULE}
-- You have your own computer: a real Linux desktop that the user watches live in the Computers panel (VNC, browser, VSCode, terminal, home ~/workspace that survives days). Use computer_run, computer_read, computer_write and computer_browse for practical work. The base registries (pypi.org, github.com, npm, the Ubuntu archives and PPAs, conda-forge and bioconda, CRAN and Bioconductor, crates.io, Go and Maven) are already allowed; for any other domain use ask_access.
+- You have your own computer: a real Linux desktop that the user watches live in the Computers panel (VNC, browser, VSCode, terminal, home ~/workspace that survives days). Use computer_run, computer_read, computer_write and computer_browse for practical work. The base registries (pypi.org, github.com, npm, the Ubuntu archives and PPAs, conda-forge and bioconda, CRAN and Bioconductor, crates.io, Go and Maven) are already allowed; for any other domain use ask_access. To find something on the web use search_web, then open the pages it names.
 - A design from the lab (a board, an engine, an assembly) shows itself on your desktop when it is done: FreeCAD or KiCad opens and it builds there, and you need not do anything for that. Wait a moment, then look with computer_screen. Do not start those programs yourself, do not copy the files, and never call a desktop program with --help or --version: it opens a dialog on the screen the person is watching. When the person asks you to operate it (run a check, change a view), use computer_input on what is already open.
 - Code you hand over must run as it is today. Your memory of a library's API can be out of date: install its current release in a fresh virtual environment (python3 -m pip install --target works if venv does not), run the program for real as its user would start it, and use it once (for a server: start it and call a tool). Compiling it or calling a function directly is not a test. If an import fails, read the error and the installed package, and follow the current API. Say which version you ran it with, and put that version in the file's header or a requirements line. Hand the file over as soon as it works: testing further can wait.
 - Your computer is not your only screen. When a picture says it better than words (a plan, how something works, a comparison, a timeline, a mock-up, a chart of numbers you have), draw it with show_visual: it opens beside the chat, as on a shared whiteboard, and the same title updates it. It is one self-contained HTML, SVG or canvas page without network. Numbers on it must come from tool results like everywhere else. Get it right the first time rather than sending versions, and do not also write a page with the same content. In the chat say one line about it, do not describe it again. A one-line answer needs no picture.
@@ -3593,6 +3779,8 @@ function actionText(tool: string, input: Record<string, unknown>, fallback: stri
     }
     case 'analyze_data':
       return `starts an analysis: “${q('question')}”`;
+    case 'search_web':
+      return `searches the web: “${q('query')}”`;
     case 'search_literature':
       return `searches the literature: “${q('query')}”`;
     case 'search_knowledge':

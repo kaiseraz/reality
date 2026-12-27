@@ -12,6 +12,7 @@ import {
   restoreCommands,
   type Install,
 } from './learned.ts';
+import { withTools } from './toolbelt.ts';
 
 /**
  * Bot computers: every bot gets its own Linux computer (an open-source sandbox image, see
@@ -54,6 +55,20 @@ const DIRECT_EXEC_S = 45;
 export const HOME = '/home/gem';
 /** What a bot installed, kept in its workspace volume so a restarted computer gets it back. */
 const TOOLS_FILE = `${WORKSPACE}/.reality/tools.txt`;
+/**
+ * Only ~/workspace outlives the computer, but bots put things beside it: the programs they write
+ * into ~/tools, what they read into ~/library. Those folders really lie in the workspace, and what
+ * else a bot made in its home moves there before the computer goes. Without this a tool a bot had
+ * built and registered was gone after the first pause.
+ */
+const KEPT = '~/workspace/.home';
+const LINK_HOME =
+  `mkdir -p ${KEPT}/tools ${KEPT}/library; for p in ${KEPT}/*; do n=~/$(basename "$p"); ` +
+  `if [ -d "$n" ] && [ ! -L "$n" ] && [ -d "$p" ]; then cp -a "$n/." "$p/" && rm -r "$n"; fi; ` +
+  `if [ -L "$n" ] || [ ! -e "$n" ]; then ln -sfn "$p" "$n"; fi; done; `;
+const KEEP_HOME =
+  `mkdir -p ${KEPT}; for n in ~/*; do case "$(basename "$n")" in workspace|projects|Desktop) continue;; esac; ` +
+  `[ -L "$n" ] || [ ! -e "$n" ] || mv -f "$n" ${KEPT}/ 2>/dev/null; done; `;
 /** apt's package lists and downloaded packages live in the volume too: a restore needs no download. */
 const APT_DIR = `${WORKSPACE}/.reality/apt`;
 
@@ -648,6 +663,7 @@ export class BotComputers {
         command:
           // A new volume belongs to root; the bots' shared folder must be theirs.
           `sudo chown gem:gem ${PROJECTS} 2>/dev/null; ` +
+          LINK_HOME +
           '[ -f ~/workspace/.reality/home.tgz ] && tar xzf ~/workspace/.reality/home.tgz -C ~ 2>/dev/null; ' +
           // FreeCAD 0.19 reads ~/.FreeCAD, 0.20 and later ~/.config/FreeCAD.
           'mkdir -p ~/.FreeCAD ~/.config/FreeCAD && cp /opt/reality/freecad-user.cfg ~/.FreeCAD/user.cfg 2>/dev/null; ' +
@@ -670,6 +686,7 @@ export class BotComputers {
       '/v1/shell/exec',
       {
         command:
+          KEEP_HOME +
           'mkdir -p ~/workspace/.reality && tar czf ~/workspace/.reality/home.tgz -C ~ .FreeCAD .config 2>/dev/null || true',
         timeout: 30,
       },
@@ -1135,8 +1152,8 @@ export class BotComputers {
     const mark = await this.cursor();
     const { output, exitCode } =
       timeoutS > DIRECT_EXEC_S
-        ? await this.execDetached(l, command, timeoutS)
-        : await this.execDirect(l, command, timeoutS);
+        ? await this.execDetached(l, withTools(command), timeoutS)
+        : await this.execDirect(l, withTools(command), timeoutS);
     if (exitCode === 0) {
       const got = installsIn(command);
       if (got.length) {
@@ -1499,10 +1516,8 @@ export class BotComputers {
     );
     const denied = await this.deniedSince(l.container, mark);
     const host = new URL(url).hostname.toLowerCase();
-    const blocked =
-      denied.find((d) => d === host || host.endsWith(`.${d}`) || d.endsWith(`.${host}`)) ??
-      denied[0];
-    if (failed && !blocked) throw new ComputerError(`Could not open ${url}: ${failed}`);
+    const own = denied.find((d) => d === host || host.endsWith(`.${d}`) || d.endsWith(`.${host}`));
+    if (failed && !denied.length) throw new ComputerError(`Could not open ${url}: ${failed}`);
     const md = await this.api(l, 'GET', '/v1/browser/page/markdown').catch(() => null);
     const data = (md?.data ?? {}) as {
       title?: string;
@@ -1511,6 +1526,8 @@ export class BotComputers {
       content?: string;
     };
     const text = String(data.markdown ?? data.content ?? '');
+    // A page that is there was read, though a picture or a counter from elsewhere stayed out.
+    const blocked = own ?? (failed || text.trim().length < 200 ? denied[0] : undefined);
     await this.log(botId, 'browse', url, { blocked: blocked ?? null });
     return {
       title: String(data.title ?? ''),

@@ -28,7 +28,7 @@ import {
 } from '../src/team/sketch.ts';
 import { shapeKey } from '../src/team/run-shapes.ts';
 import type { Contract } from '../src/team/team.ts';
-import { hasList, judgeMass, judgeProofs, proofsOf } from '../src/team/parts.ts';
+import { hasList, judgeMass, judgeProofs, proofsOf, refusedWhy } from '../src/team/parts.ts';
 import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
 
 const FIT = { fit_only: 'it carries nothing here' };
@@ -122,6 +122,17 @@ const runner = {
     const names =
       refused || !draw ? [] : ['scene.json', 'checks.json', 'model.glb', 'model.step', 'x.txt'];
     if (job.place) names.push('placed.step');
+    if (job.draw === 'package')
+      names.push('buildplan.pdf', 'parts-list.csv', 'parts.zip', 'model.step');
+    const pack = {
+      sheets: 9,
+      steps: 3,
+      kinds: 3,
+      parts: 3,
+      mass_g: 270,
+      checks_passed: 40,
+      failed: [],
+    };
     for (const n of names)
       await writeFile(
         join(dir, n),
@@ -142,7 +153,13 @@ const runner = {
     return {
       status: refused ? 'failed' : 'succeeded',
       stdout: JSON.stringify(
-        refused ? { error: 'Slot "Fin" needs a shape.' } : { fits, ...(draw ? { summary } : {}) },
+        refused
+          ? { error: 'Slot "Fin" needs a shape.' }
+          : {
+              fits,
+              ...(draw ? { summary } : {}),
+              ...(job.draw === 'package' ? { package: pack } : {}),
+            },
       ),
       stderr: '',
       outputs: names.map((name) => ({ name, path: join(dir, name), sizeBytes: 9 })),
@@ -249,6 +266,25 @@ describe('a sketch and its changes (pure)', () => {
     expect(typed('')).toMatchObject({ ok: false });
     expect(typed('')?.detail).toContain('typed in');
     expect(typed('ValueError: x')?.detail).toContain('ValueError: x');
+  });
+
+  it('says why a named run counts for nothing', () => {
+    const why = refusedWhy({
+      status: 'completed',
+      state: { verification: [{ status: 'failed', detail: 'reactions do not balance' }] },
+    });
+    const run = { id: 'P1', stepId: 'cccccccc/refused', values: {}, shapes: [], refused: why };
+    const got = judgeProofs([BURST], { burst: 'cccccccc' }, [run], shapeKey('v2'))[0];
+    expect(got).toMatchObject({ ok: false, task: 'cccccccc' });
+    expect(got?.detail).toContain('reactions do not balance');
+    expect(refusedWhy({ status: 'running' })).toContain('not finished yet');
+    expect(
+      refusedWhy({
+        status: 'failed',
+        state: { stepResults: [{ status: 'failed', detail: 'no face matches' }] },
+      }),
+    ).toContain('no face matches');
+    expect(refusedWhy(undefined)).toContain('not a run of this chat');
   });
 
   it('refuses a proof computed in another material, or on one of several solids', () => {
@@ -697,7 +733,7 @@ describe('the sketch of a room (database)', () => {
       use('submit_part', { slot: 'tank', task, proofs: [{ id: 'burst', task: run }] });
     await say('Hand in the tank', part('eeeeeeee'), part('dddddddd'));
     expect(model.seen).toContain('there is no lab task \\"eeeeeeee\\"');
-    expect(model.seen).toContain('Run dddddddd is not a checked result');
+    expect(model.seen).toContain('Run dddddddd does not count: nothing checked it');
     checks = 2;
     await say('Again', part('dddddddd'));
     expect(model.seen).toContain('It is in. All 2 checks passed');
@@ -711,6 +747,41 @@ describe('the sketch of a room (database)', () => {
         { id: name, name } as unknown as BotView,
       );
     expect([await met('Ada'), await met('Ben'), await met('Nobody')]).toEqual([true, false, false]);
+  });
+
+  it('hands the person the package to build it from when the last part goes in', async () => {
+    model.next = [];
+    expect((await board.package(chatId)) as { error: string }).toEqual({
+      error: 'Not all of it is real yet: Engine, Fin.',
+    });
+    const told: string[] = [];
+    const made: string[][] = [];
+    const deliver = async (x: { files: { name: string; path: string }[] }) => {
+      made.push(x.files.map((f) => f.name));
+      expect(readFileSync(x.files[0]?.path ?? '', 'utf8')).toContain('buildplan.pdf');
+    };
+    const put = (bot: string, slot: string) =>
+      sketchTool(board, { ...ctx(bot, told), deliver }, 'submit_part', {
+        slot,
+        file: `${slot} v1`,
+        proofs: [],
+      });
+    expect((await put('Ben', 'engine'))?.handoff).toBeUndefined();
+    expect(made).toEqual([]);
+    const last = await put('Cem', 'fin');
+    expect(last?.handoff).toEqual(['reality']);
+    expect(made).toEqual([['buildplan.pdf', 'parts-list.csv', 'model.step', 'parts.zip']]);
+    expect(told.at(-1)).toContain('All of it is real. The build package is in the chat');
+    expect(told.at(-1)).toContain('3 assembly steps');
+    expect(told.at(-1)).toContain('@Reality');
+    // The lead makes it again after a change; nobody else does.
+    expect((await sketchTool(board, ctx('Ada'), 'build_package', {}))?.isError).toBe(true);
+    await say('Make the build plan again', use('build_package', {}));
+    const files = (await app.inject({ url: `/api/chats/${chatId}` }))
+      .json<ChatState>()
+      .messages.flatMap((m) => (m.card?.kind === 'file' ? [m.card] : []));
+    expect(files.map((f) => f.name)).toEqual(made[0]);
+    expect(files[0]?.note).toContain('3 assembly steps');
   });
 
   it('is not proposed while a slot does not say what its part has to prove', async () => {

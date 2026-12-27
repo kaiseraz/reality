@@ -41,6 +41,16 @@ class Part:
     description: str = ""
     explode: dict | None = None
     history: object | None = None  # how it is made, step by step (provebench.history)
+    density: float | None = None  # g/cm³ of its own: a mix, a bought part, a board with what is on it
+    made_of: str = ""  # what the parts list calls the material, when it is none of the table
+
+    @property
+    def density_g_cm3(self) -> float:
+        return self.density if self.density else M.material(self.material).density_g_cm3
+
+    @property
+    def material_name(self) -> str:
+        return self.made_of or M.material(self.material).name
 
 
 @dataclass
@@ -176,9 +186,13 @@ class Bench:
         color: str | None = None,
         description: str = "",
         at=None,
+        density: float | None = None,
+        made_of: str = "",
     ) -> Part:
         """
         Put a solid on the bench, in its final place (or moved by `at`, a build123d Location).
+        `density` (g/cm³) and `made_of` are for what no material of the table describes: a mix, a
+        bought part, a board with its components.
         `shape` may be a History (provebench.history): the part is its last step, and the build
         plan draws its steps.
         """
@@ -196,6 +210,8 @@ class Bench:
             material = material or history.material
         material = material or "generic"
         M.material(material)
+        if density is not None and not (isinstance(density, (int, float)) and 0 < density < 25):
+            raise ValueError(f'Part "{id}": density is in g/cm³, above 0 and below 25.')
         if at is not None:
             shape = shape.moved(at)
         if not hasattr(shape, "wrapped") or self.kinds.of(shape)[0].volume <= 0:
@@ -207,7 +223,7 @@ class Bench:
                 "color": GROUP_COLORS[len(self.groups) % len(GROUP_COLORS)],
             }
         part = Part(id, name or id.replace("_", " ").capitalize(), shape, group, material, color, description,
-                    history=history)
+                    history=history, density=None if density is None else float(density), made_of=made_of)
         self.parts[id] = part
         self.step()
         return part
@@ -381,8 +397,8 @@ class Bench:
         if a.kind == "volume":
             return sum(self.kinds.of(p.shape)[0].volume for p in parts)
         if a.kind == "mass":
-            masses = [M.mass_g(self.kinds.of(p.shape)[0].volume, p.material) for p in parts]
-            if any(m is None for m in masses):
+            masses = [self.kinds.of(p.shape)[0].volume / 1000 * p.density_g_cm3 for p in parts]
+            if not all(masses):
                 raise ValueError("A part has no material with a density.")
             return float(sum(masses))
         if a.kind == "count":

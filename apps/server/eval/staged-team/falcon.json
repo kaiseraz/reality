@@ -1,0 +1,621 @@
+{
+  "title": "Falcon 9, Modell 1:72",
+  "description": "Standmodell nach öffentlichen Maßen",
+  "limits": { "mass_g": 1000, "size_mm": [125, 125, 1020] },
+  "slots": [
+    { "id": "booster", "name": "Erste Stufe" },
+    { "id": "upper", "name": "Zweite Stufe" },
+    { "id": "nose", "name": "Nutzlast" },
+    {
+      "id": "stand",
+      "name": "Ständer",
+      "job": "hält das Modell aufrecht",
+      "material": "pla",
+      "max_mass_g": 160,
+      "builder": "Ada",
+      "shape": {
+        "type": "cylinder",
+        "d": 120,
+        "h": 8,
+        "add": [{ "type": "cylinder", "d": 4, "h": 48, "at": [0, 0, 8] }]
+      },
+      "at": [0, 0, -36],
+      "proofs": [
+        {
+          "id": "strong",
+          "what": "trägt das Modell mit doppelter Reserve",
+          "field": "safety_factor",
+          "min": 2
+        }
+      ]
+    },
+    {
+      "id": "merlin",
+      "name": "Merlin-Triebwerk (Ring)",
+      "in": "booster",
+      "job": "acht Düsen im Kreis",
+      "material": "pla",
+      "max_mass_g": 3,
+      "builder": "Ada",
+      "shape": { "type": "bell", "d_in": 7, "d_throat": 4.4, "d_exit": 10.8, "h": 20, "wall": 1 },
+      "at": [17.6, 0, 0],
+      "ring": { "n": 8 },
+      "fit_only": "trägt nichts, nur das Aussehen"
+    },
+    {
+      "id": "merlin_mid",
+      "name": "Merlin-Triebwerk (Mitte)",
+      "in": "booster",
+      "job": "die Düse in der Mitte, sitzt auf dem Ständerstift",
+      "material": "pla",
+      "max_mass_g": 4,
+      "builder": "Ada",
+      "shape": { "type": "bell", "d_in": 7, "d_throat": 4.4, "d_exit": 10.8, "h": 20, "wall": 1 },
+      "at": [0, 0, 0],
+      "fit_only": "trägt nichts, nur das Aussehen"
+    },
+    {
+      "id": "octaweb",
+      "name": "Octaweb",
+      "in": "booster",
+      "job": "hält die neun Düsen und schließt den Rumpf unten",
+      "material": "pla",
+      "max_mass_g": 30,
+      "builder": "Ada",
+      "shape": {
+        "type": "plate",
+        "d": 50.8,
+        "h": 6,
+        "add": [
+          {
+            "type": "cylinder",
+            "d": 47.599999999999994,
+            "h": 8,
+            "bore": 41.599999999999994,
+            "at": [0, 0, 6]
+          }
+        ]
+      },
+      "at": [0, 0, 20],
+      "proofs": [
+        {
+          "id": "strong",
+          "what": "trägt das ganze Modell mit doppelter Reserve",
+          "field": "safety_factor",
+          "min": 2
+        }
+      ]
+    },
+    {
+      "id": "rp1",
+      "name": "Kerosintank-Hülle",
+      "in": "booster",
+      "job": "unterer Rumpf",
+      "material": "pla",
+      "max_mass_g": 94,
+      "builder": "Ben",
+      "shape": { "type": "cylinder", "d": 50.8, "bore": 47.599999999999994, "h": 264 },
+      "at": [0, 0, 26],
+      "proofs": [
+        {
+          "id": "strong",
+          "what": "knickt unter 50 N Druck nicht, doppelte Reserve",
+          "field": "safety_factor",
+          "min": 2
+        }
+      ]
+    },
+    {
+      "id": "lox",
+      "name": "Sauerstofftank-Hülle",
+      "in": "booster",
+      "job": "oberer Rumpf",
+      "material": "pla",
+      "max_mass_g": 98,
+      "builder": "Ben",
+      "shape": { "type": "cylinder", "d": 50.8, "bore": 47.599999999999994, "h": 277 },
+      "at": [0, 0, 290],
+      "proofs": [
+        {
+          "id": "strong",
+          "what": "knickt unter 50 N Druck nicht, doppelte Reserve",
+          "field": "safety_factor",
+          "min": 2
+        }
+      ]
+    },
+    {
+      "id": "interstage",
+      "name": "Zwischenstufe",
+      "in": "booster",
+      "job": "verbindet die Stufen, trägt die Gitterflossen",
+      "material": "pla",
+      "max_mass_g": 36,
+      "builder": "Ben",
+      "shape": { "type": "cylinder", "d": 50.8, "bore": 47.599999999999994, "h": 95 },
+      "at": [0, 0, 567],
+      "proofs": [
+        {
+          "id": "strong",
+          "what": "knickt unter 50 N Druck nicht, doppelte Reserve",
+          "field": "safety_factor",
+          "min": 2
+        }
+      ]
+    },
+    {
+      "id": "s2",
+      "name": "Hülle der zweiten Stufe",
+      "in": "upper",
+      "job": "Rumpf der zweiten Stufe",
+      "material": "pla",
+      "max_mass_g": 48,
+      "builder": "Cem",
+      "shape": { "type": "cylinder", "d": 50.8, "bore": 47.599999999999994, "h": 128 },
+      "at": [0, 0, 662],
+      "proofs": [
+        {
+          "id": "strong",
+          "what": "knickt unter 50 N Druck nicht, doppelte Reserve",
+          "field": "safety_factor",
+          "min": 2
+        }
+      ]
+    },
+    {
+      "id": "ring_tanks",
+      "name": "Steckring Tanks",
+      "in": "booster",
+      "job": "steckt zwei Rohre zusammen",
+      "material": "pla",
+      "max_mass_g": 12,
+      "builder": "Ben",
+      "shape": { "type": "cylinder", "d": 47.599999999999994, "bore": 43.599999999999994, "h": 24 },
+      "at": [0, 0, 278.0],
+      "fit_only": "nur eine Steckhülse, geklebt"
+    },
+    {
+      "id": "ring_inter",
+      "name": "Steckring Zwischenstufe",
+      "in": "booster",
+      "job": "steckt zwei Rohre zusammen",
+      "material": "pla",
+      "max_mass_g": 12,
+      "builder": "Ben",
+      "shape": { "type": "cylinder", "d": 47.599999999999994, "bore": 43.599999999999994, "h": 24 },
+      "at": [0, 0, 555.0],
+      "fit_only": "nur eine Steckhülse, geklebt"
+    },
+    {
+      "id": "ring_stage",
+      "name": "Trennring der Stufen",
+      "in": "upper",
+      "job": "steckt zwei Rohre zusammen",
+      "material": "pla",
+      "max_mass_g": 12,
+      "builder": "Cem",
+      "shape": { "type": "cylinder", "d": 47.599999999999994, "bore": 43.599999999999994, "h": 24 },
+      "at": [0, 0, 650.0],
+      "fit_only": "nur eine Steckhülse, geklebt"
+    },
+    {
+      "id": "leg",
+      "name": "Landebein",
+      "in": "booster",
+      "job": "angeklappt am Rumpf",
+      "material": "pla",
+      "max_mass_g": 9,
+      "builder": "Ada",
+      "shape": { "type": "box", "size": [14, 4, 139] },
+      "at": [0, 27.4, 30],
+      "ring": { "n": 4, "start": 0 },
+      "proofs": [
+        {
+          "id": "strong",
+          "what": "bricht beim Anfassen mit 5 N nicht",
+          "field": "safety_factor",
+          "min": 2
+        }
+      ]
+    },
+    {
+      "id": "gridfin",
+      "name": "Gitterflosse",
+      "in": "booster",
+      "job": "ausgeklappt an der Zwischenstufe",
+      "material": "pla",
+      "max_mass_g": 4,
+      "builder": "Ben",
+      "shape": { "type": "box", "size": [17, 21, 3] },
+      "at": [0, 35.9, 640],
+      "ring": { "n": 4, "start": 45 },
+      "proofs": [
+        {
+          "id": "strong",
+          "what": "bricht beim Anfassen mit 2 N nicht",
+          "field": "safety_factor",
+          "min": 2
+        }
+      ]
+    },
+    {
+      "id": "board",
+      "name": "Lichtplatine",
+      "in": "booster",
+      "job": "lässt die Triebwerke leuchten",
+      "density_g_cm3": 1.6,
+      "max_mass_g": 9,
+      "builder": "Dora",
+      "shape": {
+        "type": "plate",
+        "outline": [
+          [-12.5, -6.5],
+          [12.5, -6.5],
+          [12.5, 6.5],
+          [-12.5, 6.5]
+        ],
+        "h": 1.6,
+        "add": [
+          { "type": "box", "size": [25, 13, 10], "at": [0, 0, 1.6] },
+          { "type": "box", "size": [5, 7, 3.4], "at": [-8.5, 0.2, -3.4] }
+        ]
+      },
+      "at": [0, 0, 40.5],
+      "proofs": [
+        { "id": "rules", "what": "keine Regelfehler", "field": "drc_violations", "max": 0 },
+        { "id": "wired", "what": "nichts offen", "field": "unconnected_items", "max": 0 }
+      ]
+    },
+    {
+      "id": "board_tray",
+      "name": "Platinenhalter",
+      "in": "booster",
+      "job": "hält die Lichtplatine",
+      "material": "pla",
+      "max_mass_g": 14,
+      "builder": "Dora",
+      "shape": {
+        "type": "plate",
+        "d": 47.599999999999994,
+        "h": 3,
+        "holes": [[0, 16, 6]],
+        "add": [
+          { "type": "cylinder", "d": 2.4, "h": 3.5, "at": [-11, -5.2, 3] },
+          { "type": "cylinder", "d": 2.4, "h": 3.5, "at": [-11, 5.2, 3] },
+          { "type": "cylinder", "d": 2.4, "h": 3.5, "at": [11, -5.2, 3] },
+          { "type": "cylinder", "d": 2.4, "h": 3.5, "at": [11, 5.2, 3] }
+        ]
+      },
+      "at": [0, 0, 34],
+      "fit_only": "nur eine Auflage, trägt 9 g"
+    },
+    {
+      "id": "mvac",
+      "name": "Merlin-Vakuum-Triebwerk",
+      "in": "upper",
+      "job": "große Düse in der Zwischenstufe",
+      "material": "pla",
+      "max_mass_g": 22,
+      "builder": "Cem",
+      "shape": { "type": "bell", "d_in": 12, "d_throat": 8, "d_exit": 40, "h": 48, "wall": 1.2 },
+      "at": [0, 0, 606],
+      "fit_only": "trägt nichts, nur das Aussehen"
+    },
+    {
+      "id": "s2_aft",
+      "name": "Boden der zweiten Stufe",
+      "in": "upper",
+      "job": "hält die Vakuumdüse",
+      "material": "pla",
+      "max_mass_g": 12,
+      "builder": "Cem",
+      "shape": { "type": "cylinder", "d": 43.599999999999994, "h": 4 },
+      "at": [0, 0, 654],
+      "proofs": [
+        {
+          "id": "strong",
+          "what": "hält 10 N an der Düse mit doppelter Reserve",
+          "field": "safety_factor",
+          "min": 2
+        }
+      ]
+    },
+    {
+      "id": "adapter",
+      "name": "Nutzlast-Adapter",
+      "in": "nose",
+      "job": "trägt Verkleidung und Satellit",
+      "material": "pla",
+      "max_mass_g": 52,
+      "builder": "Cem",
+      "shape": {
+        "type": "profile",
+        "points": [
+          [20, -10],
+          [23.799999999999997, -10],
+          [23.799999999999997, 0],
+          [25.4, 0],
+          [36.1, 14],
+          [34.4, 14],
+          [34.4, 18],
+          [0, 18],
+          [0, 14],
+          [28, 14],
+          [20, 3]
+        ]
+      },
+      "at": [0, 0, 790],
+      "proofs": [
+        {
+          "id": "strong",
+          "what": "trägt 20 N mit doppelter Reserve",
+          "field": "safety_factor",
+          "min": 2
+        }
+      ]
+    },
+    {
+      "id": "fairing_a",
+      "name": "Verkleidung, linke Hälfte",
+      "in": "nose",
+      "job": "schützt den Satelliten",
+      "material": "pla",
+      "max_mass_g": 45,
+      "builder": "Cem",
+      "shape": {
+        "type": "profile",
+        "points": [
+          [34.5, 0],
+          [36.1, 0],
+          [36.1, 95],
+          [34.6, 117],
+          [30.6, 138],
+          [23.8, 157],
+          [14.5, 171],
+          [4, 177],
+          [0, 177],
+          [0, 175.4],
+          [3.6, 175.4],
+          [13.6, 169.7],
+          [22.5, 156],
+          [29.1, 137.4],
+          [33, 116.7],
+          [34.5, 95]
+        ],
+        "cut": [{ "type": "box", "size": [100, 50, 200], "at": [0, -25, -5] }]
+      },
+      "at": [0, 0, 804],
+      "proofs": [
+        {
+          "id": "strong",
+          "what": "bricht beim Anfassen mit 10 N nicht",
+          "field": "safety_factor",
+          "min": 2
+        }
+      ]
+    },
+    {
+      "id": "fairing_b",
+      "name": "Verkleidung, rechte Hälfte",
+      "in": "nose",
+      "job": "schützt den Satelliten",
+      "material": "pla",
+      "max_mass_g": 45,
+      "builder": "Cem",
+      "shape": {
+        "type": "profile",
+        "points": [
+          [34.5, 0],
+          [36.1, 0],
+          [36.1, 95],
+          [34.6, 117],
+          [30.6, 138],
+          [23.8, 157],
+          [14.5, 171],
+          [4, 177],
+          [0, 177],
+          [0, 175.4],
+          [3.6, 175.4],
+          [13.6, 169.7],
+          [22.5, 156],
+          [29.1, 137.4],
+          [33, 116.7],
+          [34.5, 95]
+        ],
+        "cut": [{ "type": "box", "size": [100, 50, 200], "at": [0, 25, -5] }]
+      },
+      "at": [0, 0, 804],
+      "proofs": [
+        {
+          "id": "strong",
+          "what": "bricht beim Anfassen mit 10 N nicht",
+          "field": "safety_factor",
+          "min": 2
+        }
+      ]
+    },
+    {
+      "id": "satellite",
+      "name": "Satellit",
+      "in": "nose",
+      "job": "die Nutzlast",
+      "material": "pla",
+      "max_mass_g": 70,
+      "builder": "Dora",
+      "shape": { "type": "box", "size": [34, 34, 60] },
+      "at": [0, 0, 808],
+      "fit_only": "steht nur im Inneren"
+    }
+  ],
+  "interfaces": [
+    {
+      "id": "stand_pin",
+      "kind": "fit",
+      "between": ["stand", "octaweb"],
+      "at": [0, 0, 20],
+      "note": "Stift durch die mittlere Düse"
+    },
+    {
+      "id": "nozzles",
+      "kind": "glue",
+      "between": ["merlin", "octaweb"],
+      "at": [17.6, 0, 20],
+      "d": 8,
+      "count": 4,
+      "ring": { "n": 8 }
+    },
+    {
+      "id": "nozzle_mid",
+      "kind": "glue",
+      "between": ["merlin_mid", "octaweb"],
+      "at": [0, 0, 20],
+      "d": 8,
+      "count": 4
+    },
+    {
+      "id": "web_skin",
+      "kind": "glue",
+      "between": ["octaweb", "rp1"],
+      "at": [0, 0, 26],
+      "d": 48.599999999999994,
+      "count": 8
+    },
+    {
+      "id": "ring_tanks_low",
+      "kind": "glue",
+      "between": ["rp1", "ring_tanks"],
+      "at": [0, 0, 284],
+      "d": 47.599999999999994,
+      "count": 6
+    },
+    {
+      "id": "ring_tanks_up",
+      "kind": "glue",
+      "between": ["lox", "ring_tanks"],
+      "at": [0, 0, 296],
+      "d": 47.599999999999994,
+      "count": 6
+    },
+    {
+      "id": "ring_inter_low",
+      "kind": "glue",
+      "between": ["lox", "ring_inter"],
+      "at": [0, 0, 561],
+      "d": 47.599999999999994,
+      "count": 6
+    },
+    {
+      "id": "ring_inter_up",
+      "kind": "glue",
+      "between": ["interstage", "ring_inter"],
+      "at": [0, 0, 573],
+      "d": 47.599999999999994,
+      "count": 6
+    },
+    {
+      "id": "ring_stage_low",
+      "kind": "glue",
+      "between": ["interstage", "ring_stage"],
+      "at": [0, 0, 656],
+      "d": 47.599999999999994,
+      "count": 6
+    },
+    {
+      "id": "ring_stage_up",
+      "kind": "glue",
+      "between": ["s2", "ring_stage"],
+      "at": [0, 0, 668],
+      "d": 47.599999999999994,
+      "count": 6
+    },
+    {
+      "id": "leg_glue",
+      "kind": "glue",
+      "between": ["leg", "rp1"],
+      "at": [0, 25.4, 60],
+      "ring": { "n": 4 }
+    },
+    {
+      "id": "fin_glue",
+      "kind": "glue",
+      "between": ["gridfin", "interstage"],
+      "at": [0, 25.4, 641.5],
+      "ring": { "n": 4, "start": 45 }
+    },
+    {
+      "id": "tray_glue",
+      "kind": "glue",
+      "between": ["board_tray", "octaweb"],
+      "at": [0, 0, 34],
+      "d": 44.599999999999994,
+      "count": 4
+    },
+    {
+      "id": "board_tray_fit",
+      "kind": "fit",
+      "between": ["board", "board_tray"],
+      "at": [0, 0, 40.5],
+      "points": [
+        [11, 5.2],
+        [-11, -5.2],
+        [11, -5.2],
+        [-11, 5.2]
+      ]
+    },
+    {
+      "id": "mvac_glue",
+      "kind": "glue",
+      "between": ["mvac", "s2_aft"],
+      "at": [0, 0, 654],
+      "d": 11,
+      "count": 4
+    },
+    {
+      "id": "aft_ring",
+      "kind": "glue",
+      "between": ["s2_aft", "ring_stage"],
+      "at": [0, 0, 656],
+      "d": 43.599999999999994,
+      "count": 6
+    },
+    {
+      "id": "adapter_glue",
+      "kind": "glue",
+      "between": ["adapter", "s2"],
+      "at": [0, 0, 786],
+      "d": 47.599999999999994,
+      "count": 6
+    },
+    {
+      "id": "fairing_a_fit",
+      "kind": "fit",
+      "between": ["fairing_a", "adapter"],
+      "at": [0, 0, 806],
+      "points": [[0, 34.5]]
+    },
+    {
+      "id": "fairing_b_fit",
+      "kind": "fit",
+      "between": ["fairing_b", "adapter"],
+      "at": [0, 0, 806],
+      "points": [[0, -34.5]]
+    },
+    {
+      "id": "fairing_seam",
+      "kind": "glue",
+      "between": ["fairing_a", "fairing_b"],
+      "at": [35.3, 0, 850],
+      "axis": [1, 0, 0]
+    },
+    {
+      "id": "sat_glue",
+      "kind": "fit",
+      "between": ["satellite", "adapter"],
+      "at": [0, 0, 808],
+      "points": [
+        [10, 10],
+        [-10, -10]
+      ]
+    }
+  ]
+}

@@ -348,7 +348,7 @@ class Drawing:
         self.shape = bench.parts[part].shape
         self.title = title
         self.number = number
-        self.material = material or bench.parts[part].material
+        self.material = material or bench.parts[part].made_of or bench.parts[part].material
         self.finish = finish
         self.revision = revision
         self.size = SHEETS[sheet]

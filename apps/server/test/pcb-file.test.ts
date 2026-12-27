@@ -72,6 +72,7 @@ describe.skipIf(!hasImage)('a board file from any program (database, KiCad)', ()
     const state = (await runtime.tasks.get(task.id))!.state;
     const sim = ((state?.stepResults ?? []) as StepResult[]).find((r) => r.stepId === 'simulate');
     return {
+      files: (await runtime.files.forTask(task.id)).map((f) => f.name),
       sim,
       summary: (sim?.summary ?? {}) as Record<string, unknown>,
       check: ((state?.verification ?? []) as CheckResult[])[0],
@@ -79,7 +80,9 @@ describe.skipIf(!hasImage)('a board file from any program (database, KiCad)', ()
   };
 
   it('passes a sound board, its ground joined through a zone', async () => {
-    const { sim, summary, check } = await judge(BOARD);
+    const { sim, summary, check, files } = await judge(BOARD);
+    // And what the board house is sent.
+    expect(files).toContain('board-fabrication.zip');
     expect(sim?.status, sim?.detail).toBe('done');
     expect(summary, JSON.stringify(summary)).toMatchObject({
       design_ok: true,
@@ -98,6 +101,7 @@ describe.skipIf(!hasImage)('a board file from any program (database, KiCad)', ()
     const open = await judge(BOARD.replace(/\t\(zone\n[\s\S]*?\n\t\)\n/, ''));
     expect(open.summary).toMatchObject({ design_ok: false, unrouted: ['GND'] });
     expect(open.check?.status).toBe('failed');
+    expect(open.files).not.toContain('board-fabrication.zip');
     // The LED the wrong way round: every rule holds, the circuit does not.
     const turned = await judge(BOARD, [
       NETS[0]!,

@@ -11,6 +11,7 @@ import { Card, isActionableCard } from './Cards.tsx';
 import { FolderChip, FolderChooser } from './ProjectFolder.tsx';
 import type { VisualFocus } from './VisualPanel.tsx';
 import { Workbench } from './Workbench.tsx';
+import { splitNote } from './note.ts';
 import { CommandMenu, matchingCommands, parseCommand, startMission } from './commands.tsx';
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -129,6 +130,36 @@ export function ChatView({
       end.current?.scrollIntoView({ block: 'end', behavior: 'smooth' });
     }
   }, [newest]);
+
+  // Whoever reads the newest stays with it when the chat gets narrower (the panel opens) or a
+  // message grows; whoever scrolled up is left where they are.
+  const scroller = useRef<HTMLDivElement>(null);
+  const loaded = state !== null;
+  useEffect(() => {
+    const box = scroller.current;
+    const thread = box?.firstElementChild;
+    if (!box || !thread || typeof ResizeObserver === 'undefined') return;
+    let atEnd = true;
+    let size = '';
+    const seen = () => {
+      // The browser scrolls by itself when the size changes; that is not the person's doing.
+      const now = `${box.clientWidth} ${box.clientHeight} ${box.scrollHeight}`;
+      const moved = now !== size;
+      size = now;
+      if (moved && atEnd) return;
+      atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    };
+    const keep = new ResizeObserver(() => {
+      if (atEnd) box.scrollTop = box.scrollHeight;
+    });
+    box.addEventListener('scroll', seen, { passive: true });
+    keep.observe(thread);
+    keep.observe(box);
+    return () => {
+      box.removeEventListener('scroll', seen);
+      keep.disconnect();
+    };
+  }, [loaded]);
 
   // A visual is drawn to be seen: a new one opens the panel beside the chat.
   const newestVisual =
@@ -257,8 +288,12 @@ export function ChatView({
             <FolderChip chatId={state.id} path={state.hostFolder} onChange={load} />
           )}
           {state.running && (
-            <button className="btn-ghost" onClick={() => void act(() => api.stopChat(state.id))}>
-              <Icon name="x" /> Stop
+            <button
+              className="btn-ghost"
+              aria-label="Stop"
+              onClick={() => void act(() => api.stopChat(state.id))}
+            >
+              <Icon name="x" /> <span className="folder-chip-label">Stop</span>
             </button>
           )}
           <button
@@ -272,7 +307,7 @@ export function ChatView({
           </button>
         </header>
 
-        <div className="chat-scroll">
+        <div className="chat-scroll" ref={scroller}>
           <div className="chat-thread">
             {state.messages.length === 0 && (
               <div className="chat-empty">
@@ -352,7 +387,7 @@ export function ChatView({
               placeholder={
                 state.kind === 'dm'
                   ? `Message ${team[0]?.name ?? 'your bot'}`
-                  : 'Message the group, or call someone with @'
+                  : 'Message the group, @ calls one'
               }
               onChange={(e) => {
                 setDraft(e.target.value);
@@ -497,7 +532,15 @@ function Message({
     );
   }
   if (m.role === 'system') {
-    return <div className="chat-system">{m.text.replace(/\s*\[sample:[a-z0-9_-]+\]/, '')}</div>;
+    const text = m.text.replace(/\s*\[sample:[a-z0-9_-]+\]/, '');
+    const { head, rest } = splitNote(text);
+    if (!rest) return <div className="chat-system">{text}</div>;
+    return (
+      <details className="chat-system long">
+        <summary>{head}</summary>
+        <p>{text}</p>
+      </details>
+    );
   }
   // Work steps ("works on its computer", "writes a file") are not conversation:
   // they live in the workbench's Activity tab, not between the chat bubbles.

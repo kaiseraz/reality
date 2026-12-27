@@ -150,6 +150,17 @@ for n, job in jobs:
 write_csv("result.csv", ["kind", "ref", "library", "value", "x_mm", "y_mm", "rot"],
           [["part", f.GetReference(), f.GetFPIDAsString(), f.GetValue(), round(pcbnew.ToMM(f.GetPosition().x), 3), round(pcbnew.ToMM(f.GetPosition().y), 3), f.GetOrientationDegrees()] for f in b.GetFootprints()])
 ok = not errors and not unconnected and not wrong and not broken
+if ok:
+    # What a board house is sent, made from the judged file; a board with a fault gets none.
+    import zipfile
+    fab = "/tmp/fab"; os.makedirs(fab, exist_ok=True)
+    for args in (["gerbers", "--output", fab + "/", path], ["drill", "--output", fab + "/", path],
+                 ["pos", "--format", "csv", "--units", "mm", "--output", fab + "/placement.csv", path]):
+        subprocess.run(["kicad-cli", "pcb", "export", *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+    made = sorted(os.listdir(fab))
+    if any(n.lower().endswith(".drl") for n in made) and len(made) > 3:
+        with zipfile.ZipFile("/output/board-fabrication.zip", "w", zipfile.ZIP_DEFLATED) as z:
+            for n in made: z.write(os.path.join(fab, n), n)
 summary({
     "model": "The board file as it came, zones filled again, judged by KiCad %s against the given rules and compared pin by pin with the given circuit" % pcbnew.Version(),
     "engine": "kicad9", "board_width_mm": W, "board_height_mm": H, "parts": len(b.GetFootprints()), "nets": len(P["nets"]),
@@ -207,7 +218,7 @@ export const BOARD_FILE_ENGINE: LabEngine = {
   domain: 'electronics',
   title: 'Board file checked',
   description:
-    'Judges a finished KiCad board file, whatever program made it: zones filled again, KiCad\x27s own design-rule check with the rules given, every pin compared with the circuit it is meant to be. Writes board.step, the board with its parts as solids about the middle of its underside, and names the parts that have no 3D model. The electrical rules from the parts\x27 datasheets are judged on it too; rails {net: volts} says what each supply carries, currents {net: amps} its peak. The tool recheck_board fills this in from the bot computer; use that tool. Chips it knows, with their pins: ' +
+    'Judges a finished KiCad board file, whatever program made it: zones filled again, KiCad\x27s own design-rule check with the rules given, every pin compared with the circuit it is meant to be. Writes board.step, the board with its parts as solids about the middle of its underside, and names the parts that have no 3D model. A board without a fault also gets board-fabrication.zip: Gerbers, drill file and placement list for the board house. The electrical rules from the parts\x27 datasheets are judged on it too; rails {net: volts} says what each supply carries, currents {net: amps} its peak. The tool recheck_board fills this in from the bot computer; use that tool. Chips it knows, with their pins: ' +
     KNOWN_PINOUTS +
     '. Any other chip is named as not judged: teach it with propose_chip_rules from its datasheet.',
   params: z

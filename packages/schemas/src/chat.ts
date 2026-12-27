@@ -125,7 +125,8 @@ export type BriefCriterion = z.infer<typeof BriefCriterion>;
  */
 export const ProjectBrief = z.object({
   purpose: z.string().trim().min(1).max(500),
-  done: z.array(BriefCriterion).min(1).max(10),
+  /** Empty for work the lab measures nothing of (software, a text, a calculation): the contracts' own checks decide. */
+  done: z.array(BriefCriterion).max(10),
   limits: z.array(z.string().trim().min(1).max(200)).max(10).default([]),
   assumptions: z.array(z.string().trim().min(1).max(200)).max(10).default([]),
 });

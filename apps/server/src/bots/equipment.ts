@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import type { BotView, EquipmentItem, OwnTool } from '@reality/schemas';
-import { factsFromPyPi } from '../capabilities/catalog.ts';
+import { factsFromPyPi, type PyPiJson } from '../capabilities/catalog.ts';
 import { queryOsv } from '../capabilities/engine.ts';
 import {
   fetchDownloads,
@@ -11,6 +11,7 @@ import {
   MIN_MONTHLY_DOWNLOADS,
 } from '../capabilities/search.ts';
 import type { BotComputers } from '../computer/computers.ts';
+import { CONDA } from '../computer/toolbelt.ts';
 import { installsIn } from '../computer/learned.ts';
 
 /**
@@ -53,6 +54,62 @@ export interface Vetting {
  */
 export const safeVersion = (v: unknown): string | null =>
   typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._+!-]{0,63}$/.test(v) ? v : null;
+
+const parts = (v: string) => v.split('.').map((x) => Number.parseInt(x, 10) || 0);
+const compare = (a: number[], b: number[]) => {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const d = (a[i] ?? 0) - (b[i] ?? 0);
+    if (d) return d;
+  }
+  return 0;
+};
+
+/** Whether a Python version satisfies what a release asks for (">=3.9,!=3.9.7,<4"). */
+export function runsOn(requires: string | null | undefined, python: string): boolean {
+  const have = parts(python);
+  return (requires ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .every((clause) => {
+      const m = /^(>=|<=|==|!=|~=|>|<)\s*([0-9][0-9.]*?)(\.\*)?$/.exec(clause);
+      if (!m) return true;
+      const want = parts(m[2] ?? '');
+      const c = compare(m[3] ? have.slice(0, want.length) : have, want);
+      switch (m[1]) {
+        case '>=':
+          return c >= 0;
+        case '<=':
+          return c <= 0;
+        case '>':
+          return c > 0;
+        case '<':
+          return c < 0;
+        case '!=':
+          return c !== 0;
+        case '~=':
+          return c >= 0 && compare(have.slice(0, want.length - 1), want.slice(0, -1)) === 0;
+        default:
+          return c === 0;
+      }
+    });
+}
+
+/**
+ * The newest finished release that runs on this computer's Python: the newest of all is often
+ * made for a newer Python, and pip then says it does not exist. Null when none runs.
+ */
+export function releaseFor(doc: PyPiJson, python: string | undefined): string | null {
+  if (!python || runsOn(doc.info.requires_python, python)) return doc.info.version;
+  return (
+    Object.entries(doc.releases ?? {})
+      .filter(([v]) => /^\d+(\.\d+)*(\.post\d+)?$/.test(v))
+      .filter(([, files]) => files.some((f) => !f.yanked && runsOn(f.requires_python, python)))
+      .map(([v]) => v)
+      .sort((a, b) => compare(parts(a), parts(b)))
+      .at(-1) ?? null
+  );
+}
 
 const days = (since: string | null | undefined, now: number) => {
   const t = since ? Date.parse(since) : NaN;
@@ -99,6 +156,8 @@ export async function vetPackage(
   name: string,
   fetchImpl: typeof fetch = fetch,
   now = Date.now(),
+  /** The Python the package is for. */
+  python?: string,
 ): Promise<Vetting> {
   const no = (reason: string): Vetting => ({
     ok: false,
@@ -128,7 +187,10 @@ export async function vetPackage(
       );
       if (doc === null) return no(`${name} is not on PyPI`);
       if (doc === undefined) return unreachable('PyPI');
-      const facts = factsFromPyPi(name, doc as Parameters<typeof factsFromPyPi>[1]);
+      const facts = factsFromPyPi(name, doc as PyPiJson);
+      const release = releaseFor(doc as PyPiJson, python);
+      if (!release) return no(`no release of ${name} runs on this computer's Python ${python}`);
+      facts.version = release;
       if (days(facts.firstReleased, now) < MIN_AGE_DAYS) {
         reasons.push(`first published less than ${MIN_AGE_DAYS} days ago`);
       }
@@ -243,7 +305,7 @@ export function installCommand(manager: PackageManager, name: string, version: s
     case 'pip':
       return `python3 -m pip install -q ${version ? `'${name}==${version}'` : name}`;
     case 'npm':
-      return `sudo npm install -g --no-fund --no-audit ${version ? `${name}@${version}` : name}`;
+      return `npm install -g --no-fund --no-audit ${version ? `${name}@${version}` : name}`;
     case 'conda':
       return `conda install -y -c conda-forge ${version ? `'${name}=${version}'` : name}`;
     case 'git': {
@@ -397,7 +459,13 @@ export class EquipmentService {
     const pc = this.deps.computers;
     if (!pc) return { ok: false, text: 'You have no computer here to equip.' };
     const base = { kind: 'package' as const, manager: req.manager, name: req.name, need: req.need };
-    const vet = await vetPackage(req.manager, req.name, this.deps.fetchImpl);
+    const vet = await vetPackage(
+      req.manager,
+      req.name,
+      this.deps.fetchImpl,
+      Date.now(),
+      req.manager === 'pip' ? await this.pythonOf(bot.id) : undefined,
+    );
     if (!vet.ok) {
       await this.record(bot.id, {
         ...base,
@@ -446,7 +514,7 @@ export class EquipmentService {
     if (!passed) {
       return {
         ok: false,
-        text: `${req.name} is installed, but your test failed (exit ${test.exitCode}):\n${tail(test.output)}\nFix the test or the setup, or take another package.`,
+        text: `${req.name} is installed, but your test failed (exit ${test.exitCode}):\n${tail(test.output)}\nFix the test or the setup, or take another package.${req.manager === 'conda' ? ` A Python library from conda belongs to conda's own Python: ${CONDA}/bin/python3.` : ''}`,
       };
     }
     return {
@@ -455,17 +523,30 @@ export class EquipmentService {
     };
   }
 
+  /** The Python on a bot's computer; undefined when it does not say. */
+  private async pythonOf(botId: string): Promise<string | undefined> {
+    const out = await this.deps.computers?.exec(
+      botId,
+      'python3 -c "import sys; print(\'.\'.join(map(str, sys.version_info[:3])))"',
+      30,
+      false,
+    );
+    return /^\d+\.\d+\.\d+$/.exec(out?.output.trim() ?? '')?.[0];
+  }
+
   /**
    * A command a bot runs on its computer installs from PyPI or npm: each package must pass the
    * same check as equip. The Ubuntu archive and conda-forge are the distributions' own.
    * Returns why the command may not run, or null.
    */
-  async refuseInstalls(command: string): Promise<string | null> {
+  async refuseInstalls(command: string, botId?: string): Promise<string | null> {
     const found = registryInstalls(command);
     if (found.length === 0) return null;
+    const python =
+      botId && found.some((f) => f.manager === 'pip') ? await this.pythonOf(botId) : undefined;
     const refused: string[] = [];
     for (const f of found.slice(0, 12)) {
-      const vet = await vetPackage(f.manager, f.name, this.deps.fetchImpl);
+      const vet = await vetPackage(f.manager, f.name, this.deps.fetchImpl, Date.now(), python);
       if (!vet.ok) refused.push(`${f.name}: ${vet.reasons.join('; ')}`);
     }
     return refused.length

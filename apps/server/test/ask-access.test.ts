@@ -12,6 +12,8 @@ const setup = () => {
         return { id: messages.length, ...m };
       },
       messages: async () => messages,
+      cards: async (_c: string, ...kinds: string[]) =>
+        messages.filter((m) => kinds.includes(m.card?.kind ?? '')),
     },
     computers: { allowed: async () => [] as string[] },
   } as unknown as ToolDeps;

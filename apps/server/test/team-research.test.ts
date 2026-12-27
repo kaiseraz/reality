@@ -138,6 +138,10 @@ describe('a team that builds researches first', () => {
       store: {
         add: async (_c: string, m: { card: { members?: TeamMember[] } }) => void cards.push(m.card),
         messages: async () => messages,
+        cards: async (_c: string, ...kinds: string[]) =>
+          (messages as { card?: { kind: string } }[]).filter((m) =>
+            kinds.includes(m.card?.kind ?? ''),
+          ),
       },
       computers: {} as BotComputers,
       research: async () => state,

@@ -17,12 +17,19 @@ describe.skipIf(!enabled)('bot computer (docker, network)', () => {
 
   beforeAll(async () => {
     await resetTestDatabase();
-    rt = await createRuntime(loadConfig({ AUTH: 'off', DATABASE_URL: TEST_DATABASE_URL }), {
-      planner: new RuleBasedPlanner(),
-      analyst: null,
-      chatModel: null,
-      log: { error: () => {} },
-    });
+    rt = await createRuntime(
+      loadConfig({
+        AUTH: 'off',
+        DATABASE_URL: TEST_DATABASE_URL,
+        ...(process.env.COMPUTER_IMAGE ? { COMPUTER_IMAGE: process.env.COMPUTER_IMAGE } : {}),
+      }),
+      {
+        planner: new RuleBasedPlanner(),
+        analyst: null,
+        chatModel: null,
+        log: { error: () => {} },
+      },
+    );
     botId = (await rt.bots.create({ name: 'Volt', role: 'engineer' }, null)).id;
   }, 120_000);
   afterAll(async () => {
@@ -37,11 +44,41 @@ describe.skipIf(!enabled)('bot computer (docker, network)', () => {
     expect(out).toMatchObject({ exitCode: 0 });
     expect(out.output).toContain('gem');
     await pc.writeFile(botId, 'project/plan.md', '# Plan');
+    // What it wrote beside the workspace, and what it fetched, is there after a pause as well.
+    await pc.writeFile(botId, '~/tools/twice.py', 'print(21 * 2)');
+    await pc.exec(
+      botId,
+      'mkdir -p ~/library ~/own && echo read > ~/library/a.txt && echo x > ~/own/b',
+    );
+    const got = await pc.exec(botId, 'npm install -g --no-fund --no-audit fraction.js@5.3.4', 120);
+    expect(got.exitCode, got.output).toBe(0);
     await pc.stop(botId);
+    const back = await pc.exec(
+      botId,
+      `cat ~/library/a.txt ~/own/b; python3 ~/tools/twice.py; node -e "console.log(!!require('fraction.js'))"`,
+    );
+    expect(back.output).toMatch(/read\s+x\s+42\s+true/);
     const again = await pc.exec(botId, 'cat note.txt project/plan.md');
     expect(again.output).toContain('kept');
     expect(again.output).toContain('# Plan');
   }, 300_000);
+
+  it('runs a command as it is written, comments, lines and all', async () => {
+    const pc = rt.computers;
+    if (!pc) throw new Error('computers are off');
+    const run = async (c: string) => {
+      const r = await pc.exec(botId, c, 20);
+      return [r.exitCode, r.output.trim()];
+    };
+    expect(await run('# first look\necho hi')).toEqual([0, 'hi']);
+    expect(await run('cd /tmp;\npwd')).toEqual([0, '/tmp']);
+    expect(await run('sleep 0.1 &\necho on')).toEqual([0, 'on']);
+    expect(await run("python3 - <<'E'\nfor i in range(2):\n    print(i)\n\nprint('x')\nE")).toEqual(
+      [0, '0\n1\nx'],
+    );
+    expect(await run('echo no; exit 3')).toEqual([3, 'no']);
+    expect(await run('echo "ä ö"')).toEqual([0, 'ä ö']);
+  }, 120_000);
 
   it('reaches the internet only for allowed domains', async () => {
     const pc = rt.computers;

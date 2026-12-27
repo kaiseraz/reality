@@ -56,7 +56,7 @@ class Sheet:
 class BuildPlan:
     def __init__(self, bench, id: str = "buildplan", *, title: str, number: str = "", assembly: dict | None = None,
                  description: str = "", drawn_by: str = "provebench", sheet: str = "A3", drawings: bool = True,
-                 filename: str = "buildplan"):
+                 filename: str = "buildplan", joints: list[dict] | None = None):
         if not bench.parts:
             raise ValueError("The build plan needs parts on the bench.")
         self.bench, self.id, self.title = bench, id, title
@@ -68,6 +68,9 @@ class BuildPlan:
         self.sheet_name = sheet
         self.with_drawings = drawings
         self.filename = filename
+        # How parts are fastened to each other: [{"between": [[part ids], [part ids]], "text": "4 × M3"}].
+        # A step names what joins its parts to those already there.
+        self.joints = joints or []
         bb = _bbox_all([p.shape for p in bench.parts.values()])
         self.center = (bb[0] + bb[1]) / 2
 
@@ -476,6 +479,25 @@ class BuildPlan:
                 before += ids
         return before, new, moving
 
+    def _joined(self, step, before) -> list[str]:
+        """What fastens the parts of a step to each other and to what is there already."""
+        old = set(before)
+        unit = {}  # parts that come as one thing: a sub-assembly was fastened together before
+        for c in step.get("joins") or []:
+            inside = set(self.bench.subtree(c))
+            unit |= {p.id: c for p in self.bench.parts.values() if p.group in inside}
+        here = old | set(step["parts"]) | set(unit)
+        out = []
+        for j in self.joints:
+            a, b = ([p for p in side if p in here] for side in j["between"])
+            if not a or not b or all(p in old and p not in unit for p in a + b):
+                continue
+            if len({unit.get(p) for p in a + b}) == 1 and a[0] in unit:
+                continue
+            if j["text"] not in out:
+                out.append(j["text"])
+        return out
+
     def _step(self, step, steps, item, rows) -> Sheet:
         b = self.bench
         if "group" in step:
@@ -592,9 +614,25 @@ class BuildPlan:
                 n_parts = sum(1 for p in parts.values() if p.group in inside)
                 t.text(x + 2, yy, f"{_short(gc['name'], 34)} ({n_parts} parts)", 2.8)
                 yy += 5.5
+        how = self._joined(step, before)
+        if how:
+            yy += 2
+            t.text(x, yy, "FASTENED BY", 2.2, color="#444")
+            yy += 5
+            for k, text in enumerate(how):
+                lines = _wrap(text, x1 - x - 4, 2.6, 2)
+                if yy + 4.2 * len(lines) > y1 - 24:
+                    t.text(x + 2, yy, f"… and {len(how) - k} more", 2.6, color="#333")
+                    yy += 4.2
+                    break
+                for line in lines:
+                    t.text(x + 2, yy, line, 2.6)
+                    yy += 4.2
         yy += 4
         notes = ["Fit each part along its arrow into place.",
-                 "Thin lines: assembled in earlier steps." if before else "This is the first step.",
+                 "Thin lines: assembled in earlier steps." if before else
+                 "Put together in earlier steps, joined here." if step.get("joins") else
+                 "This is the first step." if step["n"] == 1 else "A new sub-assembly starts here.",
                  f"Drawing of each part: {self.number}-<item>."]
         for note in notes:
             for line in _wrap(note, x1 - x - 2, 2.6, 2):

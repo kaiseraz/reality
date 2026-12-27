@@ -642,7 +642,10 @@ def build(sketch: dict, real: dict | None = None) -> Bench:
             look = {"color": WHITE}
             if sid in real:
                 shape = real[sid].moved(_location(places[k - 1]))
-                look = {"material": s["material"] if s.get("material") in MATERIALS else "generic"}
+                known = s.get("material") in MATERIALS
+                look = {"material": s["material"] if known else "generic", "made_of": "" if known else str(s.get("material") or "")}
+                if s.get("density_g_cm3") is not None or not known:
+                    look["density"] = density_of(s)
             b.add(f"{sid}-{k}" if many else sid, shape, name=f'{s.get("name") or sid}{f" {k}" if many else ""}',
                   group=s.get("in") or top, description=str(s.get("job") or ""), **look)
     parts_of = {sid: ([f"{sid}-{k + 1}" for k in range(len(x))] if len(x) > 1 else [sid]) for sid, x in solids.items()}

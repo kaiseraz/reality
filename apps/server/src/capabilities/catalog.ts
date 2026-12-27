@@ -200,7 +200,7 @@ export function classifyLicense(text: string): LicenseClass {
 const COMPATIBLE_WHEEL =
   /(-cp312-cp312-manylinux[^ ]*x86_64|-py3-none-any|-py2\.py3-none-any|-cp312-abi3-manylinux[^ ]*x86_64)\.whl$/;
 
-interface PyPiJson {
+export interface PyPiJson {
   info: {
     version: string;
     license?: string | null;
@@ -211,7 +211,10 @@ interface PyPiJson {
     summary?: string | null;
   };
   urls: { filename: string; packagetype: string; upload_time_iso_8601?: string }[];
-  releases?: Record<string, { upload_time_iso_8601?: string }[]>;
+  releases?: Record<
+    string,
+    { upload_time_iso_8601?: string; requires_python?: string | null; yanked?: boolean }[]
+  >;
 }
 
 export function factsFromPyPi(pkg: string, json: PyPiJson): PackageFacts {

@@ -60,7 +60,7 @@ class Assembly:
         per: dict[str, dict] = {}
         missing = []
         for p in parts:
-            d = M.material(p.material).density_g_cm3
+            d = p.density_g_cm3
             if d <= 0:
                 missing.append(p.id)
                 continue
@@ -70,9 +70,10 @@ class Assembly:
             place = lambda c, at=at: at[:3, :3] @ c + at[:3, 3]  # noqa: E731
             per[p.id] = {"m": V / 1000 * d, "mm": Vm / 1000 * d, "c": place(kind.center), "cm": place(cm), "group": p.group}
             # Same kind of part: same name stem and material, volume within 0.5 %.
-            key = next((k for k in rows if k[0] == _stem(p.name) and k[1] == p.material and abs(V - k[2]) < 5e-3 * k[2]),
-                       (_stem(p.name), p.material, V))
-            r = rows.setdefault(key, {"name": _stem(p.name), "material": M.material(p.material).name,
+            what = f"{p.material_name} {d:g}"
+            key = next((k for k in rows if k[0] == _stem(p.name) and k[1] == what and abs(V - k[2]) < 5e-3 * k[2]),
+                       (_stem(p.name), what, V))
+            r = rows.setdefault(key, {"name": _stem(p.name), "material": p.material_name,
                                       "masses": [], "qty": 0, "parts": [], "group": p.group})
             r["qty"] += 1
             r["masses"].append(V / 1000 * d)

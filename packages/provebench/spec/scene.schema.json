@@ -137,6 +137,15 @@
           "material": {
             "type": "string"
           },
+          "density_g_cm3": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "Its own density, where no material of the table describes it (a bought part, a board with its components)."
+          },
+          "made_of": {
+            "type": "string",
+            "description": "What the parts list calls the material, when it is none of the table."
+          },
           "color": {
             "type": "string"
           },

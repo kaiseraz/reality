@@ -47,6 +47,7 @@ function BriefView({ brief }: { brief: Brief }) {
       <dl className="team-terms">
         <dt>Done when</dt>
         <dd>
+          {brief.done.length === 0 && 'Every job passed its own check'}
           <ul className="plain">
             {brief.done.map((c) => (
               <li key={c.field}>

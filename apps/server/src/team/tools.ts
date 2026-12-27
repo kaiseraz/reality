@@ -186,7 +186,8 @@ export const LEAD_TOOLS: ToolSpec[] = [
               domains: {
                 type: 'array',
                 items: { type: 'string' },
-                description: 'Web domains its computer needs, e.g. pypi.org',
+                description:
+                  'Web sites it will read or fetch from, e.g. wikipedia.org, nasa.gov, a maker of the parts. Name all you can think of: they are allowed with this one card, and each one missing asks the person again.',
               },
               setup: {
                 type: 'string',
@@ -221,7 +222,7 @@ export const LEAD_TOOLS: ToolSpec[] = [
               type: 'array',
               maxItems: 10,
               description:
-                'When it is done: each a value a checked lab task reports, with the range it must reach (stability_cal min 1 max 2; apogee_m target 800 tolerancePercent 10). These are what the team is judged by.',
+                'When it is done: each a value a checked lab task reports, with the range it must reach (stability_cal min 1 max 2; apogee_m target 800 tolerancePercent 10). These are what the team is judged by. Give [] when nothing here is measured in the lab (software, a text, a calculation): then the check of each contract decides, so make those checks strict.',
               items: obj(
                 {
                   field: {
@@ -459,7 +460,7 @@ export async function teamTool(
         // The person is here: nobody builds before the brief says what it is for and when it is
         // done. In a mission the person is away and its criteria are the brief.
         // The one the person confirmed with the researchers holds for those who build as well.
-        const hired = (await deps.store.messages(chat.id)).findLast(
+        const hired = (await deps.store.cards(chat.id, 'team')).findLast(
           (m) => m.card?.kind === 'team' && m.card.status === 'hired',
         )?.card;
         const agreed =
@@ -476,9 +477,21 @@ export async function teamTool(
             isError: true,
           };
         }
+        // What the lab can measure is judged by its numbers; only other work goes without.
+        if (
+          brief &&
+          !brief.data.done.length &&
+          (beforeSketch ||
+            parsed.data.members.some((m) => m.check.type === 'part' || m.check.type === 'task'))
+        ) {
+          return {
+            text: 'The brief names nothing under done, but this work is measured in the lab. Say when it is done: values a checked lab task reports, with min, max or target.',
+            isError: true,
+          };
+        }
         if (!brief && !ctx.away) {
           return {
-            text: 'First the project brief. Ask the person what is theirs to decide (ask_user: what it is for, how big or how good, limits such as budget or rules), then propose the team again with brief: purpose, done (values a checked lab task reports, with their ranges), limits and your assumptions.',
+            text: 'First the project brief. Ask the person what is theirs to decide (ask_user: what it is for, how big or how good, limits such as budget or rules), then propose the team again with brief: purpose, done (values a checked lab task reports, with their ranges; [] when nothing here is measured in the lab), limits and your assumptions.',
             isError: true,
           };
         }
@@ -540,7 +553,7 @@ export async function teamTool(
         const members = await forgeTeam(deps, chat.ownerId, parsed.data.goal, sketched, roster);
         // A new proposal replaces one still open: two Hire buttons, one of them half a team,
         // left the person to guess which was meant.
-        for (const m of await deps.store.messages(chat.id)) {
+        for (const m of await deps.store.cards(chat.id, 'team')) {
           if (m.card?.kind === 'team' && m.card.status === 'open') {
             await deps.store.setCard(m.id, { ...m.card, status: 'declined' });
           }
@@ -573,7 +586,7 @@ export async function teamTool(
         const roster = await deps.team.roster(chat.ownerId);
         const skills = await deps.team.skills(chat.ownerId);
         const name = (id: string) => roster.find((b) => b.id === id)?.name ?? id;
-        const brief = hiredBrief(await deps.store.messages(chat.id));
+        const brief = hiredBrief(await deps.store.cards(chat.id, 'team'));
         const evidence = brief && deps.evidence ? await deps.evidence(chat.id).catch(() => []) : [];
         return {
           text: [

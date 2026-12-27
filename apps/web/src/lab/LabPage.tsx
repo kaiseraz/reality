@@ -92,9 +92,19 @@ const GROUP_OF_DOMAIN: Partial<Record<LabCard['domain'], (typeof GROUPS)[number]
 /** Where an example's files are served, one by one. */
 const exampleSrc = (e: LabExample) => `/api/lab/examples/${e.id}/`;
 
+/** What a run was about: the file it was given. Sixteen runs of one chat are told apart by it. */
+export function runSubject(card: LabCard): string {
+  const { path, name } = (card.params ?? {}) as { path?: unknown; name?: unknown };
+  const file = [path, name].find((x) => typeof x === 'string' && x.trim() !== '');
+  return typeof file === 'string'
+    ? (file.split(/[\\/]/).at(-1) ?? '').replace(/\.[a-z0-9_]{1,10}$/i, '').replace(/_/g, ' ')
+    : '';
+}
+
 function ofBench(b: LabBench): LabItem {
   const { card } = b;
   const generic = card !== undefined && card.engine !== 'board_file';
+  const subject = card && generic ? runSubject(card) : '';
   const state = card && card.verified === null ? 'unchecked' : benchState(b);
   return {
     key: b.taskId,
@@ -107,10 +117,13 @@ function ofBench(b: LabBench): LabItem {
           ? 'Rockets and engines'
           : 'Parts and assemblies',
     // A result's own title is generic (Printed circuit board): its chat says which.
-    title: generic ? b.chatTitle : b.title,
-    detail: [generic ? b.title : b.chatTitle, b.botName ?? 'Bot', relativeTime(b.createdAt)].join(
-      ' · ',
-    ),
+    title: subject || (generic ? b.chatTitle : b.title),
+    detail: [
+      generic ? b.title : b.chatTitle,
+      ...(subject ? [b.chatTitle] : []),
+      b.botName ?? 'Bot',
+      relativeTime(b.createdAt),
+    ].join(' · '),
     state,
     stateLabel: card
       ? card.verified

@@ -39,6 +39,8 @@ export interface Contract {
   boardTaskId: number | null;
   /** Teammates (bot ids) whose contracts this work builds on: it starts once theirs are met. */
   after: string[];
+  /** When it was met, failed or released; null while it is open. */
+  closedAt?: string | null;
 }
 
 interface ContractRow {
@@ -54,6 +56,7 @@ interface ContractRow {
   card_message_id: string | null;
   board_task_id: number | null;
   after_bots: string[] | null;
+  closed_at: Date | null;
 }
 
 const toContract = (r: ContractRow): Contract => ({
@@ -66,6 +69,7 @@ const toContract = (r: ContractRow): Contract => ({
   deadline: r.deadline.toISOString(),
   status: r.status,
   evidence: r.evidence,
+  closedAt: r.closed_at?.toISOString() ?? null,
   cardMessageId: r.card_message_id === null ? null : Number(r.card_message_id),
   boardTaskId: r.board_task_id,
   after: r.after_bots ?? [],
@@ -409,7 +413,7 @@ export class TeamService {
     if (c?.status === 'met') return 'done';
     if (c?.status === 'active' || c?.status === 'review') return 'open';
     // Asked for and turned down: the person's word stands.
-    const card = (await this.deps.store.messages(chatId)).findLast((m) => m.card?.kind === 'team');
+    const card = (await this.deps.store.cards(chatId, 'team')).at(-1);
     if (card?.card?.kind === 'team' && card.card.status === 'declined')
       if (card.card.members.every((m) => m.role === 'researcher')) return 'declined';
     return c ? 'failed' : 'none';
@@ -513,6 +517,9 @@ export class TeamService {
     return out;
   }
 
+  /** When a contract that waited for others was told to start. */
+  private readonly started = new Map<string, number>();
+
   /**
    * Who takes over now that this contract is met: teammates whose work builds on it (once
    * nothing else they wait for is open) start on the real result, and the team's reviewer
@@ -532,6 +539,9 @@ export class TeamService {
             ? await this.deps.library.share(c.botId, x.botId).catch(() => 0)
             : 0;
         if ((await this.waitingOn(x)).length) continue;
+        // Two that finish in the same moment both find nobody left to wait for: one says so.
+        if (Date.now() - (this.started.get(x.id) ?? 0) < 60_000) continue;
+        this.started.set(x.id, Date.now());
         if (author.role === 'researcher') {
           if (researchOf(x.deliverable)?.kind === 'dossier') {
             out.push({
@@ -778,13 +788,36 @@ export class TeamService {
     await this.deps.store.setCard(c.cardMessageId, { ...m.card, status, evidence });
   }
 
-  /** Contracts past their deadline fail; returns the chats that changed. */
-  async expire(): Promise<string[]> {
+  /**
+   * Contracts past their deadline fail; returns the chats that changed. `held` says that its time
+   * ran while the specialist could do nothing about it: a lab run still computing, a question the
+   * person has not answered, a colleague it builds on. Such a contract gets its time again, for a
+   * day at most where only a run holds it.
+   */
+  async expire(
+    held: (c: Contract) => Promise<'person' | 'run' | false> = async () => false,
+  ): Promise<string[]> {
     const { rows } = await this.pool.query<ContractRow>(
       `SELECT * FROM bot_contracts WHERE status = 'active' AND deadline < now()`,
     );
-    for (const r of rows) await this.close(toContract(r), 'failed', 'out of time');
-    return [...new Set(rows.map((r) => r.chat_id))];
+    const changed = new Set<string>();
+    for (const r of rows) {
+      const c = toContract(r);
+      const by = (await this.waitingOn(c)).length ? 'person' : await held(c);
+      if (by) {
+        const { rowCount } = await this.pool.query(
+          `UPDATE bot_contracts
+              SET deadline = now() + least(greatest(deadline - created_at, interval '10 minutes'), interval '2 hours')
+            WHERE id = $1 AND status = 'active'
+              AND ($2 = 'person' OR created_at > now() - interval '1 day')`,
+          [c.id, by],
+        );
+        if (rowCount) continue;
+      }
+      await this.close(c, 'failed', 'out of time');
+      changed.add(r.chat_id);
+    }
+    return [...changed];
   }
 
   /** The lead lets a specialist go: it rests, keeps its record, and leaves the chat. */

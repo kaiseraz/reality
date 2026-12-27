@@ -218,6 +218,32 @@ describe.skipIf(!hasImage)('structural FEM (database, FreeCAD image)', () => {
     expect(facts.shapes).toEqual([shapeKey(step)]);
   }, 600_000);
 
+  it('puts all of a force on a small round face, which the mesh sees as a polygon', async () => {
+    const make = [
+      'import sys',
+      'sys.path[:0] = ["/usr/lib/freecad-python3/lib"]',
+      'import FreeCAD, Part',
+      'b = Part.makeCylinder(20, 6).fuse(Part.makeCylinder(2, 20, FreeCAD.Vector(0, 0, 6)))',
+      'b.exportStep("/tmp/b.step")',
+      'sys.stdout.write(open("/tmp/b.step").read())',
+    ].join('\n');
+    const text = execFileSync('docker', ['run', '--rm', '-i', FEM_IMAGE, 'python3', '-'], {
+      input: make,
+      encoding: 'utf8',
+      maxBuffer: 50 * 1024 * 1024,
+    });
+    const { s, sim, checks } = await solve({
+      shape: 'part',
+      geometry: { format: 'step', text: text.slice(text.indexOf('ISO-10303-21')), source: 'pin' },
+      material: 'aluminium_6061_t6',
+      fixed: [{ axis: 'z', at: 'min' }],
+      loads: [{ on: { axis: 'z', at: 'max' }, force_N: 15, direction: [0, 0, -1] }],
+    });
+    expect(sim?.status, sim?.detail).toBe('done');
+    expect(Number(s.reaction_N)).toBeCloseTo(15, 2);
+    expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
+  }, 600_000);
+
   it('computes a thin turned strut with a closed hollow, whose bent elements turned inside out', async () => {
     const make = [
       'import sys',

@@ -44,6 +44,7 @@ import {
   normalizeDomain,
   type BotComputers,
 } from '../computer/computers.ts';
+import { hitsText, SearchLine, searchCommand } from '../computer/web-search.ts';
 import {
   buildInputCommand,
   describeInput,
@@ -63,6 +64,9 @@ import { alreadyShown, desktopReady, LabDesktop, KICAD_MENUS_BACK } from '../lab
 import type { TeamSheet } from '../team/sheet.ts';
 import type { ToolSpec } from './model.ts';
 import type { Chat, ChatStore } from './store.ts';
+
+/** The searches of every bot go through one line. */
+const searchLine = new SearchLine();
 
 /** KiCad's and FreeCAD's windows take --version for a file to open, and say so in a dialog. */
 const OPENS_A_DIALOG =
@@ -480,6 +484,12 @@ export const TOOLS: ToolSpec[] = [
       'path',
       'content',
     ]),
+  },
+  {
+    name: 'search_web',
+    description:
+      'Searches the web from your computer and returns titles, addresses and a line of each page, with which of the sites your computer may already open. Use it to find real designs, data sheets, standards, prices and manuals; then open the best pages (computer_browse) and keep what the work stands on (study). Other search engines are not open.',
+    input_schema: obj({ query: { type: 'string' } }, ['query']),
   },
   {
     name: 'computer_browse',
@@ -1037,6 +1047,7 @@ export const TOOL_PRESENCE: Record<string, ['working' | 'searching' | 'reading',
   computer_run: ['working', 'works on its computer'],
   computer_read: ['reading', 'reads a file on its computer'],
   computer_write: ['working', 'writes a file on its computer'],
+  search_web: ['searching', 'searches the web'],
   computer_browse: ['searching', 'browses the web'],
   computer_open: ['working', 'opens it on its desktop'],
   open_lab_result: ['working', 'shows the result on its desktop'],
@@ -1816,7 +1827,7 @@ export async function runTool(
       let seenAs: string;
       try {
         const inputs: RunInput[] = [];
-        const messages = wanted.length ? await deps.store.messages(chat.id) : [];
+        const messages = wanted.length ? await deps.store.cards(chat.id, 'file') : [];
         for (const want of wanted) {
           const safe = (want.split('/').pop() ?? 'file').replace(/[^A-Za-z0-9._+-]+/g, '_');
           const name = /^[A-Za-z0-9]/.test(safe) ? safe : `file-${safe}`;
@@ -2014,7 +2025,7 @@ export async function runTool(
         if (!html.trim()) return { text: 'Give html or a path.', isError: true };
         data = Buffer.from(html);
       }
-      const earlier = (await deps.store.messages(chat.id)).filter(
+      const earlier = (await deps.store.cards(chat.id, 'visual')).filter(
         (m) => m.card?.kind === 'visual' && m.card.title === title,
       ).length;
       const tmp = await mkdtemp(join(tmpdir(), 'reality-visual-'));
@@ -2131,7 +2142,7 @@ export async function runTool(
             };
           }
           // What comes from PyPI or npm passes the same check as equip, however it is installed.
-          const refused = await deps.equipment?.refuseInstalls(command);
+          const refused = await deps.equipment?.refuseInstalls(command, bot.id);
           if (refused) return { text: refused, isError: true };
           const out = await pc.exec(bot.id, command, timeout);
           const status = out.exitCode === 0 ? 'succeeded' : 'failed';
@@ -2155,7 +2166,7 @@ ${out.output.slice(-8000) || '(no output)'}${blocked}`,
         }
         if (name === 'take_file') {
           const wanted = str(input.name, 200).trim();
-          const shared = (await deps.store.messages(chat.id)).flatMap((m) =>
+          const shared = (await deps.store.cards(chat.id, 'file')).flatMap((m) =>
             m.card?.kind === 'file' && m.card.name === wanted ? [m.card] : [],
           );
           const file = shared.at(-1);
@@ -2274,6 +2285,31 @@ ${page.text.slice(0, 20_000)}${
       }
     }
 
+    case 'search_web': {
+      const pc = deps.computers;
+      if (!pc) return { text: 'Your computer is not available here.', isError: true };
+      const query = str(input.query, 300).trim();
+      if (!query) return { text: 'Say what to search for.', isError: true };
+      try {
+        const { hits, none } = await searchLine.ask(
+          query,
+          async () =>
+            (await pc.exec(bot.id, searchCommand(query), 45, `Searches the web: ${query}`)).output,
+        );
+        if (hits.length) return { text: hitsText(query, hits, await pc.allowed(bot.id)) };
+        // Nothing found and "not now" look alike to a bot, which then reports that nothing exists.
+        return {
+          text: none
+            ? `Nothing found for "${query}". Search again with fewer or other words, in English too.`
+            : `The search engine did not answer with results. That says nothing about "${query}": try again in a minute, use search_literature, or open a page you know.`,
+          isError: !none,
+        };
+      } catch (err) {
+        if (err instanceof ComputerError) return { text: err.message, isError: true };
+        throw err;
+      }
+    }
+
     case 'ask_access': {
       const domain = normalizeDomain(str(input.domain, 300));
       if (!domain) return { text: 'Give a plain domain name, like pypi.org.', isError: true };
@@ -2298,7 +2334,7 @@ ${page.text.slice(0, 20_000)}${
         return { text: `${domain} is now allowed for your computer. Keep working.` };
       }
       // Asked once: a second card for the same domain (seen: two within fifteen seconds) is noise.
-      const asked = (await deps.store.messages(chat.id)).some(
+      const asked = (await deps.store.cards(chat.id, 'access')).some(
         (m) => m.card?.kind === 'access' && m.card.status === 'open' && m.card.domain === domain,
       );
       if (!asked) {

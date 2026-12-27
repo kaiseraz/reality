@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LabBench, LabCard, LabExample, LabExperiment, LabPrograms } from '@reality/schemas';
-import { fileSize, labGroups, orderedFiles, runVerdict } from './LabPage.tsx';
+import { fileSize, labGroups, orderedFiles, runVerdict, runSubject } from './LabPage.tsx';
 import { plain, standing } from './Programs.tsx';
 
 describe('lab downloads', () => {
@@ -50,6 +50,28 @@ describe('the lab list', () => {
     example('LR-1', 'Rockets and engines'),
     example('Module', 'Circuits and boards'),
   ];
+
+  it('names a run after the part it was about', () => {
+    const run = (path: string) => ({ params: { path } }) as unknown as LabCard;
+    expect(runSubject(run('~/workspace/parts/fairing_a.step'))).toBe('fairing a');
+    expect(runSubject({ params: {} } as LabCard)).toBe('');
+    const [group] = labGroups(
+      [
+        {
+          ...board('x', '2026-12-02T00:00:00Z', true),
+          title: 'Structural FEM',
+          card: {
+            ...run('~/parts/leg.step'),
+            engine: 'structural_fem',
+            domain: 'mechanics',
+          } as LabCard,
+        },
+      ],
+      [],
+    );
+    expect(group?.own[0]?.title).toBe('leg');
+    expect(group?.own[0]?.detail).toContain('Structural FEM · Board x');
+  });
 
   it('is one list by subject: own work first, newest on top, the examples with it', () => {
     const groups = labGroups(

@@ -1,0 +1,300 @@
+{
+  "title": "Quadrocopter 340",
+  "description": "Kleiner Quadrocopter zum Selbstbauen, Rahmen gedruckt, Antrieb gekauft",
+  "limits": {
+    "mass_g": 750,
+    "size_mm": [330, 330, 90]
+  },
+  "slots": [
+    {
+      "id": "hub",
+      "name": "Grundplatte",
+      "shape": {
+        "type": "plate",
+        "d": 92,
+        "h": 4
+      },
+      "at": [0, 0, 0],
+      "max_mass_g": 40,
+      "builder": "Finn",
+      "material": "pla",
+      "job": "hält Arme und Akku",
+      "proofs": [
+        {
+          "id": "strong",
+          "what": "bricht nicht beim Landen",
+          "field": "safety_factor",
+          "min": 2
+        }
+      ]
+    },
+    {
+      "id": "arm",
+      "name": "Arm",
+      "shape": {
+        "type": "box",
+        "size": [115, 16, 8]
+      },
+      "at": [77.5, 0, 4],
+      "max_mass_g": 20,
+      "builder": "Finn",
+      "material": "pla",
+      "job": "trägt einen Motor",
+      "ring": {
+        "n": 4,
+        "start": 45
+      },
+      "proofs": [
+        {
+          "id": "strong",
+          "what": "bricht nicht beim Landen",
+          "field": "safety_factor",
+          "min": 2
+        }
+      ]
+    },
+    {
+      "id": "top",
+      "name": "Deckplatte",
+      "shape": {
+        "type": "plate",
+        "d": 92,
+        "h": 3,
+        "add": [
+          {
+            "type": "cylinder",
+            "d": 7,
+            "h": 5,
+            "at": [-15.25, -15.25, 3]
+          },
+          {
+            "type": "cylinder",
+            "d": 7,
+            "h": 5,
+            "at": [-15.25, 15.25, 3]
+          },
+          {
+            "type": "cylinder",
+            "d": 7,
+            "h": 5,
+            "at": [15.25, -15.25, 3]
+          },
+          {
+            "type": "cylinder",
+            "d": 7,
+            "h": 5,
+            "at": [15.25, 15.25, 3]
+          }
+        ]
+      },
+      "at": [0, 0, 12],
+      "max_mass_g": 35,
+      "builder": "Finn",
+      "material": "pla",
+      "job": "klemmt die Arme, trägt die Steuerung",
+      "proofs": [
+        {
+          "id": "strong",
+          "what": "bricht nicht beim Landen",
+          "field": "safety_factor",
+          "min": 2
+        }
+      ]
+    },
+    {
+      "id": "motor",
+      "name": "Motor 2306",
+      "shape": {
+        "type": "cylinder",
+        "d": 28,
+        "h": 20,
+        "add": [
+          {
+            "type": "cylinder",
+            "d": 5,
+            "h": 10,
+            "at": [0, 0, 20]
+          }
+        ]
+      },
+      "at": [120, 0, 12],
+      "max_mass_g": 36,
+      "builder": "Gia",
+      "density_g_cm3": 2.7,
+      "material": "Kaufteil, bürstenloser Motor",
+      "job": "dreht den Propeller",
+      "ring": {
+        "n": 4,
+        "start": 45
+      },
+      "fit_only": "Kaufteil, der Hersteller hat es geprüft"
+    },
+    {
+      "id": "prop",
+      "name": "Propeller 5 Zoll",
+      "shape": {
+        "type": "cylinder",
+        "d": 127,
+        "h": 7,
+        "bore": 5
+      },
+      "at": [120, 0, 33],
+      "max_mass_g": 6,
+      "builder": "Gia",
+      "material": "Kaufteil, Polycarbonat",
+      "density_g_cm3": 1.2,
+      "job": "hebt",
+      "ring": {
+        "n": 4,
+        "start": 45
+      },
+      "fit_only": "Kaufteil, der Hersteller hat es geprüft"
+    },
+    {
+      "id": "battery",
+      "name": "Akku 4S",
+      "shape": {
+        "type": "box",
+        "size": [75, 35, 28]
+      },
+      "at": [0, 0, -28],
+      "max_mass_g": 190,
+      "builder": "Gia",
+      "material": "Kaufteil, LiPo 1500 mAh",
+      "density_g_cm3": 2.4,
+      "job": "Strom",
+      "fit_only": "Kaufteil, der Hersteller hat es geprüft"
+    },
+    {
+      "id": "control",
+      "name": "Flugsteuerung",
+      "shape": {
+        "type": "box",
+        "size": [37, 37, 8]
+      },
+      "at": [0, 0, 20],
+      "max_mass_g": 15,
+      "builder": "Gia",
+      "material": "Kaufteil, Flugsteuerung 30,5 mm",
+      "density_g_cm3": 1.9,
+      "job": "hält die Lage",
+      "fit_only": "Kaufteil, der Hersteller hat es geprüft"
+    },
+    {
+      "id": "canopy",
+      "name": "Haube",
+      "shape": {
+        "type": "box",
+        "size": [60, 60, 34],
+        "wall": 2
+      },
+      "at": [0, 0, 49],
+      "max_mass_g": 28,
+      "builder": "Gia",
+      "axis": [0, 0, -1],
+      "material": "pla",
+      "job": "schützt die Steuerung",
+      "fit_only": "trägt nichts"
+    }
+  ],
+  "interfaces": [
+    {
+      "id": "arm_low",
+      "kind": "bolts",
+      "between": ["hub", "arm"],
+      "at": [0, 0, 4],
+      "points": [
+        [30, 0],
+        [40, 0]
+      ],
+      "size": "M3",
+      "ring": {
+        "n": 4,
+        "start": 45
+      },
+      "carries": "Schub und Landung"
+    },
+    {
+      "id": "arm_high",
+      "kind": "bolts",
+      "between": ["arm", "top"],
+      "at": [0, 0, 12],
+      "points": [
+        [30, 0],
+        [40, 0]
+      ],
+      "size": "M3",
+      "ring": {
+        "n": 4,
+        "start": 45
+      },
+      "carries": "Schub und Landung"
+    },
+    {
+      "id": "motor_foot",
+      "kind": "bolts",
+      "between": ["arm", "motor"],
+      "at": [0, 0, 12],
+      "points": [
+        [112, 0],
+        [128, 0]
+      ],
+      "size": "M3",
+      "ring": {
+        "n": 4,
+        "start": 45
+      },
+      "carries": "Schub"
+    },
+    {
+      "id": "shaft",
+      "kind": "fit",
+      "between": ["motor", "prop"],
+      "at": [120, 0, 36],
+      "d": 5,
+      "ring": {
+        "n": 4,
+        "start": 45
+      }
+    },
+    {
+      "id": "strap",
+      "kind": "glue",
+      "between": ["hub", "battery"],
+      "at": [0, 0, 0],
+      "points": [
+        [30, 12],
+        [-30, 12],
+        [30, -12],
+        [-30, -12]
+      ],
+      "name": "Klettband"
+    },
+    {
+      "id": "control_screws",
+      "kind": "bolts",
+      "between": ["top", "control"],
+      "at": [0, 0, 20],
+      "points": [
+        [15.25, 15.25],
+        [-15.25, 15.25],
+        [15.25, -15.25],
+        [-15.25, -15.25]
+      ],
+      "size": "M3"
+    },
+    {
+      "id": "canopy_edge",
+      "kind": "glue",
+      "between": ["top", "canopy"],
+      "at": [0, 0, 15],
+      "points": [
+        [29, 0],
+        [-29, 0],
+        [0, 29],
+        [0, -29]
+      ],
+      "name": "Klettband"
+    }
+  ]
+}

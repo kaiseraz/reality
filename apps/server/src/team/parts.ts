@@ -71,6 +71,8 @@ export interface PartCheck {
 /** What a checked run reports, and the parts it was made on (see run-shapes). */
 export type PartEvidence = Evidence & {
   shapes: string[];
+  /** Why the run counts for nothing: it did not finish, or Reality's own check of it failed. */
+  refused?: string;
   /** Numbers that stayed the same when the part was changed, with what stopped the script if it did. */
   typed?: Record<string, string>;
 };
@@ -93,7 +95,11 @@ export function judgeProofs(
     const want = `${p.field} ${expectedText(c.data)}`;
     const task = (claims[p.id] ?? '').trim().slice(0, 8).toLowerCase();
     if (task.length < 8) return { ...base, detail: `No run named for it. Needed: ${want}.` };
-    const runs = evidence.filter((e) => e.stepId.toLowerCase().startsWith(`${task}/`));
+    const named = evidence.filter((e) => e.stepId.toLowerCase().startsWith(`${task}/`));
+    const refused = named.find((e) => e.refused)?.refused;
+    if (refused)
+      return { ...base, task, detail: `Run ${task} does not count: ${refused} Needed: ${want}.` };
+    const runs = named;
     if (!runs.length)
       return {
         ...base,
@@ -162,4 +168,29 @@ export function reportText(checks: PartCheck[]): string {
     `${checks.length - bad.length} of ${checks.length} checks passed.`,
     ...bad.map((c) => `- ${c.title}: ${c.detail}`),
   ].join('\n');
+}
+
+/** Why a named run counts for nothing, in the words of what refused it. */
+export function refusedWhy(
+  task:
+    | {
+        status: string;
+        state?: {
+          verification?: { status: string; detail?: string }[];
+          stepResults?: { status: string; detail?: string }[];
+        } | null;
+      }
+    | undefined,
+): string {
+  if (!task) return 'it is not a run of this chat.';
+  if (task.status === 'failed' || task.status === 'cancelled') {
+    const at = task.state?.stepResults?.find((r) => r.status === 'failed')?.detail;
+    return at ? `it ended without a result (${at.slice(0, 400)}).` : `it was ${task.status}.`;
+  }
+  if (task.status !== 'completed')
+    return 'it is not finished yet. Wait for its result, then hand the part in.';
+  const failed = task.state?.verification?.find((c) => c.status === 'failed');
+  return failed
+    ? `Reality's own check of it failed (${(failed.detail ?? 'no reason given').slice(0, 400)}).`
+    : 'nothing checked it.';
 }

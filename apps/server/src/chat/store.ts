@@ -223,6 +223,72 @@ export class ChatStore {
     return rows.map(toMessage);
   }
 
+  /**
+   * What the person sees of a room: the newest messages, and of everything before them what was
+   * said, asked, agreed and made. A team of eight leaves hundreds of cards of commands and runs;
+   * those push the request itself out of a window that only counts.
+   */
+  async history(chatId: string): Promise<ChatMessage[]> {
+    const { rows } = await this.pool.query<MessageRow>(
+      `SELECT * FROM (
+         SELECT * FROM chat_messages
+          WHERE chat_id = $1
+            AND (role <> 'card' OR card->>'kind' <> ALL($2) OR card->>'status' = 'open'
+                 OR id >= coalesce((SELECT id FROM chat_messages WHERE chat_id = $1
+                                     ORDER BY id DESC OFFSET 199 LIMIT 1), 0))
+          ORDER BY id DESC LIMIT 1000) m
+        ORDER BY id`,
+      [chatId, ['code', 'plan', 'result', 'lab']],
+    );
+    return rows.map(toMessage);
+  }
+
+  /**
+   * What one bot reads of a room before its turn: the newest messages without the commands the
+   * others ran, and always what the person said. Counting every card, the room of a busy team
+   * showed a bot forty lines of its colleagues' terminals and neither the request nor its own
+   * results. `ownRunsOnly`: a specialist on a job of its own is not shown the others' lab runs.
+   */
+  async readBy(
+    chatId: string,
+    botId: string,
+    limit: number,
+    ownRunsOnly = false,
+  ): Promise<ChatMessage[]> {
+    const noise = ['code', 'plan', 'tools', ...(ownRunsOnly ? ['lab', 'result'] : [])];
+    const { rows } = await this.pool.query<MessageRow>(
+      `(SELECT * FROM chat_messages
+          WHERE chat_id = $1
+            AND (role <> 'card' OR bot_id IS NOT DISTINCT FROM $2 OR card->>'kind' <> ALL($4))
+          ORDER BY id DESC LIMIT $3)
+       UNION
+       (SELECT * FROM chat_messages WHERE chat_id = $1 AND role = 'user' ORDER BY id LIMIT 1)
+       UNION
+       (SELECT * FROM chat_messages WHERE chat_id = $1 AND role = 'user' ORDER BY id DESC LIMIT 8)
+       ORDER BY id`,
+      [chatId, botId, limit, noise],
+    );
+    return rows.map(toMessage);
+  }
+
+  /** Every card of these kinds in a room, oldest first, however much was written since. */
+  async cards(chatId: string, ...kinds: ChatCard['kind'][]): Promise<ChatMessage[]> {
+    const { rows } = await this.pool.query<MessageRow>(
+      `SELECT * FROM chat_messages WHERE chat_id = $1 AND card->>'kind' = ANY($2) ORDER BY id`,
+      [chatId, kinds],
+    );
+    return rows.map(toMessage);
+  }
+
+  /** The bots with a card the person has not answered yet, however long ago they asked. */
+  async openCardBots(chatId: string): Promise<Set<string | null>> {
+    const { rows } = await this.pool.query<{ bot_id: string | null }>(
+      `SELECT DISTINCT bot_id FROM chat_messages WHERE chat_id = $1 AND card->>'status' = 'open'`,
+      [chatId],
+    );
+    return new Set(rows.map((r) => r.bot_id));
+  }
+
   async message(id: number): Promise<(ChatMessage & { chatId: string }) | undefined> {
     const { rows } = await this.pool.query<MessageRow & { chat_id: string }>(
       'SELECT * FROM chat_messages WHERE id = $1',

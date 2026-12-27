@@ -86,9 +86,18 @@ export interface SketchVersion {
 export const SKETCH_FILES = ['scene.json', 'checks.json', 'model.glb', 'model.step'];
 /** A part that was handed in from elsewhere, moved to where it belongs in its slot. */
 const PLACED = 'placed.step';
+/** What the person gets once all of it is real, in the order it is handed over. */
+export const PACKAGE_FILES = ['buildplan.pdf', 'parts-list.csv', 'model.step', 'parts.zip'];
 /** How many drawn versions stay on disk; what the older ones said stays in the database. */
 const KEEP = 12;
 const LIMITS = { timeoutMs: 280_000, memoryMb: 3072, cpus: 2 };
+/** A drawing of every part and a sheet for every step take longer than a look at the sketch. */
+const PACKAGE_LIMITS = {
+  ...LIMITS,
+  timeoutMs: 900_000,
+  tmpMb: 1024,
+  maxOutputBytes: 200 * 1024 * 1024,
+};
 const MAX_JSON = 400_000;
 const ID = /^[a-z0-9][a-z0-9_-]{0,59}$/;
 
@@ -98,6 +107,7 @@ import json, sys
 try:
     from provebench.sketch import SketchError, build, summary_of
     from provebench.fit import fit, placed, read_part
+    from provebench.package import package
 except ImportError:
     print(json.dumps({"error": "The bench image is older than the bench itself. Build it again: npm run bench:build"}))
     raise SystemExit(3)
@@ -127,6 +137,8 @@ try:
                 raise
             fits[slot] = {"ok": False, "mass_g": 0, "checks": [{"id": "sound", "title": "It is a sound solid", "ok": False, "detail": str(e)}]}
     out = {"fits": fits}
+    if job["draw"] == "package":
+        out["package"] = package(data, real, "/output")
     if job["draw"] == "always" or (job["draw"] == "fitting" and all(f["ok"] for f in fits.values())):
         for s in data["slots"]:
             s["state"] = "real" if s["id"] in real else "sketch"
@@ -353,9 +365,28 @@ export interface SentBack {
   why: string;
 }
 
+/** The finished thing as the bench packed it. */
+export interface PackageSummary {
+  sheets: number;
+  steps: number;
+  kinds: number;
+  parts: number;
+  mass_g: number;
+  checks_passed: number;
+  failed: { title: string; detail: string }[];
+}
+export interface BuildPackage extends PackageSummary {
+  version: number;
+  title: string;
+  files: { name: string; path: string }[];
+  /** The checked lab runs behind each real part, by its slot: what they made is part of the package. */
+  runs: Record<string, string[]>;
+}
+
 interface BenchAnswer {
   fits: Record<string, { ok: boolean; mass_g: number; checks: PartCheck[] }>;
   summary?: SketchSummary;
+  package?: PackageSummary;
 }
 
 export type Submitted =
@@ -472,7 +503,7 @@ export class SketchBoard {
     job: {
       real: Record<string, string>;
       fit: string[];
-      draw: 'always' | 'fitting' | 'never';
+      draw: 'always' | 'fitting' | 'never' | 'package';
       place?: Record<string, Place>;
     },
     keep: (from: string, name: string) => Promise<void>,
@@ -492,7 +523,7 @@ export class SketchBoard {
           ...slots.map((s) => ({ name: named[s] ?? '', hostPath: job.real[s] ?? '' })),
         ],
         image: PROVEBENCH_IMAGE,
-        limits: LIMITS,
+        limits: job.draw === 'package' ? PACKAGE_LIMITS : LIMITS,
       });
       try {
         const said = lastJson(result.stdout);
@@ -504,7 +535,11 @@ export class SketchBoard {
             ),
           };
         for (const o of result.outputs)
-          if (SKETCH_FILES.includes(o.name) || o.name === PLACED) await keep(o.path, o.name);
+          if (
+            o.name === PLACED ||
+            (job.draw === 'package' ? PACKAGE_FILES : SKETCH_FILES).includes(o.name)
+          )
+            await keep(o.path, o.name);
         return said as unknown as BenchAnswer;
       } finally {
         await result.cleanup();
@@ -752,6 +787,56 @@ export class SketchBoard {
         real: Object.keys(real).length - (fitted || inside ? 0 : 1),
         of: builtSlots(s.data).length,
         tries: fitted ? 0 : 1 + (back < 0 ? earlier.length : back),
+      };
+    });
+  }
+
+  /**
+   * The finished thing as a package to build it from: the plan with every assembly step and a
+   * drawing of every part, the parts list, the whole as STEP and each part as STEP and STL. Only
+   * once every slot holds its real part; the parts themselves were proven when they went in.
+   */
+  async package(chatId: string): Promise<BuildPackage | { error: string }> {
+    return this.inTurn(chatId, async () => {
+      const s = await this.latest(chatId);
+      if (!s) return { error: 'There is no sketch in this room.' };
+      if (s.status !== 'approved')
+        return {
+          error: `Version ${s.version} of the sketch is not approved: ${STATUS[s.status]}.`,
+        };
+      const real: Record<string, string> = {};
+      const runs: Record<string, string[]> = {};
+      const open: string[] = [];
+      for (const slot of builtSlots(s.data)) {
+        const p = await this.fitted(chatId, slot.id);
+        if (p) {
+          real[slot.id] = this.partFile(chatId, slot.id, p.n);
+          runs[slot.id] = [...new Set(p.checks.flatMap((c) => (c.task ? [c.task] : [])))];
+        } else open.push(nameOf(s.data, slot.id));
+      }
+      if (open.length) return { error: `Not all of it is real yet: ${open.join(', ')}.` };
+      const dir = join(this.deps.dir, chatId, 'package');
+      await rm(dir, { recursive: true, force: true });
+      await mkdir(dir, { recursive: true });
+      const said = await this.bench(
+        chatId,
+        s.version,
+        s.data,
+        { real, fit: [], draw: 'package' },
+        (from, name) => copyFile(from, join(dir, name)),
+      );
+      if ('error' in said) return said;
+      if (!said.package) return { error: 'The bench packed nothing.' };
+      const there = new Set(await readdir(dir));
+      return {
+        ...said.package,
+        version: s.version,
+        title: s.data.title,
+        runs,
+        files: PACKAGE_FILES.filter((n) => there.has(n)).map((name) => ({
+          name,
+          path: join(dir, name),
+        })),
       };
     });
   }
@@ -1174,9 +1259,16 @@ const SUBMIT: ToolSpec = {
   },
 };
 
+const PACKAGE: ToolSpec = {
+  name: 'build_package',
+  description:
+    'Makes the package to build the finished thing from, and hands it to the person in the chat: buildplan.pdf (parts list, every assembly step in order, a drawing of every part), parts-list.csv, model.step and parts.zip (every part as STEP and STL). Reality makes it by itself when the last part goes in; call it again only after a later change. Every slot has to hold its real part.',
+  input_schema: { type: 'object', properties: {}, additionalProperties: false },
+};
+
 /** The lead writes, everybody reads, and whoever builds asks and hands in. */
 export const sketchTools = (lead: boolean, has: boolean): ToolSpec[] =>
-  lead ? [WRITE, ...(has ? [PROPOSE, READ, SUBMIT] : [])] : has ? [READ, ASK, SUBMIT] : [];
+  lead ? [WRITE, ...(has ? [PROPOSE, READ, SUBMIT, PACKAGE] : [])] : has ? [READ, ASK, SUBMIT] : [];
 
 export const SKETCH_PRESENCE: Record<string, ['working' | 'reading', string]> = {
   write_sketch: ['working', 'draws the sketch'],
@@ -1184,6 +1276,7 @@ export const SKETCH_PRESENCE: Record<string, ['working' | 'reading', string]> = 
   read_sketch: ['reading', 'reads the sketch'],
   ask_sketch_change: ['working', 'asks for a change to the sketch'],
   submit_part: ['working', 'hands in a part'],
+  build_package: ['working', 'makes the build plan'],
 };
 
 const kg = (g: number) => (g >= 1000 ? `${+(g / 1000).toFixed(2)} kg` : `${+g.toFixed(1)} g`);
@@ -1275,6 +1368,18 @@ export interface SketchToolCtx {
   research?: () => Promise<ResearchState>;
   /** The room's checked lab results, the only thing a proof counts on. */
   evidence: (tasks: string[]) => Promise<PartEvidence[]>;
+  /** Hands the finished package to the person. */
+  deliver?: (made: BuildPackage) => Promise<void>;
+}
+
+/** Makes the package and hands it over; what the lead hears of it. */
+async function handOver(board: SketchBoard, ctx: SketchToolCtx): Promise<ToolOutcome> {
+  const made = await board.package(ctx.chatId);
+  if ('error' in made) return { text: `No build plan: ${made.error}`, isError: true };
+  await ctx.deliver?.(made);
+  return {
+    text: `The build package is in the chat: ${made.files.map((f) => f.name).join(', ')}. ${made.sheets} sheets, ${made.steps} assembly steps, ${made.parts} parts of ${made.kinds} kinds, ${kg(made.mass_g)}, ${made.checks_passed} checks passed${made.failed.length ? `, ${made.failed.length} failed: ${made.failed.map((f) => `${f.title} (${f.detail})`).join('; ')}` : ''}.`,
+  };
 }
 
 /** What the room hears when a changed sketch takes real parts out again. */
@@ -1493,13 +1598,20 @@ export async function sketchTool(
       const lead = team.find((b) => b.isMain && b.id !== bot.id);
       if (got.fitted) {
         const all = got.real === got.of;
+        const lastPart = all && ctx.deliver ? lead : undefined;
         // It passes, but whoever sees the whole has to know: a lid too short closes nothing.
         const smaller = /It is smaller than its space: .*$/.exec(
           got.checks.find((c) => c.id === 'inside')?.detail ?? '',
         )?.[0];
         await ctx.tell(
-          `${bot.name} built the real ${got.name} (version ${got.n}, ${kg(got.massG)}): all ${got.checks.length} checks passed, it is in the sketch. ${got.real} of ${got.of} parts are real now.${smaller ? ` ${smaller}` : ''}${all && lead ? ` @${lead.name}: all of it is real.` : ''}`,
+          `${bot.name} built the real ${got.name} (version ${got.n}, ${kg(got.massG)}): all ${got.checks.length} checks passed, it is in the sketch. ${got.real} of ${got.of} parts are real now.${smaller ? ` ${smaller}` : ''}${all && lead && !lastPart ? ` @${lead.name}: all of it is real.` : ''}`,
         );
+        if (lastPart) {
+          const pack = await handOver(board, ctx);
+          await ctx.tell(
+            `All of it is real. ${pack.text} @${lastPart.name}: ${pack.isError ? 'see what stands in the way, then build_package.' : 'look it through and tell the person what they have, how it was checked and what is still open.'}`,
+          );
+        }
         return {
           text: `It is in. All ${got.checks.length} checks passed; ${got.real} of ${got.of} parts are real. If this was your last slot, hand in your contract with submit_work.`,
           ...(all && lead ? { handoff: [lead.id] } : {}),
@@ -1516,6 +1628,10 @@ export async function sketchTool(
         ...(stuck ? { handoff: [lead.id] } : {}),
       };
     }
+
+    case 'build_package':
+      if (!bot.isMain) return no('Only the lead hands over the package.');
+      return handOver(board, ctx);
 
     default:
       return undefined;

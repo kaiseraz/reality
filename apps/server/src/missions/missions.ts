@@ -364,7 +364,15 @@ export class MissionService {
           : `Plan: ${task?.request ?? run.taskId}`,
       );
     }
-    for (const m of await this.deps.store.messages(chatId)) {
+    for (const m of await this.deps.store.cards(
+      chatId,
+      'access',
+      'question',
+      'team',
+      'equipment',
+      'contract',
+      'install',
+    )) {
       const c = m.card;
       if (c?.kind === 'access' && c.status === 'open') out.push(`Web access to ${c.domain}`);
       if (c?.kind === 'question' && c.status === 'open') out.push(`Question: ${c.question}`);

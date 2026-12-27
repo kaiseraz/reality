@@ -33,6 +33,7 @@ describe('every contract has a check that code runs', () => {
       store: {
         add: async (_c: string, m: { card: unknown }) => void cards.push(m.card),
         messages: async () => [],
+        cards: async () => [],
       },
       computers: computers ? ({} as BotComputers) : null,
     } as unknown as TeamToolDeps;
@@ -98,6 +99,7 @@ describe('a check must test the work, not only find the file', () => {
       store: {
         add: async (_c: string, m: { card: unknown }) => void cards.push(m.card),
         messages: async () => [],
+        cards: async () => [],
       },
       computers: {} as BotComputers,
     } as unknown as TeamToolDeps;
@@ -152,6 +154,7 @@ describe('ready deep-tech experts', () => {
         add: async (_c: string, m: { card: { members?: Record<string, unknown>[] } }) =>
           void cards.push(m.card),
         messages: async () => [],
+        cards: async () => [],
       },
       computers: {} as BotComputers,
     } as unknown as TeamToolDeps;
@@ -226,6 +229,7 @@ describe('ready deep-tech experts', () => {
         add: async (_c: string, m: { card: { members?: Record<string, unknown>[] } }) =>
           void cards.push(m.card),
         messages: async () => [],
+        cards: async () => [],
       },
       computers: {} as BotComputers,
       forge: {
@@ -272,6 +276,10 @@ describe('a new proposal', () => {
       store: {
         add: async () => undefined,
         messages: async () => [
+          { id: 7, card: { kind: 'team', status: 'open', goal: 'half', members: [] } },
+          { id: 8, card: { kind: 'team', status: 'hired', goal: 'old', members: [] } },
+        ],
+        cards: async () => [
           { id: 7, card: { kind: 'team', status: 'open', goal: 'half', members: [] } },
           { id: 8, card: { kind: 'team', status: 'hired', goal: 'old', members: [] } },
         ],
@@ -344,6 +352,7 @@ describe('the project brief comes before the team', () => {
       store: {
         add: async (_c: string, m: { card: { kind: string } }) => void cards.push(m.card),
         messages: async () => [],
+        cards: async () => [],
       },
       computers: null,
     } as unknown as TeamToolDeps;
@@ -383,6 +392,31 @@ describe('the project brief comes before the team', () => {
     const { out, cards } = await propose({ brief });
     expect(out?.isError, out?.text).toBeFalsy();
     expect(cards[0]).toMatchObject({ kind: 'team', brief });
+  });
+
+  it('takes a job no lab measures by the checks of its contracts, and only such a job', async () => {
+    const brief = { purpose: 'Know what the fridge costs', done: [], limits: [], assumptions: [] };
+    const job = (check: object) => ({
+      brief,
+      members: [
+        {
+          name: 'Nina',
+          role: 'analyst',
+          mission: 'Work out the cost of a year',
+          deliverable: 'cost.csv',
+          budgetMinutes: 30,
+          check,
+        },
+      ],
+    });
+    const sum = await propose(job({ type: 'command', command: 'python3 test_cost.py' }));
+    expect(sum.out?.isError, sum.out?.text).toBeFalsy();
+    expect(sum.cards[0]).toMatchObject({ kind: 'team', brief });
+    expect(briefPrompt(brief)).toContain("every contract's own check passed");
+    expect(briefLines(brief, [])).toHaveLength(1);
+    const lab = await propose(job({ type: 'task' }));
+    expect(lab.out?.isError).toBe(true);
+    expect(lab.out?.text).toContain('measured in the lab');
   });
 
   it('lets a mission (the person away) hire without one: its criteria are the brief', async () => {

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { chmod, copyFile, lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cpus, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 export interface Limits {
@@ -185,6 +185,72 @@ function exec(
   });
 }
 
+/** Kept free of long runs, so that a short check never waits for an hour of computing. */
+const KEPT_FOR_QUICK = 2;
+
+/**
+ * The line in front of the lab. A team asks for a dozen strength runs at once; started together
+ * they share the cpus until each of them is out of time. So as many run as there are cpus for,
+ * the rest wait their turn, and a run's time only counts from when it starts.
+ */
+export class RunLine {
+  private used = 0;
+  private readonly waiting: { cpus: number; quick: boolean; go: () => void }[] = [];
+
+  constructor(private cpus: number) {}
+
+  /** The machine has another number of cpus than was thought. */
+  resize(cpus: number): void {
+    if (!(cpus > 0)) return;
+    this.cpus = cpus;
+    this.next();
+  }
+
+  get running(): number {
+    return this.used;
+  }
+  get inLine(): number {
+    return this.waiting.length;
+  }
+
+  /** Waits for a place and returns how to give it back. `now`: it runs already, only count it. */
+  async take(cpus: number, opts: { quick?: boolean; now?: boolean } = {}): Promise<() => void> {
+    const quick = opts.quick ?? false;
+    if (!opts.now && (this.inLineBefore(quick) || !this.fits(cpus, quick))) {
+      await new Promise<void>((go) => {
+        const at = quick ? this.waiting.findIndex((w) => !w.quick) : -1;
+        this.waiting.splice(at < 0 ? this.waiting.length : at, 0, { cpus, quick, go });
+      });
+    } else {
+      this.used += cpus;
+    }
+    let given = false;
+    return () => {
+      if (given) return;
+      given = true;
+      this.used -= cpus;
+      this.next();
+    };
+  }
+
+  private inLineBefore(quick: boolean): boolean {
+    return this.waiting.some((w) => w.quick || !quick);
+  }
+
+  private fits(cpus: number, quick: boolean): boolean {
+    // Alone, anything may run: a run bigger than the machine would wait forever.
+    return this.used === 0 || this.used + cpus <= this.cpus - (quick ? 0 : KEPT_FOR_QUICK);
+  }
+
+  private next(): void {
+    for (let w = this.waiting[0]; w && this.fits(w.cpus, w.quick); w = this.waiting[0]) {
+      this.waiting.shift();
+      this.used += w.cpus;
+      w.go();
+    }
+  }
+}
+
 /**
  * Runs untrusted Python in a locked-down container (see ADR 0004):
  * no network, read-only root filesystem, non-root user, all capabilities dropped,
@@ -354,6 +420,21 @@ export class DockerRunner {
     };
   }
 
+  private line: RunLine | undefined;
+
+  /** The line in front of this runner, as long as Docker has cpus. */
+  runLine(): RunLine {
+    if (this.line) return this.line;
+    // This machine's own count to begin with: Docker may take seconds to answer, or have fewer.
+    const line = new RunLine(cpus().length);
+    this.line = line;
+    void exec(this.bin, ['info', '--format', '{{.NCPU}}'], { timeoutMs: 20_000 }).then(
+      (r) => line.resize(Number.parseInt(r.stdout, 10)),
+      () => undefined,
+    );
+    return line;
+  }
+
   private lastSweep = 0;
 
   /**
@@ -392,22 +473,27 @@ export class DockerRunner {
     this.sweepNow();
     if (req.durable) return this.runDurable(req, req.durable);
     const limits = { ...DEFAULT_LIMITS, ...req.limits };
-    const {
-      runId,
-      workDir,
-      outputDir,
-      name,
-      args: prefix,
-    } = await this.prepare(req, undefined, {
-      deadline: Date.now() + limits.timeoutMs + DEADLINE_GRACE_MS,
-    });
-    const args = [
-      ...prefix,
-      'python',
-      '-I', // isolated mode: ignore PYTHON* env vars and the user site directory
-      '-',
-    ];
-    return this.execute(req, limits, { runId, workDir, outputDir, name, args });
+    const leave = await this.runLine().take(limits.cpus, { quick: true });
+    try {
+      const {
+        runId,
+        workDir,
+        outputDir,
+        name,
+        args: prefix,
+      } = await this.prepare(req, undefined, {
+        deadline: Date.now() + limits.timeoutMs + DEADLINE_GRACE_MS,
+      });
+      const args = [
+        ...prefix,
+        'python',
+        '-I', // isolated mode: ignore PYTHON* env vars and the user site directory
+        '-',
+      ];
+      return await this.execute(req, limits, { runId, workDir, outputDir, name, args });
+    } finally {
+      leave();
+    }
   }
 
   /**
@@ -467,8 +553,8 @@ export class DockerRunner {
     } catch {
       // Not finished before: it is still running, or it never started.
     }
-    const state = await exec(this.bin, ['inspect', '--format', '{{.State.StartedAt}}', name]);
-    let started = Date.now();
+    const look = () => exec(this.bin, ['inspect', '--format', '{{.State.StartedAt}}', name]);
+    let state = await look();
     let resumed = state.code === 0;
     if (resumed && !(await lstat(outputDir).catch(() => null))) {
       // A cleanup cut short (a file held open on Windows, a run stopped midway) left the container
@@ -476,9 +562,45 @@ export class DockerRunner {
       await exec(this.bin, ['rm', '-f', name]).catch(() => undefined);
       resumed = false;
     }
-    if (resumed) {
-      started = Date.parse(state.stdout.trim()) || started;
-    } else {
+    const leave = await this.runLine().take(limits.cpus, { now: resumed });
+    try {
+      if (!resumed) {
+        // It waited its turn: the same run may have been started by another process meanwhile.
+        state = await look();
+        resumed = state.code === 0;
+      }
+      return await this.runDetached(req, durable, {
+        limits,
+        name,
+        workDir,
+        outputDir,
+        doneFile,
+        since: resumed ? Date.parse(state.stdout.trim()) || Date.now() : undefined,
+        result,
+      });
+    } finally {
+      leave();
+    }
+  }
+
+  /** The run itself, once it has its place: started, or found again since `since`. */
+  private async runDetached(
+    req: RunRequest,
+    durable: string,
+    p: {
+      limits: Limits;
+      name: string;
+      workDir: string;
+      outputDir: string;
+      doneFile: string;
+      since: number | undefined;
+      result: (d: DurableDone, resumed: boolean) => Promise<RunResult>;
+    },
+  ): Promise<RunResult> {
+    const { limits, name, workDir, outputDir, doneFile, result } = p;
+    const resumed = p.since !== undefined;
+    const started = p.since ?? Date.now();
+    if (!resumed) {
       await rm(workDir, { recursive: true, force: true });
       const prepared = await this.prepare(
         req,
