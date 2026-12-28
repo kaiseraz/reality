@@ -123,6 +123,20 @@ export class UsageLedger {
     return Number(rows[0]?.total ?? 0);
   }
 
+  /**
+   * The same in dollars (input_tokens has the cached ones in it). A call of a model without a known price counts at the dearest price
+   * there is here, so a limit in dollars holds for it too.
+   */
+  async dollarsForChat(chatId: string): Promise<number> {
+    const { rows } = await this.pool.query<{ total: string | null }>(
+      `SELECT SUM(COALESCE(usd, (input_tokens * 5.0 + output_tokens * 20.0) / 1000000)) AS total
+         FROM model_usage
+        WHERE chat_id = $1 OR task_id IN (SELECT task_id FROM chat_runs WHERE chat_id = $1)`,
+      [chatId],
+    );
+    return Number(rows[0]?.total ?? 0);
+  }
+
   /** What each bot of a chat spent (tasks count for the bot that started them). */
   async byBot(chatId: string): Promise<{ botId: string | null; cost: number; calls: number }[]> {
     const { rows } = await this.pool.query<{

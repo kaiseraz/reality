@@ -51,6 +51,10 @@ export const AnswerRequest = z.object({ answer: z.string().trim().min(1).max(400
 export const RenameChatRequest = z.object({ title: z.string().trim().min(1).max(80) });
 export type RenameChatRequest = z.infer<typeof RenameChatRequest>;
 
+/** Everything allowed in a chat, up to this many dollars; null: the bots ask first again. */
+export const FreeHandRequest = z.object({ limitUsd: z.number().min(0.1).max(1000).nullable() });
+export type FreeHandRequest = z.infer<typeof FreeHandRequest>;
+
 export const BoardTaskStatus = z.enum(['open', 'doing', 'waiting', 'done']);
 export type BoardTaskStatus = z.infer<typeof BoardTaskStatus>;
 
@@ -465,6 +469,8 @@ export interface ChatState extends ChatSummary {
   engine: 'model' | 'rules';
   /** The folder on the person's computer that this chat's work is copied to. */
   hostFolder: string | null;
+  /** Everything is allowed here, up to the limit: what it is and what was spent since. */
+  free?: { limitUsd: number; spentUsd: number } | null;
   /** Whether this Reality can copy to folders at all. */
   folders: boolean;
   /** The lab benches bots started in this chat, oldest first: each gets a window in the lab. */

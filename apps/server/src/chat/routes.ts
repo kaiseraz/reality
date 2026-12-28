@@ -7,6 +7,7 @@ import { z } from 'zod';
 import {
   AnswerRequest,
   CreateChatRequest,
+  FreeHandRequest,
   RenameChatRequest,
   SendMessageRequest,
   UpdateBoardTaskRequest,
@@ -81,6 +82,15 @@ export function registerChatRoutes(
     const { title } = RenameChatRequest.parse(req.body);
     await store.rename(chat.id, title);
     return stateFor(req, { ...chat, title });
+  });
+
+  /** Everything allowed in this chat up to a limit in dollars, or (null) ask first again. */
+  app.put('/api/chats/:id/free', async (req, reply) => {
+    const chat = await chatOf(req);
+    if (!chat) return notFound(reply);
+    const { limitUsd } = FreeHandRequest.parse(req.body);
+    await engine.setFree(chat, limitUsd);
+    return stateFor(req, (await store.get(chat.id)) ?? chat);
   });
 
   app.post('/api/chats/:id/messages', async (req, reply) => {

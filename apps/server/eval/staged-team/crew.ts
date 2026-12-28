@@ -198,6 +198,13 @@ export async function* builder(kit: Kit, name: string, stage: () => Stage): Scri
       },
     ];
     h = yield hand();
+    // The answer still moved with the mesh: once more on a finer one, as the refusal says.
+    if (task && h.last.startsWith('Not built in') && h.last.includes('smaller mesh_mm')) {
+      const run = strength(id);
+      task = yield* started({ ...run, params: { ...(run.params as Input), mesh_mm: 1 } });
+      yield* settled(stage, task);
+      h = yield hand();
+    }
     if (h.last.startsWith('Not built in') && id === kit.redo) {
       const fixed = JSON.stringify({ parts: [id] });
       yield [

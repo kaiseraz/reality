@@ -1041,6 +1041,15 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
       CREATE INDEX model_usage_created_idx ON model_usage (created_at);
     `,
   },
+  {
+    // "Everything allowed" for one chat: the limit in dollars (null is off), and what the chat had
+    // cost when it was switched on.
+    id: '0048_free_hand',
+    sql: `
+      ALTER TABLE chats ADD COLUMN free_limit_usd numeric;
+      ALTER TABLE chats ADD COLUMN free_since_usd numeric NOT NULL DEFAULT 0;
+    `,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {

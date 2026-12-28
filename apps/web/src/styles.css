@@ -5693,6 +5693,50 @@ body.resizing iframe {
     width: auto;
   }
 }
+/* "Everything allowed" beside the message: the same chip and menu as the project. */
+.project-chip.free-on {
+  color: var(--ok);
+}
+.project-chip.free-reached {
+  color: var(--bad);
+}
+.project-menu.free-menu {
+  gap: 10px;
+  padding: 14px;
+}
+.free-menu p {
+  margin: 0;
+}
+.free-limit {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.free-amount {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.free-amount input {
+  width: 72px;
+  text-align: right;
+}
+.free-actions {
+  display: flex;
+  gap: 8px;
+}
+.project-menu .free-actions button {
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+}
+.project-menu .free-actions .btn-primary,
+.project-menu .free-actions .btn-primary:hover:not(:disabled) {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--surface);
+}
 .project-menu-head {
   padding: 8px 10px 4px;
   font-size: 11.5px;

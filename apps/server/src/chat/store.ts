@@ -23,6 +23,8 @@ interface ChatRow {
   bot_ids: string[];
   home_bot: string | null;
   host_folder: string | null;
+  free_limit_usd: string | null;
+  free_since_usd: string;
   created_at: Date;
   updated_at: Date;
 }
@@ -35,6 +37,8 @@ export interface Chat {
   botIds: string[];
   /** The folder on the person's computer that this chat's work is copied to. */
   hostFolder: string | null;
+  /** Everything is allowed: up to how many dollars, counted from what the chat had cost then. */
+  free?: { limitUsd: number; sinceUsd: number } | null;
   updatedAt: string;
 }
 
@@ -45,6 +49,10 @@ const toChat = (r: ChatRow): Chat => ({
   title: r.title,
   botIds: r.bot_ids,
   hostFolder: r.host_folder,
+  free:
+    r.free_limit_usd === null
+      ? null
+      : { limitUsd: Number(r.free_limit_usd), sinceUsd: Number(r.free_since_usd) },
   updatedAt: r.updated_at.toISOString(),
 });
 
@@ -202,6 +210,22 @@ export class ChatStore {
   /** Names a conversation after what it is about (its first user message). */
   async rename(id: string, title: string): Promise<void> {
     await this.pool.query('UPDATE chats SET title = $2 WHERE id = $1', [id, title.slice(0, 80)]);
+  }
+
+  /** Switches "everything allowed" on, changes its limit, or switches it off (null). */
+  async setFree(id: string, free: { limitUsd: number; sinceUsd: number } | null): Promise<void> {
+    await this.pool.query(
+      'UPDATE chats SET free_limit_usd = $2, free_since_usd = $3 WHERE id = $1',
+      [id, free?.limitUsd ?? null, free?.sinceUsd ?? 0],
+    );
+  }
+
+  /** The chats in which everything is allowed. */
+  async freeChats(): Promise<string[]> {
+    const { rows } = await this.pool.query<{ id: string }>(
+      'SELECT id FROM chats WHERE free_limit_usd IS NOT NULL',
+    );
+    return rows.map((r) => r.id);
   }
 
   async remove(id: string, ownerId: string | null): Promise<boolean> {

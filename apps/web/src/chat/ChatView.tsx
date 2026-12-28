@@ -8,6 +8,7 @@ import { BotTeamStack } from '../bots/BotBirths.tsx';
 import { Markdown } from '../pages/markdown.tsx';
 import { Icon } from '../ui/Icon.tsx';
 import { Card, isActionableCard } from './Cards.tsx';
+import { FreeSwitch } from './FreeSwitch.tsx';
 import { FolderChip, FolderChooser } from './ProjectFolder.tsx';
 import type { VisualFocus } from './VisualPanel.tsx';
 import { Workbench } from './Workbench.tsx';
@@ -421,6 +422,10 @@ export function ChatView({
                   }}
                 />
               </label>
+              <FreeSwitch
+                free={state.free}
+                onSet={(limitUsd) => act(() => api.setChatFree(state.id, limitUsd))}
+              />
               {state.kind === 'group' && (
                 <div className="mention-row" aria-label="Call someone">
                   {team.map((b) => (

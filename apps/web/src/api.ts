@@ -717,6 +717,13 @@ export const api = {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
     }).then((r) => json<BoardTask>(r)),
+  /** Everything allowed in a chat up to this many dollars; null: the bots ask first again. */
+  setChatFree: (id: string, limitUsd: number | null) =>
+    fetch(`/api/chats/${id}/free`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ limitUsd }),
+    }).then((r) => json<ChatState>(r)),
   renameChat: (id: string, title: string) =>
     fetch(`/api/chats/${id}`, {
       method: 'PATCH',

@@ -31,6 +31,7 @@ import { HOW_TO_PROVE } from '../lab/job-tools.ts';
 import { labIntent } from '../lab/plan.ts';
 import { normalizeDomain } from '../computer/computers.ts';
 import { withUsageScope, type UsageLedger } from '../llm/usage.ts';
+import { FREE_QUESTIONS, freeAnswer, freePrompt, installProblem } from './free-hand.ts';
 import {
   money,
   tooEarlyToGiveUp,
@@ -259,6 +260,11 @@ const OWN_TURNS = 3;
 const MISSION_ERRORS = 6;
 const MISSION_RETRY_MS = 60_000;
 const TURN_RETRY_MS = 5_000;
+/** Notes Reality writes in the person's name when they click a card: not their own words. */
+const WRITTEN_FOR_THE_PERSON =
+  /^(Allowed |Did not allow |Approved |Did not approve |Answer to |Hired |Not this team|Accepted |Did not accept |The sketch \(version |Change the sketch \(version |Reality was restarted)/;
+const dollars = (usd: number) => `$${usd.toFixed(2)}`;
+
 const SAMPLE_TAG = /\[sample:([a-z0-9_-]+)\]/;
 
 interface Runner {
@@ -296,6 +302,12 @@ interface Runner {
   reported: Map<string, number>;
   /** When the last job was closed of which the lead was told that all of them are done. */
   allDone: string;
+  /** Everything is allowed in this chat, so its dollar limit is looked at before every call. */
+  free: boolean;
+  /** The person was told that the limit is reached. */
+  limitTold: boolean;
+  /** Bots that were answered at once and have done nothing since: they get another turn. */
+  goOn: Set<string>;
 }
 
 /** A bot whose desktop the person holds: its turn waits at the next checkpoint. */
@@ -346,6 +358,8 @@ export interface EngineDeps extends ToolDeps {
 
 export class ChatEngine {
   private readonly runners = new Map<string, Runner>();
+  /** Cards being answered for the person, one after the other per chat. */
+  private readonly settling = new Map<string, Promise<unknown>>();
   private readonly presence = new Map<string, { state: Presence; activity: string }>();
   /** Bots handed to their person: turns freeze at the next checkpoint until hand-back. */
   private readonly holds = new Map<string, Hold>();
@@ -399,11 +413,12 @@ export class ChatEngine {
   // ---- Public actions ----------------------------------------------------------------------
 
   async state(chat: Chat): Promise<ChatState> {
-    const [messages, tasks, list, benches] = await Promise.all([
+    const [messages, tasks, list, benches, free] = await Promise.all([
       this.deps.store.history(chat.id),
       this.deps.store.tasks(chat.id),
       this.deps.store.list(chat.ownerId),
       this.deps.store.benches(chat.id),
+      this.freeState(chat.id),
     ]);
     const presence: ChatState['presence'] = {};
     for (const id of chat.botIds)
@@ -418,6 +433,7 @@ export class ChatEngine {
       running: r?.busy ?? false,
       engine: this.engine,
       folders: !!this.deps.folders,
+      free,
       benches,
     };
   }
@@ -459,6 +475,7 @@ export class ChatEngine {
     r.idle.clear();
     r.reported.clear();
     r.refused = false;
+    r.limitTold = false;
     r.stopped = false;
     const mentioned = mentions(text, team);
     const targets = chat.kind === 'dm' ? team : mentioned.length ? mentioned : team.slice(0, 1);
@@ -473,7 +490,13 @@ export class ChatEngine {
   }
 
   /** The user answers a bot's question card. */
-  async answer(chat: Chat, messageId: number, answer: string): Promise<boolean> {
+  /** `by`: system when the chat's standing yes answered, so no words are put in the person's mouth. */
+  async answer(
+    chat: Chat,
+    messageId: number,
+    answer: string,
+    by: 'user' | 'system' = 'user',
+  ): Promise<boolean> {
     const m = await this.deps.store.message(messageId);
     const card = m?.card;
     if (
@@ -499,9 +522,10 @@ export class ChatEngine {
         card.version,
         answer === 'Approve',
         answer === 'Approve' ? '' : answer,
+        by,
       );
     if (card.kind === 'equipment') {
-      await this.decideEquipment(chat, messageId, card, answer);
+      await this.decideEquipment(chat, messageId, card, answer, by);
       this.runner(chat.id).stopped = false;
       this.queue(chat.id, card.botId, true);
       this.pump(chat);
@@ -512,7 +536,7 @@ export class ChatEngine {
       await this.deps.store.setCard(messageId, { ...card, status: hire ? 'hired' : 'declined' });
       const lead = m.botId ? await this.deps.bots.get(m.botId) : undefined;
       if (!hire || !lead || !this.deps.team) {
-        await this.deps.store.add(chat.id, { role: 'user', text: 'Not this team.' });
+        await this.deps.store.add(chat.id, { role: by, text: 'Not this team.' });
         if (m.botId) this.queue(chat.id, m.botId, true);
         this.runner(chat.id).stopped = false;
         this.pump(chat);
@@ -521,7 +545,7 @@ export class ChatEngine {
       const members = card.members.map((x) => TeamMember.parse(x));
       const hired = await this.deps.team.hire(chat, lead, members, card.goal);
       await this.deps.store.add(chat.id, {
-        role: 'user',
+        role: by,
         text: `Hired ${hired.map((h) => h.bot.name).join(', ')}. Go.`,
       });
       const fresh = (await this.deps.store.get(chat.id)) ?? chat;
@@ -539,7 +563,7 @@ export class ChatEngine {
       if (!c || !this.deps.team) return false;
       await this.deps.team.review(c, accept);
       await this.deps.store.add(chat.id, {
-        role: 'user',
+        role: by,
         text: accept
           ? `Accepted ${card.botName}'s work.`
           : `Did not accept ${card.botName}'s work.`,
@@ -558,7 +582,7 @@ export class ChatEngine {
         status: approved ? 'approved' : 'denied',
       });
       await this.deps.store.add(chat.id, {
-        role: 'user',
+        role: by,
         text: approved
           ? `Approved the skill ${card.name}. Use read_skill.`
           : `Did not approve the skill ${card.name}. Work without it.`,
@@ -581,7 +605,7 @@ export class ChatEngine {
       // Asked while the person has the desktop: it was their own browsing, the bot stays asleep.
       if (m.botId && this.holds.has(m.botId)) return true;
       await this.deps.store.add(chat.id, {
-        role: 'user',
+        role: by,
         text: failed
           ? `${card.domain} could not be added: ${failed}`
           : allow
@@ -591,7 +615,7 @@ export class ChatEngine {
     } else if (card.kind === 'question') {
       await this.deps.store.setCard(messageId, { ...card, status: 'answered', answer });
       await this.deps.store.add(chat.id, {
-        role: 'user',
+        role: by,
         text: `Answer to “${card.question}”: ${answer}`,
       });
     } else {
@@ -609,7 +633,13 @@ export class ChatEngine {
    * The person approves the sketch that waits, or says what to change (from the chat or from the
    * lab page); false when that version is not the one that waits.
    */
-  async decideSketch(chat: Chat, version: number, ok: boolean, note = ''): Promise<boolean> {
+  async decideSketch(
+    chat: Chat,
+    version: number,
+    ok: boolean,
+    note = '',
+    by: 'user' | 'system' = 'user',
+  ): Promise<boolean> {
     if (!(await this.deps.sketches?.decide(chat.id, version, ok))) return false;
     let botId: string | null = null;
     for (const m of await this.deps.store.cards(chat.id, 'sketch'))
@@ -618,7 +648,7 @@ export class ChatEngine {
         await this.deps.store.setCard(m.id, { ...m.card, status: ok ? 'approved' : 'changes' });
       }
     await this.deps.store.add(chat.id, {
-      role: 'user',
+      role: by,
       text: ok
         ? `The sketch (version ${version}) is right. Go on with it.${note ? ` ${note}` : ''}`
         : `Change the sketch (version ${version})${note ? `: ${note}` : '.'}`,
@@ -864,6 +894,167 @@ export class ChatEngine {
     if (!m || m.status !== 'running') return m;
     this.stop(chat);
     return this.closeMission(m, { by, summary: 'Stopped by the user.', kind: 'stopped' });
+  }
+
+  // ---- Everything allowed: a standing yes with a limit in dollars ----------------------------
+
+  /** The limit of a chat that allows everything and what it cost since; null when it is off. */
+  private async freeState(chatId: string): Promise<{ limitUsd: number; spentUsd: number } | null> {
+    const free = (await this.deps.store.get(chatId))?.free;
+    if (!free) return null;
+    const total = (await this.deps.usage?.dollarsForChat(chatId)) ?? 0;
+    return { limitUsd: free.limitUsd, spentUsd: Math.max(0, total - free.sinceUsd) };
+  }
+
+  /**
+   * The person switches it on, changes the limit, or switches it off. On, what already waits for
+   * a click is answered, and bots that stood at the old limit go on.
+   */
+  async setFree(chat: Chat, limitUsd: number | null): Promise<void> {
+    const before = await this.freeState(chat.id);
+    const r = this.runner(chat.id);
+    if (limitUsd === null) {
+      await this.deps.store.setFree(chat.id, null);
+      r.free = false;
+      if (before)
+        await this.deps.store.add(chat.id, {
+          role: 'system',
+          text: 'The bots ask first again: web access, installs, a team or a sketch wait for you.',
+        });
+      return;
+    }
+    if (!this.deps.usage) throw new Error('Costs are not counted here, so no limit could hold.');
+    const since =
+      (await this.deps.store.get(chat.id))?.free?.sinceUsd ??
+      (await this.deps.usage.dollarsForChat(chat.id));
+    await this.deps.store.setFree(chat.id, { limitUsd, sinceUsd: since });
+    r.free = true;
+    r.limitTold = false;
+    await this.deps.store.add(chat.id, {
+      role: 'system',
+      text: `Everything is allowed in this chat, up to ${dollars(limitUsd)}. The bots no longer ask; keys and payments stay with you, and nothing with known security problems is installed.`,
+    });
+    if (before && before.spentUsd >= before.limitUsd && before.spentUsd < limitUsd) {
+      r.stopped = false;
+      const fresh = (await this.deps.store.get(chat.id)) ?? chat;
+      const open = ((await this.deps.team?.forChat(chat.id)) ?? []).filter(
+        (c) => c.status === 'active',
+      );
+      const lead = (await this.team(fresh)).find((b) => b.isMain)?.id ?? fresh.botIds[0];
+      const wake = open.length ? open.map((c) => c.botId) : lead ? [lead] : [];
+      for (const id of new Set(wake)) this.queue(chat.id, id, true);
+      this.pump(fresh);
+    }
+    await this.settleFree(chat.id);
+  }
+
+  /** False at the limit: the bots of this chat stop, and the person is told once. */
+  private async withinLimit(chat: Chat): Promise<boolean> {
+    const free = await this.freeState(chat.id);
+    const r = this.runner(chat.id);
+    r.free = free !== null;
+    if (!free || free.spentUsd < free.limitUsd) return true;
+    r.stopped = true;
+    r.queue = [];
+    r.mustReply.clear();
+    if (!r.limitTold) {
+      r.limitTold = true;
+      await this.deps.store.add(chat.id, {
+        role: 'system',
+        text: `The limit of ${dollars(free.limitUsd)} for this chat is reached (${dollars(free.spentUsd)} spent), so the bots stopped. Nothing made so far is lost. Raise the limit and they go on.`,
+      });
+    }
+    return false;
+  }
+
+  /**
+   * Answers what waits for a click in a chat that allows everything; returns what the bots are
+   * told. One at a time per chat, so nothing is answered twice. The person's Stop is stronger:
+   * an answer would wake the bots again.
+   */
+  private settleFree(
+    chatId: string,
+    only?: ChatCard['kind'][],
+  ): Promise<{ kind: ChatCard['kind']; text: string }[]> {
+    const run = (this.settling.get(chatId) ?? Promise.resolve()).then(async () => {
+      const told: { kind: ChatCard['kind']; text: string }[] = [];
+      const kinds = only ?? [
+        'access',
+        'equipment',
+        'skill',
+        'team',
+        'sketch',
+        'install',
+        'contract',
+      ];
+      for (const m of await this.deps.store.cards(chatId, ...(kinds as ChatCard['kind'][]))) {
+        const say = m.card && freeAnswer(m.card);
+        if (!say || !m.card) continue;
+        const chat = await this.deps.store.get(chatId);
+        if (!chat?.free || this.runner(chatId).stopped) break;
+        if (m.card.kind === 'contract') {
+          // Only what a command has tested already; work only a person can judge stays theirs.
+          const c = await this.deps.team?.contract(m.card.contractId);
+          if (c?.check.type !== 'review' || !c.check.command) continue;
+        }
+        if (m.card.kind === 'install') {
+          const yes = say.answer === 'Approve';
+          if (!yes) await this.deps.store.add(chatId, { role: 'system', text: sentence(say.told) });
+          if (await this.decidePlan(chat, m.card.taskId, yes))
+            told.push({ kind: 'install', text: say.told });
+        } else if (await this.answer(chat, m.id, say.answer, 'system'))
+          told.push({ kind: m.card.kind, text: say.told });
+      }
+      return told;
+    });
+    this.settling.set(
+      chatId,
+      run.then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
+    return run;
+  }
+
+  /** A tool asked the person for something: here it is answered at once, and the bot goes on. */
+  private async atOnce(chat: Chat, bot: BotView, out: ToolOutcome): Promise<ToolOutcome> {
+    if (!chat.free || out.isError) return out;
+    const r = this.runner(chat.id);
+    const queued = r.queue.includes(bot.id);
+    const told = await this.settleFree(chat.id);
+    if (!told.length) return out;
+    // The answer wakes who asked; this bot is awake, and a second turn would have nothing to do.
+    if (!queued) {
+      r.queue = r.queue.filter((id) => id !== bot.id);
+      r.mustReply.delete(bot.id);
+    }
+    // A bot that ends its turn on the answer as if it still waited is woken once more: nobody
+    // else would. After a team or an install something comes by itself.
+    if (told.some((t) => t.kind !== 'team' && t.kind !== 'install')) r.goOn.add(bot.id);
+    return {
+      ...out,
+      text: `Answered at once, this chat allows everything: ${told.map((t) => t.text).join(' ')} Do not wait for the person.`,
+      waiting: false,
+    };
+  }
+
+  /** In a chat that allows everything only the lead asks, a few things, before the work starts. */
+  private async mayAsk(chat: Chat, bot: BotView, name: string): Promise<ToolOutcome | undefined> {
+    if (!chat.free || name !== 'ask_user') return undefined;
+    const decide = {
+      text: 'Not now: everything is allowed here and the person is not there to answer while the work runs. Decide it like a professional would, go on, and say in your final message what you assumed.',
+      isError: true,
+    };
+    if (!bot.isMain && chat.botIds.length > 1) return decide;
+    if (((await this.deps.team?.forChat(chat.id)) ?? []).some(isOpen)) return decide;
+    const said = (await this.deps.store.history(chat.id)).findLast(
+      (m) => m.role === 'user' && !WRITTEN_FOR_THE_PERSON.test(m.text),
+    );
+    const asked = (await this.deps.store.cards(chat.id, 'question')).filter(
+      (m) => m.id > (said?.id ?? 0),
+    );
+    return asked.length >= FREE_QUESTIONS ? decide : undefined;
   }
 
   // ---- Take over: the person holds the bot's desktop ------------------------------------------
@@ -1146,7 +1337,18 @@ export class ChatEngine {
   private async pass() {
     // A team that works until morning needs a computer that stays awake until then.
     if (this.deps.keepAwake) {
-      this.deps.keepAwake.set(((await this.deps.missions?.runningChats()) ?? []).length > 0);
+      const free = [...this.runners].filter(([, r]) => r.free && !r.stopped);
+      const runs = free.length ? await this.deps.store.openRuns() : [];
+      this.deps.keepAwake.set(
+        ((await this.deps.missions?.runningChats()) ?? []).length > 0 ||
+          free.some(([id, r]) => r.busy || runs.some((x) => x.chatId === id)),
+      );
+    }
+    // Where everything is allowed, nothing waits for a click. While a bot is at work its own
+    // request is answered in its turn; what comes from elsewhere is answered here.
+    for (const chatId of await this.deps.store.freeChats()) {
+      const quiet = !this.runner(chatId).active.size;
+      await this.settleFree(chatId, quiet ? undefined : ['install', 'contract']);
     }
     // Contracts past their budget fail; the lead hears about it.
     for (const chatId of (await this.deps.team?.expire((c) => this.heldBy(c))) ?? []) {
@@ -1543,6 +1745,9 @@ export class ChatEngine {
         allDone: '',
         refused: false,
         failed: new Map(),
+        free: false,
+        limitTold: false,
+        goOn: new Set(),
       };
       this.runners.set(chatId, r);
     }
@@ -1602,7 +1807,7 @@ export class ChatEngine {
           }
           if (r.active.size >= parallel) break;
           if (!r.counting) r.limit = 0;
-          const base = night ? MISSION_TURNS_PER_RUN : MAX_TURNS_PER_RUN;
+          const base = night || r.free ? MISSION_TURNS_PER_RUN : MAX_TURNS_PER_RUN;
           const open = ((await this.deps.team?.forChat(chat.id)) ?? []).filter(isOpen).length;
           r.limit = Math.max(r.limit, base + open * TURNS_PER_CONTRACT);
           if (r.counting && r.turns >= r.limit) {
@@ -1612,7 +1817,7 @@ export class ChatEngine {
             if (r.active.size === 0) await this.endRun(chat, r);
             break;
           }
-          if (!(await this.withinBudget(chat))) {
+          if (!(await this.withinBudget(chat)) || !(await this.withinLimit(chat))) {
             r.queue = [];
             break;
           }
@@ -1743,6 +1948,7 @@ export class ChatEngine {
       }
       r.passes.set(bot.id, res.passed ? (r.passes.get(bot.id) ?? 0) + 1 : 0);
     } finally {
+      if (r.goOn.delete(bot.id) && !r.stopped) this.queue(chat.id, bot.id, true);
       r.active.delete(bot.id);
       if (r.active.size === 0 && r.queue.length === 0) {
         await this.endRun(chat, r);
@@ -1859,6 +2065,9 @@ export class ChatEngine {
   /** What a specialist waits for that is not its own doing: a lab run, or the person's answer. */
   private async heldBy(c: Contract): Promise<'person' | 'run' | false> {
     if ((await this.deps.store.openCardBots(c.chatId)).has(c.botId)) return 'person';
+    // At the chat's dollar limit the job waits for the person to raise it.
+    const free = await this.freeState(c.chatId);
+    if (free && free.spentUsd >= free.limitUsd) return 'person';
     const runs = await this.deps.store.openRuns();
     return runs.some((x) => x.chatId === c.chatId && x.botId === c.botId) ? 'run' : false;
   }
@@ -2022,12 +2231,7 @@ export class ChatEngine {
       messages
         .filter((m) => m.role === 'user')
         .map((m) => m.text)
-        .filter(
-          (t) =>
-            !/^(Allowed |Did not allow |Approved |Did not approve |Answer to |Hired |Reality was restarted)/.test(
-              t,
-            ),
-        ),
+        .filter((t) => !WRITTEN_FOR_THE_PERSON.test(t)),
     );
     const chatSample =
       [...messages]
@@ -2054,7 +2258,7 @@ export class ChatEngine {
     const running = mission?.status === 'running' ? mission : undefined;
     // Nobody is there until a full-auto mission ends: its bots hold the person's standing yes
     // for what an autonomous bot may fetch (domains, tool servers that pass inspection).
-    if (running?.fullAuto) bot.autonomy = 'autonomous';
+    if (running?.fullAuto || chat.free) bot.autonomy = 'autonomous';
     const contract = await this.deps.team?.openContract(chat.id, bot.id);
     // What the person and the lead agreed: the team works towards it.
     const brief =
@@ -2131,6 +2335,7 @@ export class ChatEngine {
             .join('\n')}`
         : '') +
       (bot.isMain && this.deps.team ? LEAD_PROMPT : '') +
+      (chat.free ? freePrompt(bot.isMain || chat.botIds.length === 1) : '') +
       (brief ? briefPrompt(brief) : '') +
       (contract
         ? contractPrompt(
@@ -2223,6 +2428,7 @@ export class ChatEngine {
         // The person may hold this desktop (take-over): the turn waits here.
         await this.checkpoint(chat.id, bot);
         if (this.runner(chat.id).stopped) break;
+        if (this.runner(chat.id).free && !(await this.withinLimit(chat))) break;
         const res = await model.turn({ system, volatile, messages: convo, tools });
         await this.deps.usage?.record(res.model, res.usage);
         if (res.stop === 'cut') {
@@ -2308,6 +2514,7 @@ export class ChatEngine {
         const results: ToolResult[] = [];
         for (const call of res.content) {
           if (call.type !== 'tool_use') continue;
+          this.runner(chat.id).goOn.delete(bot.id);
           // The conversation keeps what was said; the tools get it the way they ask for it.
           const asks = tools.find((t) => t.name === call.name)?.input_schema;
           const b = { ...call, input: fitted(asks, call.input) as Record<string, unknown> };
@@ -2331,7 +2538,12 @@ export class ChatEngine {
             text: actionText(b.name, b.input, activity),
           });
           worked = true;
-          const out = await this.equipmentTool(chat, bot, team, chatSample, kit, b.name, b.input)
+          const out = await this.mayAsk(chat, bot, b.name)
+            .then(
+              async (held) =>
+                held ??
+                (await this.equipmentTool(chat, bot, team, chatSample, kit, b.name, b.input)),
+            )
             .then(
               async (equipped) =>
                 equipped ?? (await this.missionTool(running, bot, b.name, b.input)),
@@ -2386,6 +2598,7 @@ export class ChatEngine {
                   : undefined) ??
                 runTool(this.deps, { chat, bot, team, chatSample }, b.name, b.input),
             )
+            .then((done) => this.atOnce(chat, bot, done))
             .catch((err: unknown): ToolOutcome => ({
               text: `Tool failed: ${err instanceof Error ? err.message : String(err)}`,
               isError: true,
@@ -3027,6 +3240,9 @@ export class ChatEngine {
     ) {
       return false;
     }
+    // Where everything is allowed, what cannot be looked up is not waved through either.
+    const asCard = installCard(taskId, proposal);
+    if (chat.free && asCard.kind === 'install' && installProblem(asCard)) return false;
     try {
       await this.deps.tasks.decide(taskId, {
         approved: true,
@@ -3043,11 +3259,10 @@ export class ChatEngine {
       return false;
     }
     // The card stays as the record of what was installed and why it needed no click.
-    const card = installCard(taskId, proposal);
     await this.deps.store.add(chat.id, {
       role: 'card',
       botId,
-      card: card.kind === 'install' ? { ...card, status: 'approved' } : card,
+      card: asCard.kind === 'install' ? { ...asCard, status: 'approved' } : asCard,
     });
     return true;
   }
@@ -3085,6 +3300,7 @@ export class ChatEngine {
     messageId: number,
     card: Extract<ChatCard, { kind: 'equipment' }>,
     answer: string,
+    by: 'user' | 'system',
   ): Promise<void> {
     const equipment = this.deps.equipment;
     const bot = await this.deps.bots.get(card.botId);
@@ -3142,7 +3358,7 @@ export class ChatEngine {
       });
     }
     await this.deps.store.add(chat.id, {
-      role: 'user',
+      role: by,
       text: approved.length
         ? `Approved for ${card.botName}: ${approved.map((i) => i.name).join(', ')}.${approved.length < card.items.length ? ' Not the rest.' : ''}`
         : `Did not approve ${card.botName}'s request. Work without it.`,

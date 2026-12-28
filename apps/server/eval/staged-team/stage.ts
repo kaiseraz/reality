@@ -142,7 +142,7 @@ export async function openStage(cast: Cast, port: number, model: AgentModel = ca
   });
   const app = buildApp(config, rt);
   await app.listen({ port, host: '127.0.0.1' });
-  const call = async (method: 'GET' | 'POST', url: string, payload?: object) => {
+  const call = async (method: 'GET' | 'POST' | 'PUT', url: string, payload?: object) => {
     const r = await app.inject({ method, url, ...(payload ? { payload } : {}) });
     if (r.statusCode >= 400) say(`HTTP ${r.statusCode} ${url} ${r.body.slice(0, 300)}`);
     return r.json() as unknown;
@@ -165,6 +165,9 @@ export async function perform(
   cast.add(lead.name, leadScript);
   const chat = (await call('GET', `/api/bots/${lead.id}/chat`)) as { id: string };
   say(`Open: http://127.0.0.1:${stage.port}/#/chat/${chat.id}`);
+  // FREE=1: everything is allowed, and the person answers the lead's questions and nothing else.
+  const free = process.env.FREE === '1';
+  if (free) await call('PUT', `/api/chats/${chat.id}/free`, { limitUsd: 20 });
   await call('POST', `/api/chats/${chat.id}/messages`, { text: person.asks });
   const shown = new Set<string>();
   let quiet = 0;
@@ -195,7 +198,7 @@ export async function perform(
       if (c.kind === 'contract' && c.status === 'review') word = 'Accept';
       if (c.kind === 'sketch' && c.status === 'open')
         word = person.sketch(c.version, seen++) || 'Approve';
-      if (!word) continue;
+      if (!word || (free && c.kind !== 'question')) continue;
       say(`PERSON: ${c.kind} -> ${word}`);
       await call('POST', `/api/chats/${chat.id}/answers/${m.id}`, { answer: word });
       acted = true;
