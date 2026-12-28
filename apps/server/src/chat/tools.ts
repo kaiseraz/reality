@@ -515,7 +515,7 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'computer_browse',
     description:
-      'Opens a web page in the browser on your computer (the user watches live) and returns its title and text. A PDF (a data sheet, a drawing, a standard) is read too, page by page, and kept on your computer; so is a picture or a CAD file. For a new domain call ask_access first; it is granted immediately.',
+      'Opens a web page in the browser on your computer (the user watches live) and returns its title and text. A PDF (a data sheet, a drawing, a standard) is read too, page by page, and kept on your computer; so is a picture or a CAD file. Only if it says that the domain is not allowed, call ask_access and open it again.',
     input_schema: obj({ url: { type: 'string' } }, ['url']),
   },
   {
@@ -2410,6 +2410,13 @@ ${ending(out.output) || '(no output)'}${blocked}`,
           }
           if (page instanceof ComputerError) throw page;
         }
+        if (page.person) {
+          const site = new URL(url).hostname.replace(/^www\./, '');
+          return {
+            text: `${site} asks whether a person is there and does not show its page to you. Do not try to answer or get around that check. Go on with other sources now. If the job really needs this site, say so in your next message: the person can press "Take over" on your screen, tick the check once, and hand back; then open the page again.`,
+            isError: true,
+          };
+        }
         const long = page.text.length > PAGE_CHARS;
         const kept = `/home/gem/library/pages/${pageName(url)}.md`;
         // Kept as text, so that a source needs no second download to be studied.
@@ -2436,7 +2443,10 @@ ${page.text.slice(0, PAGE_CHARS)}${
             page.blocked
               ? `
 (${page.blocked} is not allowed yet; use ask_access.)`
-              : ''
+              : page.text.trim().length < 200
+                ? `
+(Almost no text here. Look with computer_screen: the page may be a picture or a program. If it asks whether a person is there, do not answer that check; use another source.)`
+                : ''
           }`,
           isError: Boolean(page.blocked),
         };

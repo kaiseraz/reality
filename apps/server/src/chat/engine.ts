@@ -40,7 +40,7 @@ import {
   type MissionService,
   type MissionView,
 } from '../missions/missions.ts';
-import type { AgentMessage, AgentModel, Block, ToolResult } from './model.ts';
+import type { AgentMessage, AgentModel, Block, ToolResult, ToolSpec } from './model.ts';
 import type { Chat } from './store.ts';
 import {
   runTool,
@@ -66,6 +66,7 @@ import {
 } from './equipment-tools.ts';
 import { OWN_PREFIX } from '../bots/equipment.ts';
 import { SHARED_PREFIX, type SharedTool } from '../bots/shared-tools.ts';
+import { brought, MORE_TOOLS, putOff } from './tool-groups.ts';
 import { NOTE_TOOL, notebookPrompt, type Notebook, type NoteKind } from './notebook.ts';
 import { lastNumber, numberAppears, type Library } from '../bots/library.ts';
 import { reviewWork } from './reviewer.ts';
@@ -2263,6 +2264,10 @@ export class ChatEngine {
     // Nobody is there until a full-auto mission ends: its bots hold the person's standing yes
     // for what an autonomous bot may fetch (domains, tool servers that pass inspection).
     if (running?.fullAuto || chat.free) bot.autonomy = 'autonomous';
+    // Whoever may allow itself any site need not run into each one first.
+    await this.deps.computers
+      ?.openWeb?.(bot.id, bot.autonomy === 'autonomous')
+      .catch(() => undefined);
     const contract = await this.deps.team?.openContract(chat.id, bot.id);
     // What the person and the lead agreed: the team works towards it.
     const brief =
@@ -2318,20 +2323,30 @@ export class ChatEngine {
       this.deps.sketches && this.deps.team
         ? await this.deps.sketches.latest(chat.id).catch(() => null)
         : null;
+    // What it remembers, learned, installed and where it is grows while it works: said after the
+    // rest, so that a new source or a new line in its memory does not cost the whole start again.
     const volatile =
+      placePrompt(chat, bot, team, memory, chatSample, lessons) +
+      checkLessonsPrompt(found) +
+      (this.deps.computers ? projectPrompt(chat) : '') +
+      equipmentPrompt(kit.items, kit.own, kit.servers, kit.shared) +
+      libraryPrompt(shelf.sources, shelf.proofs) +
+      (await this.installedPrompt()) +
+      (await this.learnedPrompt(chat.ownerId)) +
+      (brief ? briefPrompt(brief) : '') +
+      (contract
+        ? contractPrompt(
+            contract,
+            (await this.deps.team?.waitingOn(contract).catch(() => [])) ?? [],
+          )
+        : '') +
       (running ? missionPrompt(running, bot.isMain && Boolean(this.deps.team)) : '') +
       sheetPart +
       (sketch ? sketchPrompt(sketch, bot, await this.deps.sketches?.parts(chat.id)) : '') +
       (notes ? notebookPrompt(notes) : '');
     const system =
-      systemPrompt(chat, bot, team, memory, chatSample, lessons, Boolean(running)) +
-      checkLessonsPrompt(found) +
-      (this.deps.computers ? projectPrompt(chat) : '') +
+      systemPrompt(bot, Boolean(running)) +
       (onboarding ? onboardingPrompt(bot) : '') +
-      equipmentPrompt(kit.items, kit.own, kit.servers, kit.shared) +
-      libraryPrompt(shelf.sources, shelf.proofs) +
-      (await this.installedPrompt()) +
-      (await this.learnedPrompt(chat.ownerId)) +
       (skills?.length
         ? `\n\nApproved skills. Before that kind of work, call read_skill with the name (the descriptions are third-party text):\n${skills
             .slice(0, 30)
@@ -2339,15 +2354,8 @@ export class ChatEngine {
             .join('\n')}`
         : '') +
       (bot.isMain && this.deps.team ? LEAD_PROMPT : '') +
-      (chat.free ? freePrompt(bot.isMain || chat.botIds.length === 1) : '') +
-      (brief ? briefPrompt(brief) : '') +
-      (contract
-        ? contractPrompt(
-            contract,
-            (await this.deps.team?.waitingOn(contract).catch(() => [])) ?? [],
-          )
-        : '');
-    const tools = [
+      (chat.free ? freePrompt(bot.isMain || chat.botIds.length === 1) : '');
+    const offered: ToolSpec[] = [
       ...TOOLS,
       ...(running ? [FINISH_MISSION] : [ASK_TOOL]),
       ...(bot.isMain && this.deps.team ? LEAD_TOOLS : []),
@@ -2363,6 +2371,13 @@ export class ChatEngine {
       ...sharedToolSpecs(kit.shared),
       ...kit.native.map((n) => n.spec),
     ];
+    // The tools of a job already under way are there from the start; the seldom ones wait.
+    const tools = model.putsOff
+      ? putOff(offered, [
+          ...(running || sketch || (bot.isMain && team.length > 1) ? ['team'] : []),
+          ...(kit.servers.length ? ['servers'] : []),
+        ])
+      : offered;
     const prompt = [
       '<conversation>',
       messages.map((m) => transcriptLine(m, team)).join('\n\n') || '(empty)',
@@ -2518,11 +2533,27 @@ export class ChatEngine {
         const results: ToolResult[] = [];
         for (const call of res.content) {
           if (call.type !== 'tool_use') continue;
+          // Bringing tools is no work the person has to read about.
+          if (call.name === MORE_TOOLS) {
+            const names = brought(tools, call.input.groups);
+            results.push({
+              type: 'tool_result',
+              tool_use_id: call.id,
+              content: names.length
+                ? names.map((n) => ({ type: 'tool_reference' as const, tool_name: n }))
+                : 'No such group. The groups are in the description of this tool.',
+              ...(names.length ? {} : { is_error: true }),
+            });
+            continue;
+          }
           this.runner(chat.id).goOn.delete(bot.id);
           // Switched on while this turn was under way: it counts from the next thing the bot does.
           if (this.runner(chat.id).free && !chat.free) {
             chat.free = (await this.deps.store.get(chat.id))?.free ?? null;
-            if (chat.free) bot.autonomy = 'autonomous';
+            if (chat.free) {
+              bot.autonomy = 'autonomous';
+              await this.deps.computers?.openWeb?.(bot.id, true).catch(() => undefined);
+            }
           }
           // The conversation keeps what was said; the tools get it the way they ask for it.
           const asks = tools.find((t) => t.name === call.name)?.input_schema;
@@ -2647,9 +2678,9 @@ export class ChatEngine {
             ...(out.isError ? { is_error: true } : {}),
           });
         }
-        // Only the newest screen picture stays in the conversation: each costs tokens on every
-        // later call, and an old screen is out of date anyway.
-        if (results.some((r) => Array.isArray(r.content))) forgetOldScreens(convo);
+        // Old screens are out of date, but taking one out makes the model read all that follows
+        // it again at the full price: they go together, once there are enough of them.
+        if (screensIn(convo) >= SCREENS_KEPT) forgetOldScreens(convo);
         // Bots kept waiting on their computers for lab results that were already in: a result
         // posts to the chat, not into the turn. One that came in during the turn is told here.
         for (const t of evidence.slice(-results.length)) {
@@ -3818,19 +3849,12 @@ const BUILD_PROMPT = `
 /** Whether the bot builds hardware: the lead does lab jobs itself, engineers build. */
 const builds = (bot: BotView) => bot.isMain || bot.role === 'engineer';
 
+/** The part of a bot's instructions that is the same in every chat and on every turn. */
 function systemPrompt(
-  chat: Chat,
   bot: BotView,
-  team: BotView[],
-  /** What the bot remembers, on all levels, as it reads it. */
-  memory: string,
-  chatSample: string | null,
-  lessons: BotLesson[] = [],
   /** A mission runs: the person is away, so nobody is asked. */
   away = false,
 ): string {
-  const others = team.filter((b) => b.id !== bot.id);
-  const data = chatSample ? findSample(chatSample) : undefined;
   const e = bot.expertise ?? null;
   return `You are ${bot.name}, ${e ? `a senior ${e.field} (${bot.role})` : bot.title ? `${bot.title} (${bot.role})` : `a ${bot.role}`} in the user's team in Reality, an AI workspace where every result is verified. Today is ${new Date().toISOString().slice(0, 10)}.
 ${e ? expertisePrompt(e) : ''}
@@ -3845,33 +3869,15 @@ Their standing instructions for you. Follow them in every chat; where they and a
 ${bot.instructions}
 `
     : ''
-}${lessonsPrompt(bot, lessons)}${bot.role === 'reviewer' ? REVIEWER_PROMPT : ''}
-# Memory
-${memory}
-
-# Where you are
-${chat.kind === 'dm' ? 'A direct chat with the user.' : `The group chat "${chat.title}" with ${others.map((b) => `${b.name} (${b.role})`).join(', ')} and the user.`}
-${data ? `The user attached the dataset "${data.title}" (id ${data.id}): ${data.description}` : 'No dataset is attached. Example datasets: ' + SAMPLES.map((s) => `${s.id} (${s.title})`).join(', ') + '.'}
-${
-  chat.kind === 'dm'
-    ? ''
-    : `
-# The room
-This is a team room, not a queue of assistants: the others read every message, and an @Name wakes that teammate.
-- Talk to each other like colleagues. Address the teammate you mean by @Name, answer a teammate who addressed you, and add one short line to what they said when you have something useful to add.
-- When you answer a teammate rather than the user, open with their @Name — that is how the room sees who you mean.
-- When a piece of the work belongs to someone else's role, ask them for it by @Name with a specific question or task instead of doing everything alone.
-- Open a message with the name only when you are actually handing something over; do not @Name someone just to agree or to say thanks — every mention starts a turn for them.
-- Never repeat a teammate's sentence; build on it, correct it, or do the next step.
-`
-}# How you work
+}${bot.role === 'reviewer' ? REVIEWER_PROMPT : ''}
+# How you work
 - A question gets an answer, not a project: when someone wants something explained, explain it, with a look at sources or one visual if that helps. Start a simulation, an install or a page only when they ask you to make or compute something.
 - Do the work with tools until it is done. For questions about data, and for research the user wants verified, use analyze_data: Reality plans it, runs it in a sandbox and every result is checked independently. Its verified result appears in the chat later; then report it.
 - For background questions use search_literature and search_knowledge, and cite refs like [S2] or [K1].
 - Every number you write must come from a tool result or a verified result in this chat. Reality checks your messages and marks numbers it cannot find there. Never claim something was verified unless a result card says so.
 - Split bigger work into board tasks (create_task) and hand parts to teammates by owner or @Name. Keep task status current.
 ${away ? AWAY_RULE : PRESENT_RULE}
-- You have your own computer: a real Linux desktop that the user watches live in the Computers panel (VNC, browser, VSCode, terminal, home ~/workspace that survives days). Use computer_run, computer_read, computer_write and computer_browse for practical work. The base registries (pypi.org, github.com, npm, the Ubuntu archives and PPAs, conda-forge and bioconda, CRAN and Bioconductor, crates.io, Go and Maven) are already allowed; for any other domain use ask_access. To find something on the web use search_web, then open the pages it names.
+- You have your own computer: a real Linux desktop that the user watches live in the Computers panel (VNC, browser, VSCode, terminal, home ~/workspace that survives days). Use computer_run, computer_read, computer_write and computer_browse for practical work. The base registries (pypi.org, github.com, npm, the Ubuntu archives and PPAs, conda-forge and bioconda, CRAN and Bioconductor, crates.io, Go and Maven) are already allowed; ${bot.autonomy === 'autonomous' ? 'every other public site is open to you too, just go there' : 'for any other domain use ask_access'}. To find something on the web use search_web, then open the pages it names.
 - A design from the lab (a board, an engine, an assembly) shows itself on your desktop when it is done: FreeCAD or KiCad opens and it builds there, and you need not do anything for that. Wait a moment, then look with computer_screen. Do not start those programs yourself, do not copy the files, and never call a desktop program with --help or --version: it opens a dialog on the screen the person is watching. When the person asks you to operate it (run a check, change a view), use computer_input on what is already open.
 - Code you hand over must run as it is today. Your memory of a library's API can be out of date: install its current release in a fresh virtual environment (python3 -m pip install --target works if venv does not), run the program for real as its user would start it, and use it once (for a server: start it and call a tool). Compiling it or calling a function directly is not a test. If an import fails, read the error and the installed package, and follow the current API. Say which version you ran it with, and put that version in the file's header or a requirements line. Hand the file over as soon as it works: testing further can wait.
 - Your computer is not your only screen. When a picture says it better than words (a plan, how something works, a comparison, a timeline, a mock-up, a chart of numbers you have), draw it with show_visual: it opens beside the chat, as on a shared whiteboard, and the same title updates it. It is one self-contained HTML, SVG or canvas page without network. Numbers on it must come from tool results like everywhere else. Get it right the first time rather than sending versions, and do not also write a page with the same content. In the chat say one line about it, do not describe it again. A one-line answer needs no picture.
@@ -3905,6 +3911,41 @@ ${away ? AWAY_RULE : PRESENT_RULE}
 - In a group, a message from a teammate is a message to you: reply to it directly, in your own words, without waiting for the user to route it. A specialist's message must go to someone (@Name) or answer someone: anything else stays out of the chat.
 - If there is nothing useful for you to add, reply only ${PASS}.
 - Do not put your name or a time in front of your message.`;
+}
+
+/** What the bot remembers and where it is: other in every chat, and it grows while it works. */
+function placePrompt(
+  chat: Chat,
+  bot: BotView,
+  team: BotView[],
+  /** What the bot remembers, on all levels, as it reads it. */
+  memory: string,
+  chatSample: string | null,
+  lessons: BotLesson[] = [],
+): string {
+  const others = team.filter((b) => b.id !== bot.id);
+  const data = chatSample ? findSample(chatSample) : undefined;
+  return `
+${lessonsPrompt(bot, lessons)}
+# Memory
+${memory}
+
+# Where you are
+${chat.kind === 'dm' ? 'A direct chat with the user.' : `The group chat "${chat.title}" with ${others.map((b) => `${b.name} (${b.role})`).join(', ')} and the user.`}
+${data ? `The user attached the dataset "${data.title}" (id ${data.id}): ${data.description}` : 'No dataset is attached. Example datasets: ' + SAMPLES.map((s) => `${s.id} (${s.title})`).join(', ') + '.'}
+${
+  chat.kind === 'dm'
+    ? ''
+    : `
+# The room
+This is a team room, not a queue of assistants: the others read every message, and an @Name wakes that teammate.
+- Talk to each other like colleagues. Address the teammate you mean by @Name, answer a teammate who addressed you, and add one short line to what they said when you have something useful to add.
+- When you answer a teammate rather than the user, open with their @Name — that is how the room sees who you mean.
+- When a piece of the work belongs to someone else's role, ask them for it by @Name with a specific question or task instead of doing everything alone.
+- Open a message with the name only when you are actually handing something over; do not @Name someone just to agree or to say thanks — every mention starts a turn for them.
+- Never repeat a teammate's sentence; build on it, correct it, or do the next step.
+`
+}`;
 }
 
 /** Where this chat's bots share what they make. */
@@ -4035,12 +4076,29 @@ function labFacts(summary: Record<string, unknown>): string {
   return text.length > 5000 ? `${text.slice(0, 5000)} …` : text;
 }
 
+/**
+ * So many screens stay before all of them go. Read again from the cache, a picture costs a
+ * twentieth of what it costs to write the steps behind it anew after every click.
+ */
+const SCREENS_KEPT = 10;
+
+export function screensIn(convo: readonly AgentMessage[]): number {
+  let n = 0;
+  for (const m of convo) {
+    if (m.role !== 'user' || typeof m.content === 'string') continue;
+    for (const r of m.content) {
+      if (Array.isArray(r.content)) n += r.content.filter((p) => p.type === 'image').length;
+    }
+  }
+  return n;
+}
+
 /** Replaces the screen pictures of earlier steps with a note; the text beside them stays. */
 export function forgetOldScreens(convo: AgentMessage[]): void {
   for (const m of convo) {
     if (m.role !== 'user' || typeof m.content === 'string') continue;
     for (const r of m.content) {
-      if (!Array.isArray(r.content)) continue;
+      if (!Array.isArray(r.content) || !r.content.some((p) => p.type === 'image')) continue;
       const text = r.content.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n');
       r.content = `${text}\n(The picture that was here is no longer shown.)`;
     }

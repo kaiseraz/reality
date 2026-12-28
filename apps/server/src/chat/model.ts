@@ -19,6 +19,8 @@ export interface ToolSpec {
   name: string;
   description: string;
   input_schema: Record<string, unknown>;
+  /** Not shown to the model until a tool result refers to it (see tool-groups.ts). */
+  later?: boolean | undefined;
 }
 
 export type Block =
@@ -27,7 +29,9 @@ export type Block =
 
 export type ToolResultPart =
   | { type: 'text'; text: string }
-  | { type: 'image'; source: { type: 'base64'; media_type: 'image/jpeg'; data: string } };
+  | { type: 'image'; source: { type: 'base64'; media_type: 'image/jpeg'; data: string } }
+  /** Shows the model a tool that was put off. */
+  | { type: 'tool_reference'; tool_name: string };
 
 export interface ToolResult {
   type: 'tool_result';
@@ -66,12 +70,16 @@ export interface TurnRequest {
 
 export interface AgentModel {
   readonly name: string;
+  /** Whether tools can be put off until they are asked for; otherwise all are shown at once. */
+  readonly putsOff?: boolean | undefined;
   turn(req: TurnRequest): Promise<TurnResult>;
 }
 
 export class SdkAgentModel implements AgentModel {
   private readonly client: Anthropic;
   private readonly thoughts = new Thoughts();
+  /** An endpoint that will not have tools put off gets them all at once from then on. */
+  private allAtOnce = false;
 
   constructor(private readonly config: ModelConfig) {
     this.client = createClient(config);
@@ -79,6 +87,10 @@ export class SdkAgentModel implements AgentModel {
 
   get name(): string {
     return this.config.model;
+  }
+
+  get putsOff(): boolean {
+    return this.config.provider === 'anthropic' && !this.allAtOnce;
   }
 
   /**
@@ -90,7 +102,7 @@ export class SdkAgentModel implements AgentModel {
     for (let attempt = 0; ; attempt++) {
       const convo = this.thoughts.weave(
         [req.system, req.volatile, req.tools],
-        sendable(req.messages),
+        sendable(this.putsOff ? req.messages : spelledOut(req.messages)),
       );
       try {
         const res = await this.client.messages.create({
@@ -123,8 +135,8 @@ export class SdkAgentModel implements AgentModel {
             ? {
                 tools:
                   this.config.provider === 'anthropic'
-                    ? markedTools(req.tools)
-                    : (req.tools as Anthropic.Tool[]),
+                    ? markedTools(req.tools, this.putsOff)
+                    : (req.tools.map(shown) as Anthropic.Tool[]),
                 ...(req.wordsOnly && this.config.provider === 'anthropic'
                   ? { tool_choice: { type: 'none' as const } }
                   : {}),
@@ -170,6 +182,10 @@ export class SdkAgentModel implements AgentModel {
         // Never worth a failed turn: refused with its thoughts, the step goes again without them.
         if (convo.count && /thinking|signature/i.test(e.message)) {
           this.thoughts.off = true;
+          continue;
+        }
+        if (this.putsOff && /defer_loading|tool.?reference/i.test(e.message)) {
+          this.allAtOnce = true;
           continue;
         }
         if (e instanceof ModelCallError && e.retryable && attempt < RETRIES.length) {
@@ -224,11 +240,34 @@ export function sendable(messages: AgentMessage[]): AgentMessage[] {
  * The tools with a cache marker of their own: they come first in what Claude caches, so they are
  * still served from it when a bot's instructions changed, or for another bot with the same tools.
  */
-function markedTools(tools: ToolSpec[]): Anthropic.Tool[] {
+function markedTools(tools: ToolSpec[], putsOff: boolean): Anthropic.Tool[] {
+  // One that is put off may not carry the marker: it is no part of what is cached.
+  const last = tools.findLastIndex((t) => !(putsOff && t.later));
   return tools.map((t, i) => ({
-    ...(t as Anthropic.Tool),
-    ...(i === tools.length - 1 ? { cache_control: { type: 'ephemeral' as const } } : {}),
+    ...(shown(t) as Anthropic.Tool),
+    ...(putsOff && t.later ? { defer_loading: true } : {}),
+    ...(i === last ? { cache_control: { type: 'ephemeral' as const } } : {}),
   }));
+}
+
+/** A tool as an endpoint knows it, without what is only for Reality. */
+function shown({ later: _later, ...tool }: ToolSpec): ToolSpec {
+  return tool;
+}
+
+/** References to tools as words, for an endpoint that shows every tool from the start. */
+function spelledOut(messages: AgentMessage[]): AgentMessage[] {
+  return messages.map((m) => {
+    if (m.role !== 'user' || typeof m.content === 'string') return m;
+    return {
+      role: 'user' as const,
+      content: m.content.map((r) => {
+        if (!Array.isArray(r.content)) return r;
+        const names = r.content.flatMap((p) => (p.type === 'tool_reference' ? [p.tool_name] : []));
+        return names.length ? { ...r, content: `Ready to use: ${names.join(', ')}.` } : r;
+      }),
+    };
+  });
 }
 
 /** Waits before the retries of a call that failed for a passing reason. */

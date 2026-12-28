@@ -200,8 +200,12 @@ describe('an independent senior reviews the work', () => {
   class Reviewer implements AgentModel {
     readonly name = 'reviewer-script';
     systems: string[] = [];
-    async turn(req: { system: string; messages: AgentMessage[] }): Promise<TurnResult> {
-      this.systems.push(req.system);
+    async turn(req: {
+      system: string;
+      volatile?: string | undefined;
+      messages: AgentMessage[];
+    }): Promise<TurnResult> {
+      this.systems.push(req.system + (req.volatile ?? ''));
       const reran = JSON.stringify(req.messages).includes('-7.9 dB');
       const content: Block[] = reran
         ? [

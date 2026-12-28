@@ -458,6 +458,15 @@ export interface RecentFolder {
   exists: boolean;
 }
 
+/**
+ * Whether an action line of a bot is work the person can watch: on its computer or on the lab bench.
+ * The chat shows the screens when the first one of a job arrives.
+ */
+export const isScreenWork = (text: string): boolean =>
+  /^(works on its computer|reads a file on its computer|writes a file on its computer|browses the web|opens it on its desktop|shows the result on its desktop|looks at its screen|operates its desktop|on its desktop: |checks the edited board|sets up a simulation|runs an experiment on the bench)/.test(
+    text,
+  );
+
 export interface ChatState extends ChatSummary {
   messages: ChatMessage[];
   tasks: BoardTask[];

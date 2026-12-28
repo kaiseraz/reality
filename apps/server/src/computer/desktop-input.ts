@@ -234,10 +234,10 @@ export function buildInputCommand(input: Record<string, unknown>): string {
       const y1 = coord(input.y, SCREEN_HEIGHT, 'y');
       const x2 = coord(input.x2, SCREEN_WIDTH, 'x2');
       const y2 = coord(input.y2, SCREEN_HEIGHT, 'y2');
-      const steps = 20;
+      const steps = 40;
       const path = Array.from({ length: steps }, (_, i) => {
         const t = (i + 1) / steps;
-        return `mousemove ${Math.round(x1 + (x2 - x1) * t)} ${Math.round(y1 + (y2 - y1) * t)} sleep 0.03`;
+        return `mousemove ${Math.round(x1 + (x2 - x1) * t)} ${Math.round(y1 + (y2 - y1) * t)} sleep 0.015`;
       }).join(' ');
       return xdo(`mousemove ${x1} ${y1} mousedown 1 sleep 0.1 ${path} mouseup 1`);
     }
@@ -295,7 +295,11 @@ export function buildInputCommand(input: Record<string, unknown>): string {
  * on the screen. Six shell calls with a fixed wait and a full-screen OCR each time took 8.4 s per
  * action; text is now read only where the screen changed.
  */
-const STEP_SCRIPT = readFileSync(new URL('./desk-step.py', import.meta.url), 'utf8');
+const POINTER_SCRIPT = readFileSync(new URL('./desk-pointer.py', import.meta.url), 'utf8');
+const STEP_SCRIPT = `${POINTER_SCRIPT}\n${readFileSync(new URL('./desk-step.py', import.meta.url), 'utf8')}`;
+
+/** Gives the pointer its look when a computer starts, before the first program takes up the old one. */
+export const DRESS_POINTER = `echo ${Buffer.from(`${POINTER_SCRIPT}\ndress_pointer()\n`, 'utf8').toString('base64')} | base64 -d | python3 - >/dev/null 2>&1`;
 
 export interface StepJob {
   /** A shell command run first (e.g. bringing KiCad's menus back). */

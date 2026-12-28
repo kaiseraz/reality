@@ -49,10 +49,14 @@ class TeamModel implements AgentModel {
   adaStep = 0;
   adaSaw = '';
   reviews = 0;
-  async turn(req: { system: string; messages: AgentMessage[] }): Promise<TurnResult> {
+  async turn(req: {
+    system: string;
+    volatile?: string | undefined;
+    messages: AgentMessage[];
+  }): Promise<TurnResult> {
     const seen = JSON.stringify(req.messages);
     const who = /You are (\w+),/.exec(req.system)?.[1] ?? '';
-    this.systems[who] = req.system;
+    this.systems[who] = req.system + (req.volatile ?? '');
     const call = (name: string, input: Record<string, unknown>): Block[] => [
       { type: 'tool_use', id: `${who}-${name}`, name, input },
     ];

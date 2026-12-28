@@ -26,6 +26,7 @@ class ScriptedModel implements AgentModel {
 
   async turn(req: {
     system: string;
+    volatile?: string | undefined;
     messages: AgentMessage[];
     tools: { name: string }[];
   }): Promise<TurnResult> {
@@ -33,7 +34,7 @@ class ScriptedModel implements AgentModel {
     this.calls.push({
       bot,
       messages: req.messages,
-      system: req.system,
+      system: req.system + (req.volatile ?? ''),
       tools: req.tools.map((t) => t.name),
     });
     const next = this.scripts.get(bot)?.shift();

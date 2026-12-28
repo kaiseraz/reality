@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import {
+  asksForPerson,
   BotComputers,
   computerPath,
   isBackgroundHost,
@@ -33,6 +34,15 @@ describe('paths and programs on a bot computer', () => {
 });
 
 describe('bot computer access rules', () => {
+  it('knows a page that asks for a person from a page about such checks', () => {
+    expect(asksForPerson('Just a moment...', '# www.printables.com')).toBe(true);
+    expect(asksForPerson('', '## Performing security verification\nThis website uses')).toBe(true);
+    expect(asksForPerson('Shop', 'Please verify you are human to go on')).toBe(true);
+    expect(asksForPerson('Shelf bracket', 'Holds 2 kg, four screws')).toBe(false);
+    const article = `How sites verify you are human. ${'Long text about it. '.repeat(300)}`;
+    expect(asksForPerson('Bot checks explained', article)).toBe(false);
+  });
+
   it('asks once per site, not once per host a page reaches for', () => {
     expect(siteOf('upload.wikimedia.org')).toBe('wikimedia.org');
     expect(siteOf('https://en.wikipedia.org/wiki/Lipase')).toBe('wikipedia.org');

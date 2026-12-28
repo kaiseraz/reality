@@ -79,6 +79,7 @@ export function Workbench({
   team,
   header,
   focusVisual = null,
+  focusComputers = null,
   onFolderChange = noop,
   maximized = false,
   onMaximize = noop,
@@ -89,19 +90,22 @@ export function Workbench({
   header?: React.ReactNode;
   /** The message of a visual to bring to the front. */
   focusVisual?: VisualFocus | null;
+  /** The job whose screens come to the front, once per job; the newer of the two wins. */
+  focusComputers?: { job: string } | null;
   onFolderChange?: () => void;
   /** Filling the window: the chat and the sidebar step aside. */
   maximized?: boolean;
   onMaximize?: (max: boolean) => void;
   onClose?: () => void;
 }) {
-  // A tab chosen by hand holds until the next visual asks to be seen.
-  const [pick, setPick] = useState<{ tab: Tab; under: VisualFocus | null }>({
+  // A tab chosen by hand holds until the next visual, or the screens of a new job, ask to be seen.
+  const front = focusComputers ?? focusVisual;
+  const [pick, setPick] = useState<{ tab: Tab; under: typeof front }>({
     tab: 'computers',
     under: null,
   });
-  const tab = pick.under === focusVisual ? pick.tab : 'visuals';
-  const setTab = (t: Tab) => setPick({ tab: t, under: focusVisual });
+  const tab = pick.under === front ? pick.tab : focusComputers ? 'computers' : 'visuals';
+  const setTab = (t: Tab) => setPick({ tab: t, under: front });
   const [width, startResize] = useWidth();
   const [mission, setMission] = useState<Mission | null>(null);
   const messageCount = state.messages.length;

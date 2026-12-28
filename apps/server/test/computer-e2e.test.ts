@@ -37,6 +37,24 @@ describe.skipIf(!enabled)('bot computer (docker, network)', () => {
     await rt?.close();
   }, 120_000);
 
+  it('reaches every public site when opened, and never what is inside', async () => {
+    const pc = rt.computers;
+    if (!pc) throw new Error('computers are off');
+    const codes = async () =>
+      (
+        await pc.exec(
+          botId,
+          'for u in http://example.com http://host.docker.internal:80 http://192.168.1.1 http://www.google-analytics.com; do curl -s -o /dev/null -m 15 -w "%{http_code} " $u; done',
+          70,
+        )
+      ).output.trim();
+    expect(await codes()).toBe('403 403 403 403');
+    await pc.openWeb(botId, true);
+    expect(await codes()).toBe('200 403 403 403');
+    await pc.openWeb(botId, false);
+    expect(await codes()).toBe('403 403 403 403');
+  }, 180_000);
+
   it('runs commands in a home folder that survives a restart', async () => {
     const pc = rt.computers;
     if (!pc) throw new Error('computers are off');

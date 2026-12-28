@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentMessage } from '../src/chat/model.ts';
-import { forgetOldScreens } from '../src/chat/engine.ts';
+import { forgetOldScreens, screensIn } from '../src/chat/engine.ts';
 import { TOOLS } from '../src/chat/tools.ts';
 import {
   buildInputCommand,
@@ -14,6 +14,7 @@ import {
   parseStep,
   phrasesFromWords,
   type ScreenWord,
+  DRESS_POINTER,
 } from '../src/computer/desktop-input.ts';
 
 describe('a bot operating its desktop', () => {
@@ -35,6 +36,23 @@ describe('a bot operating its desktop', () => {
     expect(cmd).toContain('mousedown 1');
     expect(cmd.match(/mousemove/g)?.length).toBeGreaterThan(10);
     expect(cmd.trim().endsWith('mouseup 1')).toBe(true);
+  });
+
+  it('brings the pointer along: its look and the glide to where an action starts', () => {
+    const code = buildStepCode({ actions: [], settle: false, read: false });
+    expect(code).toContain('def glide(');
+    expect(code).toContain('pointer_to(cmd)');
+    // The glide reads the command: what is built here must be what it looks for.
+    const start = /re\.match\(r"([^"]+)"/.exec(code)?.[1] ?? 'missing';
+    for (const action of ['move', 'click', 'double_click', 'right_click', 'scroll', 'drag']) {
+      const cmd = buildInputCommand({ action, x: 12, y: 34, x2: 56, y2: 78, direction: 'up' });
+      expect(new RegExp(`^${start}`).exec(cmd)?.slice(1)).toEqual(['12', '34']);
+    }
+    expect(new RegExp(`^${start}`).test(buildInputCommand({ action: 'type', text: 'a' }))).toBe(
+      false,
+    );
+    const dress = Buffer.from(/echo (\S+)/.exec(DRESS_POINTER)?.[1] ?? '', 'base64').toString();
+    expect(dress.trim().endsWith('dress_pointer()')).toBe(true);
   });
 
   it('cannot be talked into running something else', () => {
@@ -199,7 +217,7 @@ describe('a bot operating its desktop', () => {
     );
   });
 
-  it('keeps only the newest screen picture in the conversation', () => {
+  it('takes old screen pictures out of the conversation, and nothing else', () => {
     const picture = {
       type: 'image' as const,
       source: { type: 'base64' as const, media_type: 'image/jpeg' as const, data: 'AAAA' },
@@ -215,13 +233,21 @@ describe('a bot operating its desktop', () => {
             content: [{ type: 'text', text: 'Windows: KiCad' }, picture],
           },
           { type: 'tool_result', tool_use_id: 'b', content: 'plain' },
+          {
+            type: 'tool_result',
+            tool_use_id: 'c',
+            content: [{ type: 'tool_reference', tool_name: 'run_python' }],
+          },
         ],
       },
     ];
+    expect(screensIn(convo)).toBe(1);
     forgetOldScreens(convo);
+    expect(screensIn(convo)).toBe(0);
     const results = convo[1]!.content as { content: unknown }[];
     expect(JSON.stringify(convo)).not.toContain('AAAA');
     expect(results[0]!.content).toContain('Windows: KiCad');
     expect(results[1]!.content).toBe('plain');
+    expect(results[2]!.content).toEqual([{ type: 'tool_reference', tool_name: 'run_python' }]);
   });
 });

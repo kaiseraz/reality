@@ -21,12 +21,17 @@ class OverclaimingModel implements AgentModel {
   readonly offered: { system: string; tools: string[] }[] = [];
   async turn(req: {
     system: string;
+    volatile?: string | undefined;
     messages: AgentMessage[];
     tools: { name: string }[];
   }): Promise<TurnResult> {
     // While the mission runs the bot can close it (finish_mission); after that the chat is a chat again.
     const open = req.tools.some((t) => t.name === 'finish_mission');
-    if (open) this.offered.push({ system: req.system, tools: req.tools.map((t) => t.name) });
+    if (open)
+      this.offered.push({
+        system: req.system + (req.volatile ?? ''),
+        tools: req.tools.map((t) => t.name),
+      });
     const seen = JSON.stringify(req.messages);
     let content: Block[];
     if (!seen.includes('Started lab task') && !seen.includes('Lab simulation fcc_crystal')) {

@@ -36,6 +36,20 @@ QUIET_S = 0.6  # nothing changed this long after the action: it is done
 STILL_S = 0.25  # changed and then still this long: a page or a dialog comes in more than one go
 MOST_S = 2.5  # a screen that never calms down (an animation) is taken as it is
 ENV = dict(os.environ, DISPLAY=DISPLAY, OMP_THREAD_LIMIT="1")
+HOVER_S = 0.05  # what lights up under the pointer does so before the click is judged
+
+def pointer_to(cmd):
+    """The pointer in its own look, gliding to where the action starts (desk-pointer.py)."""
+    try:
+        if not globals().get("POINTER_DRESSED"):
+            globals()["POINTER_DRESSED"] = True
+            dress_pointer()
+    except Exception:
+        pass
+    try:
+        return glide(cmd)
+    except Exception:
+        return False
 
 
 
@@ -192,6 +206,9 @@ def reality_desk_step(job):
     frame = grab()
     before = sig(frame)
     for i, cmd in enumerate(job.get("actions", [])):
+        if pointer_to(cmd):
+            time.sleep(HOVER_S)
+            before = sig(grab())
         done = subprocess.run(cmd, shell=True, env=ENV, capture_output=True, text=True, timeout=110)
         if done.returncode != 0:
             result["failed"] = {

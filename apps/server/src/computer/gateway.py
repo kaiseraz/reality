@@ -4,7 +4,9 @@ bridge (internet) and the internal bot network (no internet). It does three thin
 
 1. Forward proxy on :3128 for the bot computers. A request goes out only if its host is on
    that bot's allowlist (the domain or a subdomain of it), and only to ports 80 and 443.
-   Everything else is refused with 403. Every decision is logged as an event.
+   Everything else is refused with 403. Every decision is logged as an event. "*" on the list
+   opens every public site; counters and advertising stay out unless a list names them, and
+   addresses inside (this machine, the local network) are never reached.
 2. Relays: each bot computer gets a port here (47100+) that pipes raw TCP to the bot's
    container on :8080, so Reality reaches the computer (API, live screen) without the
    computer itself being on a network with internet access.
@@ -53,13 +55,32 @@ def bot_of(ip):
     return ip_cache["map"].get(ip)
 
 
-def allowed(bot, host):
+# They count and advertise; no page needs them to be read.
+TRACKERS = (
+    "adnxs.com", "adsrvr.org", "amazon-adsystem.com", "amplitude.com", "analytics.tiktok.com",
+    "atmyback.net", "bat.bing.com", "clarity.ms", "connect.facebook.net", "criteo.com",
+    "criteo.net", "doubleclick.net", "dynatrace.com", "fullstory.com", "google-analytics.com",
+    "googleadservices.com", "googlesyndication.com", "googletagmanager.com", "hotjar.com",
+    "hotjar.io", "klaviyo.com", "mixpanel.com", "mouseflow.com", "nr-data.net", "outbrain.com",
+    "i.posthog.com", "pubmatic.com", "quantserve.com", "rubiconproject.com",
+    "scorecardresearch.com", "segment.com", "segment.io", "shareasale.com", "shopifysvc.com",
+    "taboola.com", "tiqcdn.com", "zbanx.com",
+)
+
+
+def under(host, domains):
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+def verdict(bot, host):
+    """allowed, denied, or tracker: refused like denied, but nothing anyone is asked about."""
     host = host.lower().rstrip(".")
-    for d in state["allow"].get(bot, []):
-        d = d.lower()
-        if host == d or host.endswith("." + d):
-            return True
-    return False
+    domains = [d.lower() for d in state["allow"].get(bot, [])]
+    if under(host, domains):
+        return "allowed"
+    if under(host, TRACKERS):
+        return "tracker"
+    return "allowed" if "*" in domains else "denied"
 
 
 async def public_address(host, port):
@@ -138,8 +159,9 @@ async def proxy(reader, writer):
             host, _, port = hostport.partition(":")
             port = int(port or 80)
         host = host.strip("[]")
-        if not bot or port not in (80, 443) or not allowed(bot, host):
-            log(bot or "?", "denied", host)
+        said = verdict(bot, host) if bot and port in (80, 443) else "denied"
+        if said != "allowed":
+            log(bot or "?", said, host)
             refuse(writer, host)
             await writer.drain()
             writer.close()

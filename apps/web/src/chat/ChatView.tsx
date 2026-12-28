@@ -13,6 +13,7 @@ import { FolderChip, FolderChooser } from './ProjectFolder.tsx';
 import type { VisualFocus } from './VisualPanel.tsx';
 import { Workbench } from './Workbench.tsx';
 import { splitNote } from './note.ts';
+import { screenJob } from './screens.ts';
 import { CommandMenu, matchingCommands, parseCommand, startMission } from './commands.tsx';
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -55,9 +56,16 @@ export function ChatView({
   // Like Claude Code: with the first message the explorer asks where this work is saved,
   // and the message waits (the draft stays) until a folder is on the chat.
   const [awaitFolder, setAwaitFolder] = useState<string | null>(null);
-  // The workbench (computers) stays closed until the person opens it: a new chat
-  // should start as a conversation, not as a wall of screens.
+  // A new chat starts as a conversation, not as a wall of screens. The workbench opens by itself
+  // when a bot goes to work on its computer, so the person sees it from the first step on.
   const [board, setBoard] = useState(false);
+  // Closed by the person: it stays closed in this chat until they open it.
+  const [closed, setClosed] = useState(false);
+  const showBoard = (on: boolean) => {
+    setClosed(!on);
+    setBoard(on);
+    if (!on) setMax(false);
+  };
   // Maximized: the workbench fills the window, the chat and the sidebar step aside.
   const [max, setMax] = useState(false);
   const benchMax = board && max;
@@ -65,7 +73,12 @@ export function ChatView({
     document.body.classList.toggle('bench-max', benchMax);
     return () => document.body.classList.remove('bench-max');
   }, [benchMax]);
-  const [focusVisual, setFocusVisual] = useState<VisualFocus | null>(null);
+  const [focusVisual, setFocusVisualOnly] = useState<VisualFocus | null>(null);
+  const [focusComputers, setFocusComputers] = useState<{ job: string } | null>(null);
+  const setFocusVisual = (v: VisualFocus) => {
+    setFocusVisualOnly(v);
+    setFocusComputers(null);
+  };
   const end = useRef<HTMLDivElement>(null);
   const lastId = useRef(0);
   // What this page already knew about when it opened: history does not pop open by itself.
@@ -176,6 +189,19 @@ export function ChatView({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [newestVisual, state === null]);
+
+  // A bot at work on its computer is worth watching: the first such step of a job opens the
+  // screens. Once per job, and only while bots work, so an old chat does not pop open.
+  const job = active ? screenJob(state?.messages) : null;
+  const [shownJob, setShownJob] = useState<number | null>(null);
+  if (job !== null && job !== shownJob) {
+    setShownJob(job);
+    // Too narrow for both, and the chat would be squeezed to nothing.
+    if (!closed && window.innerWidth >= 800) {
+      setBoard(true);
+      setFocusComputers({ job: String(job) });
+    }
+  }
 
   if (!state || !Array.isArray(state.messages) || !Array.isArray(state.botIds) || !state.presence) {
     return (
@@ -299,7 +325,7 @@ export function ChatView({
           )}
           <button
             className="btn-ghost btn-icon head-toggle"
-            onClick={() => setBoard((b) => !b)}
+            onClick={() => showBoard(!board)}
             aria-pressed={board}
             aria-label="Workbench"
             title="Workbench: the bots' computers live, and what they draw for you"
@@ -338,7 +364,7 @@ export function ChatView({
                 joinsPrevious={sameSpeaker(seen[i - 1], m)}
                 joinsNext={sameSpeaker(m, seen[i + 1])}
                 onVisual={(id) => {
-                  setBoard(true);
+                  showBoard(true);
                   setFocusVisual({ id });
                 }}
                 onPlan={(taskId, approved, secrets) =>
@@ -474,13 +500,11 @@ export function ChatView({
           team={team}
           header={header}
           focusVisual={focusVisual}
+          focusComputers={focusComputers}
           onFolderChange={load}
           maximized={max}
           onMaximize={setMax}
-          onClose={() => {
-            setBoard(false);
-            setMax(false);
-          }}
+          onClose={() => showBoard(false)}
         />
       )}
     </div>

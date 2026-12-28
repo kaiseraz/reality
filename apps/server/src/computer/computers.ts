@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { totalmem } from 'node:os';
 import type pg from 'pg';
 import { VOLUME_OWNER_LABEL } from '../sandbox/docker-runner.ts';
+import { DRESS_POINTER } from './desktop-input.ts';
 import { docker } from './docker.ts';
 import {
   installLine,
@@ -197,6 +198,19 @@ const BACKGROUND =
   /(^|\.)(google\.com|googleapis\.com|gstatic\.com|gvt1\.com|gvt2\.com|googleusercontent\.com|doubleclick\.net)$/;
 export const isBackgroundHost = (host: string) => BACKGROUND.test(host.toLowerCase());
 
+/**
+ * A page that asks whether a person is there, instead of what was asked for. A bot does not answer
+ * that for a person: it says so, and works with another source until the person did.
+ */
+export const asksForPerson = (title: string, text: string): boolean =>
+  /^\s*(just a moment|nur einen moment|einen moment|attention required|are you a robot|robot check|security check|human verification|verify you are human)/i.test(
+    title,
+  ) ||
+  (text.trim().length < 4000 &&
+    /performing security verification|verif(y|ies|ying) (that )?you are (a )?(human|not a (ro)?bot)|checking (if the site connection is secure|your browser before)|best(ä|ae)tigen sie, dass sie ein mensch|unusual traffic from your computer|press (&|and) hold to confirm|verifying the device/i.test(
+      text,
+    ));
+
 export interface ComputerConfig {
   /**
    * Separates Reality instances on one Docker host (e.g. the app and its tests): names,
@@ -287,6 +301,10 @@ export class ComputerError extends Error {}
 export class BotComputers {
   /** Short-lived tool containers and the domains each may reach while it runs. */
   private toolAllow = new Map<string, string[]>();
+  /** Bots whose computer reaches every public site: the person gave them a standing yes. */
+  private open = new Set<string>();
+  /** Where the page a bot has open keeps its pictures and programs; the next page has its own. */
+  private pageHosts = new Map<string, string[]>();
   private live = new Map<string, Live>();
   /** The last frame a computer showed: tiles keep the picture after it went off. */
   private lastFrame = new Map<string, Buffer>();
@@ -494,10 +512,25 @@ export class BotComputers {
     const allow: Record<string, string[]> = {};
     for (const [botId, l] of this.live) {
       slots[String(l.slot)] = l.container;
-      allow[l.container] = await this.allowed(botId);
+      allow[l.container] = [
+        ...(await this.allowed(botId)),
+        ...(this.pageHosts.get(botId) ?? []),
+        ...(this.open.has(botId) ? ['*'] : []),
+      ];
     }
     for (const [name, domains] of this.toolAllow) allow[name] = domains;
     await this.control('POST', '/config', { slots, allow });
+  }
+
+  /**
+   * Every public site for this bot, or only its list again. What stays shut either way: this
+   * machine and the local network, and counters and advertising.
+   */
+  async openWeb(botId: string, on: boolean): Promise<void> {
+    if (this.open.has(botId) === on) return;
+    if (on) this.open.add(botId);
+    else this.open.delete(botId);
+    if (this.live.has(botId)) await this.pushConfig();
   }
 
   /**
@@ -688,7 +721,8 @@ export class BotComputers {
           // KiCad asks how to configure itself, and for a footprint library table, on its first start.
           'mkdir -p ~/.config/kicad/9.0 && cp -n /opt/reality/kicad/* ~/.config/kicad/9.0/ 2>/dev/null; ' +
           // A home from before the official libraries kept empty library tables: those get the full ones.
-          'for t in fp-lib-table sym-lib-table; do grep -q "(lib " ~/.config/kicad/9.0/$t 2>/dev/null || cp /opt/reality/kicad/$t ~/.config/kicad/9.0/$t 2>/dev/null; done; true',
+          'for t in fp-lib-table sym-lib-table; do grep -q "(lib " ~/.config/kicad/9.0/$t 2>/dev/null || cp /opt/reality/kicad/$t ~/.config/kicad/9.0/$t 2>/dev/null; done; ' +
+          `${DRESS_POINTER}; true`,
         timeout: 20,
       },
       25_000,
@@ -829,9 +863,10 @@ export class BotComputers {
       '-e',
       'TZ=Europe/Berlin',
       // A desktop the person watches starts clean: no "Restore pages?" after the container stopped,
-      // no bar saying the browser has no Google keys (it needs none).
+      // no bar saying the browser has no Google keys (it needs none). Pages with 3D models draw them
+      // on the processor: the computer has no graphics card, and the browser then refuses 3D.
       '-e',
-      'BROWSER_EXTRA_ARGS=--hide-crash-restore-bubble --disable-session-crashed-bubble',
+      'BROWSER_EXTRA_ARGS=--hide-crash-restore-bubble --disable-session-crashed-bubble --enable-unsafe-swiftshader',
       '-e',
       'GOOGLE_API_KEY=no',
       '-e',
@@ -1542,38 +1577,75 @@ export class BotComputers {
   async browse(
     botId: string,
     url: string,
-  ): Promise<{ title: string; url: string; text: string; blocked?: string }> {
+  ): Promise<{ title: string; url: string; text: string; blocked?: string; person?: boolean }> {
     if (!/^https?:\/\//i.test(url)) throw new ComputerError('Give a full http(s) URL.');
     const l = await this.ensure(botId);
     await this.deskSettled(botId);
     await this.show(botId, 'browser');
-    const mark = await this.cursor();
-    let failed = '';
-    await this.api(l, 'POST', '/v1/browser/page/navigate', { url, timeout: 30 }, 45_000).catch(
-      (err: unknown) => {
-        failed = err instanceof Error ? err.message : String(err);
-      },
-    );
-    const denied = await this.deniedSince(l.container, mark);
     const host = new URL(url).hostname.toLowerCase();
-    const own = denied.find((d) => d === host || host.endsWith(`.${d}`) || d.endsWith(`.${host}`));
-    if (failed && !denied.length) throw new ComputerError(`Could not open ${url}: ${failed}`);
-    const md = await this.api(l, 'GET', '/v1/browser/page/markdown').catch(() => null);
-    const data = (md?.data ?? {}) as {
-      title?: string;
-      url?: string;
-      markdown?: string;
-      content?: string;
+    let failed = '';
+    const go = async () => {
+      const mark = await this.cursor();
+      failed = '';
+      await this.api(l, 'POST', '/v1/browser/page/navigate', { url, timeout: 30 }, 45_000).catch(
+        (err: unknown) => {
+          failed = err instanceof Error ? err.message : String(err);
+        },
+      );
+      return this.deniedSince(l.container, mark);
     };
-    const text = String(data.markdown ?? data.content ?? '');
+    const ownOf = (hosts: string[]) =>
+      hosts.find((d) => d === host || host.endsWith(`.${d}`) || d.endsWith(`.${host}`));
+    if (this.pageHosts.delete(botId)) await this.pushConfig();
+    let denied = await go();
+    let own = ownOf(denied);
+    // An allowed page is allowed whole: the pictures and programs it fetches from elsewhere come
+    // with it, for as long as it is the page that is open. Without them a shop showed no pictures
+    // and a site's own CAD viewer said that the network was blocking it.
+    for (let i = 0; i < 2 && !own && denied.length; i++) {
+      this.pageHosts.set(
+        botId,
+        [...new Set([...(this.pageHosts.get(botId) ?? []), ...denied])].slice(0, 80),
+      );
+      await this.pushConfig();
+      denied = await go();
+      own = ownOf(denied);
+    }
+    if (failed && !denied.length) throw new ComputerError(`Could not open ${url}: ${failed}`);
+    const look = async () => {
+      const md = await this.api(l, 'GET', '/v1/browser/page/markdown').catch(() => null);
+      const data = (md?.data ?? {}) as {
+        title?: string;
+        url?: string;
+        markdown?: string;
+        content?: string;
+      };
+      return { ...data, text: String(data.markdown ?? data.content ?? '') };
+    };
+    let data = await look();
+    // Such a check often lets a browser through by itself after a moment, and many shops write their
+    // page only once it is open: that moment they get. A document has no text here and is not waited for.
+    let person = asksForPerson(String(data.title ?? ''), data.text);
+    const file = /\.(pdf|png|jpe?g|gif|webp|svg|step|stp|stl|zip)([?#]|$)/i.test(url);
+    const early = () => !own && !failed && !file && data.text.trim().length < 200;
+    for (let i = 0; i < 8 && (person || early()); i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      data = await look();
+      person = asksForPerson(String(data.title ?? ''), data.text);
+    }
+    const { text } = data;
     // A page that is there was read, though a picture or a counter from elsewhere stayed out.
     const blocked = own ?? (failed || text.trim().length < 200 ? denied[0] : undefined);
-    await this.log(botId, 'browse', url, { blocked: blocked ?? null });
+    await this.log(botId, 'browse', url, {
+      blocked: blocked ?? null,
+      ...(person ? { person } : {}),
+    });
     return {
       title: String(data.title ?? ''),
       url: String(data.url ?? url),
       text,
       ...(blocked ? { blocked } : {}),
+      ...(person ? { person } : {}),
     };
   }
 
