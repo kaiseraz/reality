@@ -21,7 +21,29 @@ function readable(stdout: string): string[] {
   );
 }
 
+/**
+ * What went wrong, before how: a program's own last words stand under a page of the lines that led
+ * there, and whoever reads only the first line read "Traceback" and could mend nothing.
+ */
+export function reasonFirst(stderr: string): string {
+  if (!stderr.includes('Traceback (most recent call last):')) return stderr;
+  const lines = stderr.trimEnd().split('\n');
+  const at = lines.findLastIndex((l) => /^\s/.test(l) || l.startsWith('Traceback'));
+  const said = lines
+    .slice(at + 1)
+    .join(' ')
+    .trim();
+  return said ? `${said.replace(/^(RuntimeError|SystemExit|Exception): /, '')}\n${stderr}` : stderr;
+}
+
 const tail = (s: string, n = 1500) => (s.length > n ? `…${s.slice(-n)}` : s);
+const told = (stderr: string) => {
+  const all = reasonFirst(stderr);
+  // The reason stays whole; what led there may be cut.
+  return all === stderr
+    ? tail(stderr)
+    : `${all.slice(0, all.indexOf('\n')).slice(0, 800)}\n${tail(stderr)}`;
+};
 
 /**
  * A lab-agent step: runs a simulation engine in the sandbox (no network, no input data),
@@ -89,7 +111,7 @@ export async function runLab(
       const why =
         exec.result.status === 'output_rejected'
           ? exec.result.outputErrors.join('; ')
-          : tail(
+          : told(
               // KiCad prints a page of wxWidgets debug lines; the reason is among the rest.
               exec.result.stderr
                 .split('\n')

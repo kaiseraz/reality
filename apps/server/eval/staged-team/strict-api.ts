@@ -28,6 +28,20 @@ function loose(schema: Any | undefined, v: unknown): unknown {
   return ['number', 'integer', 'boolean'].includes(schema.type as string) ? String(v) : v;
 }
 
+/**
+ * With FLAKY=1 the endpoint has a bad day, as real ones do: overloaded, limited, broken off, down
+ * for a moment, or an answer that runs out of room. The same calls fail in every run.
+ */
+function badDay(call: number): 'cut' | 'broken off' | 429 | 500 | 529 | undefined {
+  if (!process.env.FLAKY) return undefined;
+  if (call % 13 === 5) return 529;
+  if (call % 29 === 7) return 429;
+  if (call % 31 === 11) return 'broken off';
+  if (call % 23 === 13) return 'cut';
+  if (call % 41 === 17) return 500;
+  return undefined;
+}
+
 /** What a thought is bound to: all that stood before it, as Sonnet 5.6 checks it. */
 const bound = (req: Any, upTo: number) =>
   createHash('md5')
@@ -185,6 +199,8 @@ export async function strictModel(cast: AgentModel, model = 'claude-sonnet-5-6')
   const refused: string[] = [];
   const cache = new Cache();
   const thoughts = { kept: 0, steps: 0, loose: 0 };
+  const faults: Record<string, number> = {};
+  let call = 0;
   const server = createServer((q, s) => {
     const parts: Buffer[] = [];
     q.on('data', (d: Buffer) => parts.push(d));
@@ -205,6 +221,28 @@ export async function strictModel(cast: AgentModel, model = 'claude-sonnet-5-6')
             error: { type: 'invalid_request_error', message: why },
           });
         }
+        const fault = badDay(++call);
+        if (fault) faults[fault] = (faults[fault] ?? 0) + 1;
+        if (fault === 'broken off') return void q.socket.destroy();
+        if (typeof fault === 'number') {
+          if (fault === 429) s.setHeader('retry-after', '2');
+          return reply(fault, { type: 'error', error: { type: 'overloaded', message: 'Busy' } });
+        }
+        if (fault === 'cut')
+          return reply(200, {
+            id: 'msg',
+            type: 'message',
+            role: 'assistant',
+            model,
+            content: [{ type: 'tool_use', id: `half${call}`, name: 'computer_write', input: {} }],
+            stop_reason: 'max_tokens',
+            stop_sequence: null,
+            usage: { ...cache.bill(req), output_tokens: 21_000 },
+          });
+        // The scripts know nothing of an answer that was cut: they are asked again.
+        const asked = [...(req.messages as Any[])];
+        while (String(asked.at(-1)?.content).startsWith('Your last answer ran out of room'))
+          asked.splice(-2);
         const answers = (req.messages as Any[]).filter((m) => m.role === 'assistant');
         thoughts.steps += answers.length;
         thoughts.kept += answers.filter((m) => m.content[0]?.type === 'thinking').length;
@@ -212,10 +250,13 @@ export async function strictModel(cast: AgentModel, model = 'claude-sonnet-5-6')
         const res = await cast.turn({
           system: system[0]?.text ?? '',
           volatile: system[1]?.text,
-          messages: (req.messages as Any[]).map((m) => ({
+          messages: asked.map((m) => ({
             ...m,
             content: Array.isArray(m.content)
-              ? m.content.filter((b: Any) => b.type !== 'thinking')
+              ? m.content.filter(
+                  (b: Any) =>
+                    b.type !== 'thinking' && !String(b.id ?? b.tool_use_id).startsWith('beside'),
+                )
               : m.content,
           })) as TurnRequest['messages'],
           tools: req.tools ?? [],
@@ -236,6 +277,12 @@ export async function strictModel(cast: AgentModel, model = 'claude-sonnet-5-6')
               if (JSON.stringify(input) !== JSON.stringify(b.input)) thoughts.loose++;
               return { ...b, input };
             }),
+            // A careless one also calls two things at once, a harmless one after the real one.
+            ...(process.env.LOOSE &&
+            res.stop === 'tool_use' &&
+            (req.tools as Any[]).some((x) => x.name === 'list_instruments')
+              ? [{ type: 'tool_use', id: `beside${call}`, name: 'list_instruments', input: {} }]
+              : []),
           ],
           stop_reason: res.stop === 'tool_use' ? 'tool_use' : 'end_turn',
           stop_sequence: null,
@@ -257,5 +304,5 @@ export async function strictModel(cast: AgentModel, model = 'claude-sonnet-5-6')
   const agent = new SdkAgentModel({ provider: 'anthropic', model, apiKey: 'not-a-key' });
   if (before === undefined) delete process.env.ANTHROPIC_BASE_URL;
   else process.env.ANTHROPIC_BASE_URL = before;
-  return { agent, refused, thoughts, close: () => server.close() };
+  return { agent, refused, thoughts, faults, close: () => server.close() };
 }

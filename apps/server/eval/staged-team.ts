@@ -53,6 +53,7 @@ say('CONTRACTS NOT MET', unmet.length, unmet);
 say('REFUSED', cast.refused.length);
 say('REFUSED BY THE API', api.refused.length, api.refused);
 say('THOUGHTS SENT BACK', `${api.thoughts.kept} of ${api.thoughts.steps}`);
+if (process.env.FLAKY) say('FAULTS', JSON.stringify(api.faults));
 if (process.env.LOOSE) say('CARELESS INPUTS', api.thoughts.loose);
 const { rows: bill } = await stage.rt.usage.pool.query(
   'SELECT count(*) AS calls, round(sum(usd), 2) AS usd, sum(cached_tokens) AS cached, sum(input_tokens) AS input, sum(output_tokens) AS output FROM model_usage',

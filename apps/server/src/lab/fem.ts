@@ -341,7 +341,7 @@ def whole_load(path, an):
 # 5 mm past 120 000 nodes, and the solver ended without a word.
 MOST_NODES = 70000
 
-def solve(size, around=12, grow=1.0):
+def solve(size, around=12, grow=1.0, straight=False):
     doc = FreeCAD.newDocument("lab%d" % int(size * 1000))
     part, an, shape = build(doc)
     solver = ObjectsFem.makeSolverCalculixCcxTools(doc, "Solver")
@@ -354,6 +354,10 @@ def solve(size, around=12, grow=1.0):
         # CalculiX stops at the first one: the bent elements are straightened out again.
         mesh.HighOrderOptimize = "Elastic+Optimization"
         mesh.MeshSizeFromCurvature = max(5, int(round(around / grow)))
+        if straight:
+            # Straight elements cannot turn inside out; twice as many draw a round wall as well.
+            mesh.SecondOrderLinear = True
+            mesh.MeshSizeFromCurvature = max(16, int(round(24 / grow)))
     an.addObject(mesh)
     if S == "plate_hole":
         reg = ObjectsFem.makeMeshRegion(doc, mesh, size / 4, "Hole")
@@ -364,7 +368,7 @@ def solve(size, around=12, grow=1.0):
         raise RuntimeError("Gmsh made no mesh: %s" % err)
     if S == "part" and mesh.FemMesh.NodeCount > MOST_NODES and grow < 3:
         FreeCAD.closeDocument(doc.Name)
-        return solve(size, around, grow * 1.3)
+        return solve(size, around, grow * 1.3, straight)
     fea = ccxtools.FemToolsCcx(an, solver)
     fea.purge_results(); fea.update_objects(); fea.setup_working_dir(); fea.setup_ccx()
     msg = fea.check_prerequisites()
@@ -379,12 +383,18 @@ def solve(size, around=12, grow=1.0):
         # It ends without a word when its memory is full.
         if S == "part" and grow < 3:
             FreeCAD.closeDocument(doc.Name)
-            return solve(size, around, grow * 1.5)
+            return solve(size, around, grow * 1.5, straight)
         raise RuntimeError("CalculiX gave no result on %d nodes: most likely too many for its memory. Give a larger mesh_mm, or leave out what carries no load." % mesh.FemMesh.NodeCount)
     res = res[0]
     if not res.vonMises:
         said = (fea.ccx_stdout or "") + (fea.ccx_stderr or "")
-        why = "elements of the mesh are turned inside out" if "nonpositive jacobian" in said else next((l.strip() for l in said.splitlines() if "ERROR" in l), "no reason given")
+        inside_out = "nonpositive jacobian" in said
+        if inside_out and S == "part" and not straight:
+            # It happens now and then to a part that went through an hour before: a fault of the
+            # mesh, not of the part, so it is not the builder's to solve.
+            FreeCAD.closeDocument(doc.Name)
+            return solve(size, around, grow, True)
+        why = "elements of the mesh are turned inside out" if inside_out else next((l.strip() for l in said.splitlines() if "ERROR" in l), "no reason given")
         raise RuntimeError("CalculiX could not solve the %.2f mm mesh: %s. Give a smaller mesh_mm, or simplify the shape where it is thin." % (size, why))
     fm = mesh.FemMesh
     # The nodes on the fixed faces: a clamp concentrates stress there that the part does not see.

@@ -190,7 +190,11 @@ export function refusedWhy(
   if (task.status !== 'completed')
     return 'it is not finished yet. Wait for its result, then hand the part in.';
   const failed = task.state?.verification?.find((c) => c.status === 'failed');
-  return failed
-    ? `Reality's own check of it failed (${(failed.detail ?? 'no reason given').slice(0, 400)}).`
+  if (failed)
+    return `Reality's own check of it failed (${(failed.detail ?? 'no reason given').slice(0, 400)}).`;
+  // It ended, but the run in it did not: that is the reason, and it can be run again.
+  const broke = task.state?.stepResults?.find((r) => r.status === 'failed')?.detail;
+  return broke
+    ? `it ended without a result (${broke.split('\n')[0]?.slice(0, 400)}). Run it again.`
     : 'nothing checked it.';
 }
