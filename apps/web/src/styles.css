@@ -5694,6 +5694,13 @@ body.resizing iframe {
   }
 }
 /* "Everything allowed" beside the message: the same chip and menu as the project. */
+.free-switch {
+  flex: 0 1 auto;
+}
+.free-switch .project-chip {
+  min-width: 0;
+  max-width: 100%;
+}
 .project-chip.free-on {
   color: var(--ok);
 }

@@ -56,10 +56,15 @@ class Scripted implements AgentModel {
   readonly name = 'scripted';
   next: Block[][] = [];
   calls = 0;
+  /** Runs while the model thinks, once. */
+  during: (() => Promise<unknown>) | null = null;
   system = '';
   seen = '';
   async turn(req: TurnRequest): Promise<TurnResult> {
     this.calls++;
+    const during = this.during;
+    this.during = null;
+    await during?.();
     const lead = req.system.startsWith('You are Reality,');
     if (lead) {
       this.system = req.system;
@@ -208,6 +213,16 @@ describe('a chat in which everything is allowed (database)', () => {
     await access(id);
     await rt.chats.engine.tick();
     expect(await cards()).toEqual(['allowed', 'allowed', 'open']);
+  });
+
+  it('counts from the next step when it is switched on while a bot works', async () => {
+    const id = await newChat();
+    model.seen = '';
+    model.during = () => setFree(id, 50);
+    model.next = [team];
+    await say(id, 'Write a note.');
+    expect(model.seen).toContain('your team is hired and has started');
+    expect(model.seen).not.toContain('wait for it');
   });
 
   it('wakes a bot that stops on an answer as if it still waited for it', async () => {

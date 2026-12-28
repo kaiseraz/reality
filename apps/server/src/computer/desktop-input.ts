@@ -246,16 +246,20 @@ export function buildInputCommand(input: Record<string, unknown>): string {
       if (!text) throw new InputError('Give the text to type.');
       if (text.length > 2000) throw new InputError('At most 2000 characters at once.');
       // xdotool types a capital umlaut or accent small (Ä came out as ä): those go as shift and the
-      // small letter's key, the text between them as it stands.
+      // small letter's key, the text between them as it stands. A line break and a tab are the keys
+      // a person presses: typed as characters, a spreadsheet put five lines into one cell.
       return text
-        .split(/([À-ÖØ-Þ])/)
+        .replace(/\r\n?/g, '\n')
+        .split(/([À-ÖØ-Þ\n\t])/)
         .filter(Boolean)
         .map((part) =>
-          /^[À-ÖØ-Þ]$/.test(part)
-            ? xdo(
-                `key --clearmodifiers -- shift+U00${part.toLowerCase().charCodeAt(0).toString(16).toUpperCase()}`,
-              )
-            : xdo(`type --clearmodifiers --delay 15 -- ${quote(part)}`),
+          part === '\n' || part === '\t'
+            ? xdo(`key --clearmodifiers -- ${part === '\n' ? 'Return' : 'Tab'}`)
+            : /^[À-ÖØ-Þ]$/.test(part)
+              ? xdo(
+                  `key --clearmodifiers -- shift+U00${part.toLowerCase().charCodeAt(0).toString(16).toUpperCase()}`,
+                )
+              : xdo(`type --clearmodifiers --delay 15 -- ${quote(part)}`),
         )
         .join(' && ');
     }

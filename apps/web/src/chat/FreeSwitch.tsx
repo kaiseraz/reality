@@ -68,7 +68,7 @@ export function FreeSwitch({
         <Icon name={free ? 'sparkle' : 'shield'} size={14} />
         <span className="project-chip-name">
           {free
-            ? `${reached ? 'Limit reached' : 'All allowed'} · ${dollars(free.spentUsd)} of ${dollars(free.limitUsd)}`
+            ? `${dollars(free.spentUsd)} of ${dollars(free.limitUsd)} · ${reached ? 'Limit reached' : 'All allowed'}`
             : 'Asks first'}
         </span>
         <span className="project-chip-caret" aria-hidden>

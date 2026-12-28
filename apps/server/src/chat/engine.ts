@@ -178,8 +178,13 @@ const CUT_OFF =
   'Your last answer ran out of room and was cut off, so nothing in it was done. Do it again in smaller pieces: write a big file in parts (computer_write the first part, then computer_run with cat >> for the rest).';
 /** One after another: a long job may be cut now and then. */
 const MAX_CUTS = 3;
-const HOLD_TO_WORD =
-  'You said you would do something, but you made no tool call, so nothing happened. Do it now with tools, or say plainly what is not done and why.';
+/**
+ * A bot sent back from its last message took it for delivered: the person then read "the files are
+ * checked now" and never the findings, the sources and the numbers it had written before.
+ */
+const UNSEEN =
+  ' The person has NOT seen the message you just wrote, and will not: your next message is the only one they get. Write it whole again, with everything that was in it (what you found, the sources with their links, the numbers, what is open), never "as above" or "now".';
+const HOLD_TO_WORD = `You said you would do something, but you made no tool call, so nothing happened. Do it now with tools, or say plainly what is not done and why.${UNSEEN}`;
 const DESKTOP_TOOLS = new Set(['computer_screen', 'computer_input']);
 /** Extra steps a turn may spend looking at and operating its desktop. */
 const MAX_DESKTOP_STEPS = 60;
@@ -193,16 +198,14 @@ const STARTS_A_TASK = new Set([
 ]);
 /** Tools that make something on a bot's computer that the person will rely on. */
 const MAKES = new Set(['computer_write', 'computer_open', 'share_file']);
-const PROVE_IT =
-  'You made something on your computer and are about to report it, but code has not checked it. First call check_work with a command that tests the result from the raw file (count, parse, recompute, run it), not only that a file exists. Then report what passed and what the check showed.';
+const PROVE_IT = `You made something on your computer and are about to report it, but code has not checked it. First call check_work with a command that tests the result from the raw file (count, parse, recompute, run it), not only that a file exists. Then report what passed and what the check showed.${UNSEEN}`;
 /** Words that call work done or checked. */
 const CLAIMS_SUCCESS =
   /\b(verified|verifiziert|grün|green|done and|is done|all checks pass|passes all|fertig und|ist fertig|bestanden|geprüft und|production[- ]ready|ready to (order|build|manufacture)|bestellfertig|fertigungsreif)\b/i;
 /** Words that say plainly something failed or is open. */
 const OWNS_FAILURE =
   /\b(failed|fails|not (yet )?(verified|passed|done)|nicht (bestanden|verifiziert|fertig)|durchgefallen|fehlgeschlagen|noch nicht|noch offen|still open)\b/i;
-const NOT_VERIFIED =
-  'You called the work done or verified, but the newest lab result did NOT pass its independent check. Say that plainly: what failed and what you do next. Never call it verified or done while the check fails.';
+const NOT_VERIFIED = `You called the work done or verified, but the newest lab result did NOT pass its independent check. Say that plainly: what failed and what you do next. Never call it verified or done while the check fails.${UNSEEN}`;
 const IN_GERMAN =
   'The person writes German, but you wrote that in English. Write the same message again in German, nothing else changed (code, file names and part numbers stay as they are). No tools.';
 const CLOSE_TURN =
@@ -235,7 +238,8 @@ export function withoutPass(text: string): string {
     .trim();
 }
 const LOOK_BACK =
-  'You worked on your desktop. Look at the screen (the newest picture, or computer_screen if you have none). Did it do what you meant? A click that changed nothing has missed: use click_text, or aim again at the centre of the button. If the job you were given is not finished, go on with the next action now, with tools. Reply in words only when it is finished or you cannot go on, and then say exactly what the screen shows.';
+  'You worked on your desktop. Look at the screen (the newest picture, or computer_screen if you have none). Did it do what you meant? A click that changed nothing has missed: use click_text, or aim again at the centre of the button. If the job you were given is not finished, go on with the next action now, with tools. Reply in words only when it is finished or you cannot go on, and then say exactly what the screen shows.' +
+  UNSEEN;
 /**
  * Bots working in one chat at the same time (each on its own computer and contract): up to
  * four, and never more than this machine holds computers.
@@ -2515,6 +2519,11 @@ export class ChatEngine {
         for (const call of res.content) {
           if (call.type !== 'tool_use') continue;
           this.runner(chat.id).goOn.delete(bot.id);
+          // Switched on while this turn was under way: it counts from the next thing the bot does.
+          if (this.runner(chat.id).free && !chat.free) {
+            chat.free = (await this.deps.store.get(chat.id))?.free ?? null;
+            if (chat.free) bot.autonomy = 'autonomous';
+          }
           // The conversation keeps what was said; the tools get it the way they ask for it.
           const asks = tools.find((t) => t.name === call.name)?.input_schema;
           const b = { ...call, input: fitted(asks, call.input) as Record<string, unknown> };

@@ -40,6 +40,14 @@ describe('a bot operating its desktop', () => {
   it('cannot be talked into running something else', () => {
     const typed = buildInputCommand({ action: 'type', text: `x'; rm -rf / #` });
     expect(typed).toContain(`-- 'x'"'"'; rm -rf / #'`);
+    // Line breaks and tabs are keys: a spreadsheet goes to the next cell with them.
+    expect(buildInputCommand({ action: 'type', text: '6\r\n10\t5' })).toBe(
+      ["type --clearmodifiers --delay 15 -- '6'", 'key --clearmodifiers -- Return']
+        .concat(["type --clearmodifiers --delay 15 -- '10'", 'key --clearmodifiers -- Tab'])
+        .concat("type --clearmodifiers --delay 15 -- '5'")
+        .map((c) => `DISPLAY=:99 xdotool ${c}`)
+        .join(' && '),
+    );
     // A capital umlaut goes as shift and its key, or it would arrive small.
     expect(buildInputCommand({ action: 'type', text: 'x Ä5' })).toBe(
       "DISPLAY=:99 xdotool type --clearmodifiers --delay 15 -- 'x ' && " +
