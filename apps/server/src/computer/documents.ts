@@ -1,0 +1,106 @@
+import { readFileSync } from 'node:fs';
+
+/**
+ * Documents of the web, read on a bot's computer (doc-step.py): the text of a PDF, and a look at
+ * a drawing or a picture. Data sheets, standards and blueprints are PDFs, and the browser gives
+ * no text of those.
+ */
+const STEP = Buffer.from(
+  readFileSync(new URL('./doc-step.py', import.meta.url), 'utf8').replace(/\r\n/g, '\n'),
+  'utf8',
+).toString('base64');
+
+const quote = (s: string) => `'${s.replace(/'/g, `'"'"'`)}'`;
+const run = (...args: string[]) =>
+  `echo ${STEP} | base64 -d > /tmp/reality-doc.py && python3 /tmp/reality-doc.py ${args.map(quote).join(' ')}`;
+
+export const fetchCommand = (url: string) => run('fetch', url, pageName(url));
+
+export class LookError extends Error {}
+
+/** A look at a file: a page of it, and of that a part (left, top, right, bottom as fractions). */
+export function lookCommand(input: Record<string, unknown>): string {
+  const path = typeof input.path === 'string' ? input.path.trim().slice(0, 500) : '';
+  if (!path) throw new LookError('Give the path of the picture or PDF on your computer.');
+  const page = Math.round(Number(input.page ?? 1));
+  if (!Number.isFinite(page) || page < 1) throw new LookError('Pages count from 1.');
+  let part = '';
+  if (input.part !== undefined && input.part !== null) {
+    const p = Array.isArray(input.part) ? input.part.map(Number) : [];
+    const [l = NaN, t = NaN, r = NaN, b = NaN] = p;
+    if (p.length !== 4 || !p.every((x) => x >= 0 && x <= 1) || r - l < 0.02 || b - t < 0.02) {
+      throw new LookError(
+        'part is [left, top, right, bottom] as fractions of the page from 0 to 1, e.g. [0.5, 0, 1, 0.5] for the upper right quarter.',
+      );
+    }
+    part = p.join(',');
+  }
+  return run('look', path, String(page), part);
+}
+
+/** A file name for an address, the same each time, so a page opened twice is kept once. */
+export function pageName(url: string): string {
+  const u = new URL(url);
+  const plain = `${u.hostname.replace(/^www\./, '')}${u.pathname}${u.search}`
+    .toLowerCase()
+    .replace(/\.(pdf|html?)$/, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  return plain.length > 90 ? `${plain.slice(0, 50)}-${plain.slice(-39)}` : plain || 'page';
+}
+
+export interface Fetched {
+  kind: 'pdf' | 'picture' | 'file' | 'page' | 'none';
+  path?: string;
+  bytes?: number;
+  title?: string;
+  pages?: number;
+  chars?: number;
+  text?: string;
+  /** Pages with next to no text: drawings, or scans. */
+  drawn?: number[];
+  why?: string;
+}
+export interface Looked {
+  picture?: string;
+  pages?: number;
+  width?: number;
+  height?: number;
+  why?: string;
+}
+
+/** The one line of JSON the step prints; undefined when it did not run. */
+export function stepResult<T>(output: string): T | undefined {
+  const line = output
+    .trim()
+    .split('\n')
+    .reverse()
+    .find((l) => l.startsWith('{'));
+  try {
+    return line ? (JSON.parse(line) as T) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What a bot reads of a fetched document; `head` is the beginning of its text. */
+export function fetchedText(url: string, d: Fetched, head: string): string {
+  const mb = `${((d.bytes ?? 0) / 1e6).toFixed(1)} MB`;
+  if (d.kind === 'picture')
+    return `${url} is a picture (${mb}), kept as ${d.path}. See it with look_at.`;
+  if (d.kind === 'file') return `${url} is a file to download (${mb}), kept as ${d.path}.`;
+  const drawn = d.drawn ?? [];
+  return [
+    d.title || url,
+    url,
+    `A PDF of ${d.pages} pages, kept as ${d.path}; its text (${d.chars} characters) is in ${d.text}: search it with grep, and keep it with study when the work stands on it.`,
+    ...(drawn.length
+      ? [
+          `Drawings or scans without text: page ${drawn.slice(0, 12).join(', ')}${drawn.length > 12 ? ' and more' : ''}. See them with look_at.`,
+        ]
+      : ['A drawing or a table is clearer to see than to read: look_at shows any page.']),
+    '',
+    head,
+    ...((d.chars ?? 0) > head.length ? [`\n(The beginning only; the rest is in ${d.text}.)`] : []),
+  ].join('\n');
+}

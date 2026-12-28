@@ -138,7 +138,7 @@ export class Library {
     if (text.trim().length < 400 || parts.length === 0) {
       return {
         ok: false,
-        why: 'That is too little text to be a source (under 400 characters). Give the document itself, as text: convert a PDF with pdftotext first.',
+        why: 'That is too little text to be a source (under 400 characters). Give the document itself, as text: computer_browse keeps the text of a PDF it opens.',
       };
     }
     const have = await this.sources(botId);

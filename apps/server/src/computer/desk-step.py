@@ -10,7 +10,11 @@ the last frame and its words are kept in /tmp/reality-screen, the changed bands 
 and the words elsewhere are kept. Tesseract runs on one thread: the computer has two CPUs, and
 its own threads only fought each other (4.7 s against 2.7 s for a full screen).
 
-The job: {"pre": shell or null, "actions": [shell], "settle": bool, "read": bool}.
+No single way of reading finds everything: one misses what stands in a button, the next what stands
+before a field. "deep" reads the whole screen in two more ways at once and adds what they found; it
+is asked for when a label a bot wants was not among the words.
+
+The job: {"pre": shell or null, "actions": [shell], "settle": bool, "read": bool, "deep": bool}.
 """
 
 import base64
@@ -19,6 +23,7 @@ import json
 import os
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image, ImageChops, ImageGrab
 
@@ -28,6 +33,7 @@ SCALE = 2  # menu text reads as well at 2x as at 3x, and the enlarging is cheape
 BAND = 32  # rows compared at a time to find what changed
 PAD = 8
 QUIET_S = 0.6  # nothing changed this long after the action: it is done
+STILL_S = 0.25  # changed and then still this long: a page or a dialog comes in more than one go
 MOST_S = 2.5  # a screen that never calms down (an animation) is taken as it is
 ENV = dict(os.environ, DISPLAY=DISPLAY, OMP_THREAD_LIMIT="1")
 
@@ -45,6 +51,7 @@ def calm(before):
     """Waits for the action to show and the screen to stop changing."""
     t0 = time.time()
     prev = None
+    since = t0
     changed = False
     while True:
         im = grab()
@@ -52,7 +59,9 @@ def calm(before):
         if h != before:
             changed = True
         waited = time.time() - t0
-        if changed and h == prev:
+        if h != prev:
+            since = time.time()
+        elif changed and time.time() - since >= STILL_S:
             return im
         if not changed and waited >= QUIET_S:
             return im
@@ -107,15 +116,15 @@ def regions(prev, now):
     return boxes
 
 
-def read(im, box, n):
+def read(im, box, n, psm="11", scale=SCALE):
     """Words in one box, in screen pixels: [key, left, top, width, height, text]."""
     x0, y0, x1, y1 = box
     part = im.crop(box).convert("L")
-    part = part.resize((part.width * SCALE, part.height * SCALE), Image.BILINEAR)
-    path = f"{STATE}/part.pgm"
+    part = part.resize((part.width * scale, part.height * scale), Image.BILINEAR)
+    path = f"{STATE}/part-{psm}.pgm"
     part.save(path)
     out = subprocess.run(
-        ["tesseract", path, "stdout", "--psm", "11", "tsv"],
+        ["tesseract", path, "stdout", "--psm", psm, "tsv"],
         env=ENV,
         capture_output=True,
         text=True,
@@ -136,10 +145,10 @@ def read(im, box, n):
         words.append(
             [
                 f"{n}.{c[2]}.{c[3]}.{c[4]}",
-                x0 + int(c[6]) / SCALE,
-                y0 + int(c[7]) / SCALE,
-                int(c[8]) / SCALE,
-                int(c[9]) / SCALE,
+                x0 + int(c[6]) / scale,
+                y0 + int(c[7]) / scale,
+                int(c[8]) / scale,
+                int(c[9]) / scale,
                 text,
             ]
         )
@@ -150,6 +159,21 @@ def inside(word, box):
     cx = word[1] + word[3] / 2
     cy = word[2] + word[4] / 2
     return box[0] <= cx < box[2] and box[1] <= cy < box[3]
+
+
+def read_deep(im, words):
+    """The words plus those two other ways of reading find where none stood yet."""
+    whole = (0, 0, im.width, im.height)
+    stamp = int(time.time() * 1000) % 100000
+    with ThreadPoolExecutor(2) as pool:
+        more = list(
+            pool.map(lambda p: read(im, whole, f"{stamp}-d{p}", p, 3), ["3", "6"])
+        )
+    words = list(words)
+    for found in more:
+        known = [(w[1], w[2], w[1] + w[3], w[2] + w[4]) for w in words]
+        words += [w for w in found if not any(inside(w, k) for k in known)]
+    return words
 
 
 def reality_desk_step(job):
@@ -210,6 +234,9 @@ def reality_desk_step(job):
             stamp = int(time.time() * 1000) % 100000
             for n, box in enumerate(boxes):
                 words += read(frame, box, f"{stamp}-{n}")
+        if job.get("deep"):
+            words = read_deep(frame, words)
+        if boxes or job.get("deep"):
             with open(raw, "wb") as f:
                 f.write(frame.tobytes())
             with open(cache, "w") as f:

@@ -64,6 +64,22 @@ export function providerExtras(p: Provider): { thinking?: { type: 'disabled' } }
   return p === 'deepseek' ? { thinking: { type: 'disabled' } } : {};
 }
 
+/** Half of a character pair, without its other half. */
+const LONE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
+/**
+ * The same value with every text well-formed. Text cut to a length (a page, a program's output)
+ * can end in half an emoji; the endpoint refuses a whole request over one such character.
+ */
+export function wellFormed<T>(value: T): T {
+  if (typeof value === 'string') return value.replace(LONE, '\ufffd') as T;
+  if (Array.isArray(value)) return value.map((x: unknown) => wellFormed(x)) as T;
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, wellFormed(v)])) as T;
+  }
+  return value;
+}
+
 export class ModelCallError extends Error {
   constructor(
     message: string,
@@ -99,6 +115,9 @@ const usageOf = (u: BilledUsage): Usage => ({
   outputTokens: u.output_tokens,
   cachedTokens: u.cache_read_input_tokens ?? 0,
   cacheWriteTokens: u.cache_creation_input_tokens ?? 0,
+  ...(u.server_tool_use?.web_search_requests
+    ? { webSearches: u.server_tool_use.web_search_requests }
+    : {}),
 });
 
 interface BilledUsage {
@@ -106,6 +125,7 @@ interface BilledUsage {
   output_tokens: number;
   cache_creation_input_tokens?: number | null;
   cache_read_input_tokens?: number | null;
+  server_tool_use?: { web_search_requests?: number } | null;
 }
 
 /**
@@ -172,7 +192,10 @@ export class StructuredModel {
     maxTokens?: number;
   }): Promise<StructuredResult> {
     try {
-      return isCompatible(this.config.provider) ? await this.viaTool(req) : await this.native(req);
+      const said = { ...req, system: wellFormed(req.system), user: wellFormed(req.user) };
+      return isCompatible(this.config.provider)
+        ? await this.viaTool(said)
+        : await this.native(said);
     } catch (err) {
       throw asModelError(err, this.config.provider);
     }

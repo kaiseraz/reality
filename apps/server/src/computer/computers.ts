@@ -237,6 +237,8 @@ interface Live {
   lastUsed: number;
   /** Last time the entry was proven alive (health ping). */
   checked?: number;
+  /** The desk being laid out after a start: until then the browser and the pointer are not the bot's. */
+  desk?: Promise<void>;
 }
 
 const compact = (botId: string) =>
@@ -877,7 +879,7 @@ export class BotComputers {
     }
     await this.seedHome(live);
     // In the background: the browser answers some seconds after the computer does.
-    void this.showDesk(botId, live);
+    live.desk = this.showDesk(botId, live).catch(() => undefined);
     await this.restoreTools(botId, live);
     await this.log(botId, 'power', 'Computer started', {});
     this.onStarted?.(botId);
@@ -952,6 +954,20 @@ export class BotComputers {
       }
       await new Promise((r) => setTimeout(r, 2000));
     }
+  }
+
+  /**
+   * Waits until a computer that just started has its desk. Laying it out opens the desk page in the
+   * browser and puts the browser away; a bot that was quicker had the page it was reading taken
+   * from under its eyes. Never longer than half a minute: a desk without its page is no reason to
+   * stand still.
+   */
+  async deskSettled(botId: string): Promise<void> {
+    const desk = this.live.get(botId)?.desk;
+    if (!desk) return;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([desk, new Promise<void>((r) => (timer = setTimeout(r, 30_000)))]);
+    clearTimeout(timer);
   }
 
   private async ownerOf(botId: string): Promise<string | null> {
@@ -1206,6 +1222,7 @@ export class BotComputers {
     show: string | false = false,
   ): Promise<string> {
     const l = await this.ensure(botId);
+    await this.deskSettled(botId);
     const res = await this.api(
       l,
       'POST',
@@ -1354,6 +1371,7 @@ export class BotComputers {
   async show(botId: string, app: 'browser' | 'provebench', bench?: string): Promise<void> {
     const l = this.live.get(botId);
     if (!l) return;
+    await this.deskSettled(botId);
     if (bench !== undefined && !/^[a-z0-9][a-z0-9-]{0,60}$/.test(bench)) {
       throw new ComputerError(`Not a bench: ${bench}`);
     }
@@ -1527,6 +1545,7 @@ export class BotComputers {
   ): Promise<{ title: string; url: string; text: string; blocked?: string }> {
     if (!/^https?:\/\//i.test(url)) throw new ComputerError('Give a full http(s) URL.');
     const l = await this.ensure(botId);
+    await this.deskSettled(botId);
     await this.show(botId, 'browser');
     const mark = await this.cursor();
     let failed = '';

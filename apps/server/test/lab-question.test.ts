@@ -113,6 +113,40 @@ describe('a question becomes an experiment', () => {
     expect(itemsOf(plan, [{ name: 'a', length_m: 1, g_m_s2: 0 }])).toHaveProperty('error');
   });
 
+  it('reads the same plan however a bot writes it down', async () => {
+    const loose = {
+      title: DRAFT.title,
+      about: 'long '.repeat(300),
+      quantity: DRAFT.quantity,
+      unit: 's',
+      asks: DRAFT.asks,
+      measures: DRAFT.measures,
+      best: 'max',
+      hypothesis: DRAFT.hypothesis,
+      variant_label: 'pendulum',
+      inputs: DRAFT.inputs.map(({ key, unit, meaning }) => ({ key, unit, meaning })),
+      variants: [
+        { name: 'short', values: [1, 9.81] },
+        { name: 'long', g_m_s2: 9.81, length_m: 4 },
+      ],
+      formula: { ...DRAFT.formula, off_pct: '1' },
+      proofs: [0.5, 2, 9].map((l) => ({
+        name: `${l} m`,
+        values: { g_m_s2: 9.81, length_m: l },
+      })),
+      tolerance_pct: '2',
+    };
+    const [a, b] = await Promise.all([DRAFT, loose].map((d) => settle(QUESTION, d, [], noPage)));
+    if (!a || !b || !('plan' in a) || !('plan' in b)) throw new Error(JSON.stringify([a, b]));
+    expect(b.plan.variants).toEqual(a.plan.variants);
+    expect(b.plan.need).toEqual(a.plan.need);
+    // A value that is missing is asked for, never filled in.
+    const gap = { ...loose, variants: [{ name: 'x', values: { length_m: 4 } }] };
+    expect(JSON.stringify(await settle(QUESTION, gap, [], noPage))).toContain('variants[0].values');
+    const none = { ...loose, asks: undefined, quantity: null };
+    expect(JSON.stringify(await settle(QUESTION, none, [], noPage))).toContain('asks: missing');
+  });
+
   it('refuses an exam that proves nothing', async () => {
     expect(await why({ proofs: DRAFT.proofs.slice(0, 2) })).toContain('at least 3');
     const same = { ...DRAFT.proofs[0]!, values: ['4', '9.81'] };

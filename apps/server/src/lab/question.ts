@@ -4,6 +4,7 @@ import type { RecipeSpec } from '@reality/schemas';
 import { z } from 'zod';
 import { normalizeForQuote } from '../research/research-step.ts';
 import { evaluate } from './formula.ts';
+import { problems } from './params.ts';
 import { MIN_PROOFS, Need, type Item } from './opinions.ts';
 
 /**
@@ -103,6 +104,85 @@ export const Draft = z.object({
 });
 export type Draft = z.infer<typeof Draft>;
 
+/** Fields whose end nothing hangs on: a guess, a remark. What defines or proves is never cut. */
+const REMARKS: Record<string, number> = {
+  why: 600,
+  title: 120,
+  field: 60,
+  about: 700,
+  measures: 80,
+  hypothesis: 300,
+  variant_label: 30,
+};
+
+const record = (v: unknown): Record<string, unknown> =>
+  v && typeof v === 'object' && !Array.isArray(v) ? { ...(v as Record<string, unknown>) } : {};
+
+/**
+ * A draft as a bot writes it, put into the shape it is read in: 200 for "200", values by the name
+ * of their input, a field left out that says nothing. No value is made up; what a plan cannot do
+ * without is still asked for by name in settle().
+ */
+export function shaped(said: unknown): unknown {
+  if (!said || typeof said !== 'object' || Array.isArray(said)) return said;
+  const d = record(said);
+  const text = (v: unknown) => (typeof v === 'number' ? String(v) : (v ?? ''));
+  const number = (v: unknown) =>
+    typeof v === 'string' && v.trim() && Number.isFinite(Number(v)) ? Number(v) : (v ?? 0);
+  const list = (v: unknown) => (Array.isArray(v) ? v : (v ?? []));
+  const each = (v: unknown, f: (x: Record<string, unknown>) => unknown) =>
+    Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? f(record(x)) : x)) : list(v);
+  const keys = Array.isArray(d.inputs) ? d.inputs.map((i) => String(record(i).key ?? '')) : [];
+  const values = (row: Record<string, unknown>) => {
+    const v = row.values ?? (keys.length && keys.every((k) => k in row) ? row : undefined);
+    if (Array.isArray(v)) return v.map(text);
+    // By name: only when every input is there, or a gap would shift the rest.
+    const named = record(v);
+    return keys.length && keys.every((k) => k in named) ? keys.map((k) => text(named[k])) : v;
+  };
+  const formula =
+    typeof d.formula === 'string' ? { expression: d.formula } : record(d.formula ?? undefined);
+  const out: Record<string, unknown> = {
+    ...d,
+    verdict: d.verdict ?? 'ready',
+    same_as: text(d.same_as),
+    quantity: text(d.quantity),
+    unit: text(d.unit),
+    asks: text(d.asks),
+    inputs: each(d.inputs, (i) => ({
+      ...i,
+      label: text(i.label ?? i.key),
+      type: i.type ?? 'number',
+      unit: text(i.unit),
+      meaning: text(i.meaning),
+    })),
+    variants: each(d.variants, (v) => ({ ...v, values: values(v) })),
+    formula: {
+      ...formula,
+      expression: text(formula.expression),
+      source: text(formula.source),
+      assumptions: text(formula.assumptions),
+      covers_variants: formula.covers_variants ?? false,
+      off_pct: number(formula.off_pct),
+    },
+    proofs: each(d.proofs, (p) => ({
+      ...p,
+      values: values(p),
+      measured: p.measured ?? false,
+      expect: number(p.expect),
+      source: text(p.source),
+      url: text(p.url),
+      quote: text(p.quote),
+    })),
+    tolerance_pct: number(d.tolerance_pct),
+  };
+  for (const [k, max] of Object.entries(REMARKS)) {
+    const s = text(d[k]);
+    out[k] = typeof s === 'string' && s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s;
+  }
+  return out;
+}
+
 /** A question as it is kept: everything a run needs, checked. */
 export interface Plan {
   question: string;
@@ -144,9 +224,8 @@ export async function settle(
   known: readonly Need[],
   readPage: (url: string) => Promise<string>,
 ): Promise<{ plan: Plan } | { cannot: string } | { why: string[] }> {
-  const parsed = Draft.safeParse(said);
-  if (!parsed.success)
-    return { why: parsed.error.issues.map((i) => `${i.path.join('.') || 'draft'}: ${i.message}`) };
+  const parsed = Draft.safeParse(shaped(said));
+  if (!parsed.success) return { why: [problems(parsed.error)] };
   const d = parsed.data;
   if (d.verdict === 'cannot') return { cannot: d.why || 'No program here could answer this.' };
 

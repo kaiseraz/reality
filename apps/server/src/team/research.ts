@@ -213,7 +213,7 @@ export function researcherFor(goal: string, taken: string[]): TeamMember {
     name,
     role: 'researcher',
     mission:
-      `Find out what is known before anyone builds: ${goal.slice(0, 300)}. Search the web (search_web) and the literature for real designs of this kind with their figures, the standards and requirements, realistic values, and what went wrong for others.`.slice(
+      `Find out what is known before anyone builds: ${goal.slice(0, 300)}. Search the web (search_web) and the literature for real designs of this kind with their figures, the drawings and data sheets that give their dimensions (open them, and see them with look_at), the standards and requirements, realistic values, and what went wrong for others.`.slice(
         0,
         1000,
       ),

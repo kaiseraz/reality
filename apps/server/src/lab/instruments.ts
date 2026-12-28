@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import { z } from 'zod';
+import { prose } from './params.ts';
 import type { SandboxService } from '../analysis/sandbox-service.ts';
 import type { Check } from '../verification/checks.ts';
 import type { LabEngine } from './engines.ts';
@@ -32,6 +33,13 @@ import type { LabEngine } from './engines.ts';
 
 export const INSTRUMENT_BASE = process.env.INSTRUMENT_BASE ?? 'debian:bookworm-slim';
 export const INSTRUMENT_ID = /^[a-z][a-z0-9_]{1,30}$/;
+/** The id a program goes by, however its name was written: calculix-ccx is calculix_ccx. */
+export const instrumentId = (name: unknown): string =>
+  (typeof name === 'string' ? name : '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .slice(0, 31)
+    .replace(/^_+|_+$/g, '');
 /** A Debian package name (policy 5.6.7). */
 export const DEBIAN_PACKAGE = /^[a-z0-9][a-z0-9+.-]{1,60}$/;
 /** An instrument image larger than this is not kept. */
@@ -75,8 +83,8 @@ export const InstrumentFetch = z.object({
     .array(z.string().regex(DEBIAN_PACKAGE, 'a Debian package name like ngspice'))
     .min(1)
     .max(8),
-  purpose: z.string().trim().min(10).max(500),
-  howto: z.string().trim().max(3000).default(''),
+  purpose: prose(10, 500),
+  howto: prose(0, 3000).default(''),
 });
 export type InstrumentFetch = z.input<typeof InstrumentFetch>;
 
@@ -88,7 +96,7 @@ export const CalibrationCase = z.object({
   reference: z.string().min(10).max(20_000),
   tolerance_pct: z.number().min(0.001).max(10),
   /** Where the reference answer comes from: the formula, the table, the paper. */
-  source: z.string().trim().min(5).max(300),
+  source: prose(5, 300),
   /** Input files written to /tmp before the program runs. */
   files: z.record(z.string().regex(FILE_NAME), z.string().max(200_000)).optional(),
 });

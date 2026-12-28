@@ -4,6 +4,7 @@ import {
   CalibrationInput,
   FILE_NAME,
   InstrumentFetch,
+  instrumentId,
   type Instruments,
 } from '../lab/instruments.ts';
 import { CONTRACT, Proposal, told, type Buyer } from '../lab/buyer.ts';
@@ -28,6 +29,7 @@ import { LiteratureError, searchLiterature } from '../research/openalex.ts';
 import type { TaskService } from '../tasks/task-service.ts';
 import { z } from 'zod';
 import { getLabEngine, LAB_ENGINES } from '../lab/engines.ts';
+import { problems, readInput } from '../lab/params.ts';
 import { benchFolder, followBench, type BenchScreen } from '../lab/bench-desk.ts';
 import { MAX_GEOMETRY } from '../lab/fem.ts';
 import type { CapabilityResolver } from '../analysis/executor.ts';
@@ -44,11 +46,17 @@ import {
   normalizeDomain,
   type BotComputers,
 } from '../computer/computers.ts';
-import { hitsText, SearchLine, searchCommand, searchOpen } from '../computer/web-search.ts';
+import {
+  hitsText,
+  SearchLine,
+  searchCommand,
+  searchOpen,
+  type WebAnswer,
+} from '../computer/web-search.ts';
 import {
   buildInputCommand,
   describeInput,
-  findText,
+  findAll,
   InputError,
   buildStepCode,
   DESK_APPS,
@@ -61,9 +69,22 @@ import {
   WINDOWS_COMMAND,
 } from '../computer/desktop-input.ts';
 import { alreadyShown, desktopReady, LabDesktop, KICAD_MENUS_BACK } from '../lab/desktop.ts';
+import {
+  fetchCommand,
+  fetchedText,
+  lookCommand,
+  LookError,
+  pageName,
+  stepResult,
+  type Fetched,
+  type Looked,
+} from '../computer/documents.ts';
 import type { TeamSheet } from '../team/sheet.ts';
 import type { ToolSpec } from './model.ts';
 import type { Chat, ChatStore } from './store.ts';
+
+/** How much of a web page a bot reads at once; the whole of a longer one is kept on its computer. */
+const PAGE_CHARS = 20_000;
 
 /** The searches of every bot go through one line. */
 const searchLine = new SearchLine();
@@ -494,8 +515,27 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'computer_browse',
     description:
-      'Opens a web page in the browser on your computer (the user watches live) and returns its title and text. For a new domain call ask_access first; it is granted immediately.',
+      'Opens a web page in the browser on your computer (the user watches live) and returns its title and text. A PDF (a data sheet, a drawing, a standard) is read too, page by page, and kept on your computer; so is a picture or a CAD file. For a new domain call ask_access first; it is granted immediately.',
     input_schema: obj({ url: { type: 'string' } }, ['url']),
+  },
+  {
+    name: 'look_at',
+    description:
+      'Shows you a picture or a page of a PDF that is on your computer: a blueprint, a dimension drawing, a pinout, a photo, a plot or rendering you made. Use it whenever the shape matters or a drawing carries the numbers, and to check a picture before you share it. For small print look at a part.',
+    input_schema: obj(
+      {
+        path: { type: 'string', description: 'png, jpg, gif, webp, svg or pdf.' },
+        page: { type: 'integer', minimum: 1, description: 'Of a PDF; the first unless given.' },
+        part: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 4,
+          maxItems: 4,
+          description: 'Only this part, larger: [left, top, right, bottom], each from 0 to 1.',
+        },
+      },
+      ['path'],
+    ),
   },
   {
     name: 'computer_open',
@@ -1048,6 +1088,7 @@ export const TOOL_PRESENCE: Record<string, ['working' | 'searching' | 'reading',
   computer_read: ['reading', 'reads a file on its computer'],
   computer_write: ['working', 'writes a file on its computer'],
   search_web: ['searching', 'searches the web'],
+  look_at: ['reading', 'looks at a picture'],
   computer_browse: ['searching', 'browses the web'],
   computer_open: ['working', 'opens it on its desktop'],
   open_lab_result: ['working', 'shows the result on its desktop'],
@@ -1171,6 +1212,8 @@ export interface ToolDeps extends AttachDeps {
   computers?: BotComputers | null;
   /** The libraries Reality has installed (isolated layers) and what finds new ones. */
   libraries?: CapabilityResolver;
+  /** A second web search, for when the free one lets no programs in; null when it has no answer. */
+  webSearch?: (query: string) => Promise<WebAnswer | null>;
   /** Know-how from GitHub, usable once a person approved it. */
   skills?: SkillService;
   /** Work that repeats on a schedule, set up when the person asks for it in the chat. */
@@ -1305,13 +1348,10 @@ export async function runTool(
 
     case 'choose_tools': {
       if (!deps.jobTools) return { text: 'Tools cannot be chosen here.', isError: true };
-      const parsed = ToolNeeds.safeParse(input);
-      if (!parsed.success)
+      const parsed = readInput(ToolNeeds, input);
+      if (!parsed.data)
         return {
-          text: `Not a choice yet: ${parsed.error.issues
-            .slice(0, 6)
-            .map((i) => `${i.path.join('.') || 'input'}: ${i.message}`)
-            .join('; ')}`,
+          text: `Not a choice yet:\n${parsed.why}`,
           isError: true,
         };
       const engines = new Set(LAB_ENGINES.map((e) => e.name));
@@ -1370,9 +1410,16 @@ export async function runTool(
         if (typeof bench === 'string') return { text: bench, isError: true };
         raw = bench;
       }
-      const parsed = engine.params.safeParse(raw);
-      if (!parsed.success)
-        return { text: `Invalid parameters: ${parsed.error.message}`, isError: true };
+      if (engine.name === 'instrument' && raw && typeof raw === 'object') {
+        const of = raw as { instrument?: unknown };
+        raw = { ...of, instrument: instrumentId(of.instrument) };
+      }
+      const parsed = readInput(engine.params, raw);
+      if (!parsed.data)
+        return {
+          text: `Invalid parameters for ${engine.name}, nothing was started:\n${parsed.why}`,
+          isError: true,
+        };
       const question = str(input.question, 2000).trim() || engine.title;
       const task = await deps.tasks.create(question, {
         start: false,
@@ -1450,7 +1497,11 @@ export async function runTool(
           a.action === 'click_text' ? null : buildInputCommand(a),
         );
         let pre: string | undefined = name === 'computer_input' ? KICAD_MENUS_BACK : undefined;
-        const step = async (actions: string[], show: string | false): Promise<StepResult> => {
+        const step = async (
+          actions: string[],
+          show: string | false,
+          deep = false,
+        ): Promise<StepResult> => {
           const out = await pc.desktop(
             bot.id,
             buildStepCode({
@@ -1458,6 +1509,7 @@ export async function runTool(
               actions,
               settle: actions.length > 0,
               read: true,
+              ...(deep ? { deep } : {}),
             }),
             items.some((a) => a.action === 'open') ? OPEN_WAIT_S + 30 : 45,
             show,
@@ -1487,8 +1539,15 @@ export async function runTool(
           let command = commands[i] ?? null;
           if (item.action === 'click_text') {
             const wanted = str(item.text, 200);
-            const seen = (await flush()).text;
-            const hit = findText(seen, wanted);
+            let seen = (await flush()).text;
+            let places = findAll(seen, wanted);
+            if (!places.length) {
+              // Not read is not the same as not there: once more, thoroughly, before giving up.
+              last = await step([], false, true);
+              seen = last.text;
+              places = findAll(seen, wanted);
+            }
+            const hit = places[0];
             if (!hit) {
               return {
                 text: `${did.join(' ')} "${wanted}" is not on the screen as text. Look at the picture and use click with x, y if you see it there. Read from the screen: ${seen
@@ -1498,8 +1557,18 @@ export async function runTool(
                 isError: true,
               };
             }
-            command = buildInputCommand({ action: 'click', x: hit.x, y: hit.y });
-            did.push(`Clicked "${hit.text}" at ${hit.x}, ${hit.y}.`);
+            command = buildInputCommand({
+              action: str(item.button, 20) || 'click',
+              x: hit.x,
+              y: hit.y,
+            });
+            const others = places
+              .slice(1, 5)
+              .map((p) => `${p.x}, ${p.y}`)
+              .join('; ');
+            did.push(
+              `Clicked "${hit.text}" at ${hit.x}, ${hit.y}.${others ? ` (It also stands at ${others}: if that was meant, click there.)` : ''}`,
+            );
           } else {
             did.push(`Done: ${str(item.action, 20)}.`);
           }
@@ -1612,7 +1681,7 @@ export async function runTool(
           },
         });
         if (!parsed.success)
-          return { text: `The board could not be read: ${parsed.error.message}`, isError: true };
+          return { text: `The board could not be read:\n${problems(parsed.error)}`, isError: true };
         const task = await deps.tasks.create('Check the board again after the hand edit', {
           start: false,
           ownerId: chat.ownerId,
@@ -2063,7 +2132,7 @@ export async function runTool(
           autoApprove: input.autoApprove === true,
         });
         if (!parsed.success) {
-          return { text: `Not set up: ${parsed.error.message}`, isError: true };
+          return { text: `Not set up:\n${problems(parsed.error)}`, isError: true };
         }
         const made = await r.create(chat.ownerId, parsed.data);
         await deps.store.add(chat.id, {
@@ -2266,12 +2335,49 @@ ${out.output.slice(-8000) || '(no output)'}${blocked}`,
           return { text: out.output.slice(-2000) || `Opened ${full} live on the desktop.` };
         }
         const url = str(input.url, 2000);
-        const page = await pc.browse(bot.id, url);
+        const page = await pc.browse(bot.id, url).catch((err: unknown) => {
+          // The browser opens no download; it may still be a data sheet or a drawing.
+          if (err instanceof ComputerError && /^https?:/i.test(url)) return err;
+          throw err;
+        });
+        // A PDF or a picture has no text in the browser: it is fetched and read as what it is.
+        if (
+          page instanceof ComputerError ||
+          (!page.blocked && (/\.pdf([?#]|$)/i.test(url) || page.text.trim().length < 200))
+        ) {
+          const out = await pc.exec(bot.id, fetchCommand(url), 120, `Reads the document ${url}`);
+          const doc = stepResult<Fetched>(out.output);
+          if (doc && ['pdf', 'picture', 'file'].includes(doc.kind)) {
+            const head = doc.text
+              ? (await pc.readBytes(bot.id, `${doc.text}.head`, 200_000)).toString('utf8')
+              : '';
+            return { text: fetchedText(url, doc, head) };
+          }
+          if (page instanceof ComputerError) throw page;
+        }
+        const long = page.text.length > PAGE_CHARS;
+        const kept = `/home/gem/library/pages/${pageName(url)}.md`;
+        // Kept as text, so that a source needs no second download to be studied.
+        const saved =
+          !page.blocked &&
+          page.text.trim().length >= 400 &&
+          (await pc.writeFile(bot.id, kept, page.text).then(
+            () => true,
+            () => false,
+          ));
         return {
           text: `${page.title}
 ${page.url}
 
-${page.text.slice(0, 20_000)}${
+${page.text.slice(0, PAGE_CHARS)}${
+            long
+              ? `
+(The beginning only, ${PAGE_CHARS} of ${page.text.length} characters.${saved ? ` The whole page is in ${kept}: search it with grep, or keep it with study.` : ''})`
+              : saved
+                ? `
+(Kept as ${kept}, for study.)`
+                : ''
+          }${
             page.blocked
               ? `
 (${page.blocked} is not allowed yet; use ask_access.)`
@@ -2281,6 +2387,30 @@ ${page.text.slice(0, 20_000)}${
         };
       } catch (err) {
         if (err instanceof ComputerError) return { text: err.message, isError: true };
+        throw err;
+      }
+    }
+
+    case 'look_at': {
+      const pc = deps.computers;
+      if (!pc) return { text: 'Your computer is not available here.', isError: true };
+      try {
+        const path = str(input.path, 500).trim();
+        const out = await pc.exec(bot.id, lookCommand(input), 60, `Looks at ${path}`);
+        const seen = stepResult<Looked>(out.output);
+        if (!seen?.picture)
+          return {
+            text: seen?.why ?? `Could not look at ${path}: ${out.output.slice(-300)}`,
+            isError: true,
+          };
+        const picture = await pc.readBytes(bot.id, seen.picture, 6_000_000);
+        return {
+          text: `${path}${(seen.pages ?? 1) > 1 ? `, page ${String(input.page ?? 1)} of ${seen.pages}` : ''}, ${seen.width} x ${seen.height} pixels. For small print look at a part of it.`,
+          image: picture.toString('base64'),
+        };
+      } catch (err) {
+        if (err instanceof ComputerError || err instanceof LookError)
+          return { text: err.message, isError: true };
         throw err;
       }
     }
@@ -2298,6 +2428,9 @@ ${page.text.slice(0, 20_000)}${
         );
         if (hits.length) return { text: hitsText(query, hits, await pc.allowed(bot.id)) };
         if (!none) {
+          const paid = await deps.webSearch?.(query).catch(() => null);
+          if (paid?.hits.length)
+            return { text: hitsText(query, paid.hits, await pc.allowed(bot.id)) };
           const open = await searchOpen(query).catch(() => []);
           if (open.length) return { text: hitsText(query, open, await pc.allowed(bot.id), true) };
         }
@@ -2374,10 +2507,10 @@ ${page.text.slice(0, 20_000)}${
 
     case 'fetch_instrument': {
       if (!deps.instruments) return { text: 'Instruments are not available here.', isError: true };
-      const parsed = InstrumentFetch.safeParse(input);
-      if (!parsed.success)
+      const parsed = readInput(InstrumentFetch, { ...input, id: instrumentId(input.id) });
+      if (!parsed.data)
         return {
-          text: `Not a valid request: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ')}`,
+          text: `Not a valid request:\n${parsed.why}`,
           isError: true,
         };
       const out = await deps.instruments.fetch(chat.ownerId, bot.id, parsed.data);
@@ -2390,10 +2523,10 @@ ${page.text.slice(0, 20_000)}${
 
     case 'calibrate_instrument': {
       if (!deps.instruments) return { text: 'Instruments are not available here.', isError: true };
-      const parsed = CalibrationInput.safeParse(input);
-      if (!parsed.success)
+      const parsed = readInput(CalibrationInput, { ...input, id: instrumentId(input.id) });
+      if (!parsed.data)
         return {
-          text: `Not a valid calibration: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ')}`,
+          text: `Not a valid calibration:\n${parsed.why}`,
           isError: true,
         };
       const out = await deps.instruments.calibrate(chat.ownerId, parsed.data.id, parsed.data.cases);
@@ -2427,7 +2560,7 @@ ${page.text.slice(0, 20_000)}${
           : undefined;
       const out = await deps.instruments.probe(
         chat.ownerId,
-        str(input.id, 40).trim(),
+        instrumentId(input.id),
         program,
         files,
       );
@@ -2548,10 +2681,13 @@ ${page.text.slice(0, 20_000)}${
 
     case 'offer_instrument': {
       if (!deps.buyer) return { text: 'The bench is not available here.', isError: true };
-      const parsed = Proposal.omit({ packages: true, purpose: true }).safeParse(input);
-      if (!parsed.success)
+      const parsed = readInput(Proposal.omit({ packages: true, purpose: true }), {
+        ...input,
+        id: instrumentId(input.id),
+      });
+      if (!parsed.data)
         return {
-          text: `Not a valid offer: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ')}`,
+          text: `Not a valid offer:\n${parsed.why}`,
           isError: true,
         };
       const out = await deps.buyer.offer(chat.ownerId, str(input.quantity, 80).trim(), parsed.data);

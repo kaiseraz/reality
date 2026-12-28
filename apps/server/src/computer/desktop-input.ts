@@ -55,6 +55,13 @@ const coord = (v: unknown, max: number, name: string): number => {
 
 export class InputError extends Error {}
 
+/** The clicks that may name a label instead of a position. */
+const BUTTONS: Record<string, string> = {
+  click: 'click',
+  double_click: 'double_click',
+  right_click: 'right_click',
+};
+
 /** At most this many actions in one call: after that the bot should look again. */
 export const MAX_ACTIONS = 10;
 
@@ -77,8 +84,14 @@ export function desktopActions(input: Record<string, unknown>): Record<string, u
       throw new InputError('Each action is an object with an action field.');
     }
     const item = a as Record<string, unknown>;
-    if (item.action === 'click_text' && !(typeof item.text === 'string' && item.text.trim())) {
+    const label = typeof item.text === 'string' && item.text.trim() !== '';
+    if (item.action === 'click_text' && !label) {
       throw new InputError('click_text needs the text of the label to click.');
+    }
+    // A click on a label, without a position, is meant as click_text; so is a double click.
+    const click = typeof item.action === 'string' ? BUTTONS[item.action] : undefined;
+    if (click && label && item.x === undefined && item.y === undefined) {
+      return { ...item, action: 'click_text', button: click };
     }
     return item;
   });
@@ -116,6 +129,78 @@ export function describeInput(input: Record<string, unknown>): string {
   }
 }
 
+/**
+ * Keys as people and models call them, in the names X knows. xdotool passes over a name it does not
+ * know and calls that a success: "Enter" pressed nothing, and the bot went on as if it had.
+ */
+const KEY_NAMES: Record<string, string> = {
+  enter: 'Return',
+  return: 'Return',
+  esc: 'Escape',
+  escape: 'Escape',
+  del: 'Delete',
+  delete: 'Delete',
+  ins: 'Insert',
+  insert: 'Insert',
+  backspace: 'BackSpace',
+  tab: 'Tab',
+  space: 'space',
+  spacebar: 'space',
+  home: 'Home',
+  end: 'End',
+  up: 'Up',
+  down: 'Down',
+  left: 'Left',
+  right: 'Right',
+  arrowup: 'Up',
+  arrowdown: 'Down',
+  arrowleft: 'Left',
+  arrowright: 'Right',
+  pageup: 'Page_Up',
+  page_up: 'Page_Up',
+  pgup: 'Page_Up',
+  pagedown: 'Page_Down',
+  page_down: 'Page_Down',
+  pgdn: 'Page_Down',
+  control: 'ctrl',
+  ctrl: 'ctrl',
+  shift: 'shift',
+  alt: 'alt',
+  option: 'alt',
+  cmd: 'super',
+  command: 'super',
+  win: 'super',
+  super: 'super',
+  meta: 'super',
+  plus: 'plus',
+  '-': 'minus',
+  '.': 'period',
+  ',': 'comma',
+  '/': 'slash',
+  '=': 'equal',
+};
+
+/** "Ctrl+Shift+S Enter" as xdotool wants it: ctrl+shift+s Return. */
+export function keyNames(keys: string): string {
+  return keys
+    .split(/\s+/)
+    .map((chord) => {
+      // The plus key itself: "ctrl++" and "+".
+      const parts = chord.replace(/(^|\+)\+$/, '$1plus').split('+');
+      const held = parts.length > 1;
+      return parts
+        .map((p) => {
+          const known = KEY_NAMES[p.toLowerCase()];
+          if (known) return known;
+          // Held together with others a capital means the key, not shift as well.
+          if (held && /^[A-Z]$/.test(p)) return p.toLowerCase();
+          return /^f\d{1,2}$/i.test(p) ? p.toUpperCase() : p;
+        })
+        .join('+');
+    })
+    .join(' ');
+}
+
 /** The shell command for one action on display :99. Throws InputError on anything malformed. */
 export function buildInputCommand(input: Record<string, unknown>): string {
   const action = input.action as InputAction;
@@ -124,6 +209,10 @@ export function buildInputCommand(input: Record<string, unknown>): string {
   }
   const at = () =>
     `mousemove ${coord(input.x, SCREEN_WIDTH, 'x')} ${coord(input.y, SCREEN_HEIGHT, 'y')}`;
+  // Scrolling names no target as often as not: the middle of the screen is the program in front.
+  if (action === 'scroll' && input.x === undefined && input.y === undefined) {
+    return buildInputCommand({ ...input, x: SCREEN_WIDTH / 2, y: SCREEN_HEIGHT / 2 });
+  }
   const xdo = (args: string) => `DISPLAY=:99 xdotool ${args}`;
   switch (action) {
     case 'move':
@@ -156,7 +245,19 @@ export function buildInputCommand(input: Record<string, unknown>): string {
       const text = typeof input.text === 'string' ? input.text : '';
       if (!text) throw new InputError('Give the text to type.');
       if (text.length > 2000) throw new InputError('At most 2000 characters at once.');
-      return xdo(`type --clearmodifiers --delay 15 -- ${quote(text)}`);
+      // xdotool types a capital umlaut or accent small (Ä came out as ä): those go as shift and the
+      // small letter's key, the text between them as it stands.
+      return text
+        .split(/([À-ÖØ-Þ])/)
+        .filter(Boolean)
+        .map((part) =>
+          /^[À-ÖØ-Þ]$/.test(part)
+            ? xdo(
+                `key --clearmodifiers -- shift+U00${part.toLowerCase().charCodeAt(0).toString(16).toUpperCase()}`,
+              )
+            : xdo(`type --clearmodifiers --delay 15 -- ${quote(part)}`),
+        )
+        .join(' && ');
     }
     case 'open': {
       const app = DESK_APPS[deskApp(input.app)];
@@ -172,10 +273,14 @@ export function buildInputCommand(input: Record<string, unknown>): string {
     }
     case 'key': {
       const keys = typeof input.keys === 'string' ? input.keys.trim() : '';
-      if (!/^[A-Za-z0-9_+ -]{1,120}$/.test(keys)) {
+      if (!/^[A-Za-z0-9_+ .,/=-]{1,120}$/.test(keys)) {
         throw new InputError('Give keys like "ctrl+s", "Return" or "alt+3 Escape".');
       }
-      return xdo(`key --clearmodifiers -- ${keys}`);
+      // A name X does not know is a failed action, not a key that was pressed.
+      return (
+        `out=$(${xdo(`key --clearmodifiers -- ${keyNames(keys)}`)} 2>&1); code=$?; echo "$out"; ` +
+        `case "$out" in *"No such key"*) exit 3;; esac; exit $code`
+      );
     }
   }
 }
@@ -197,6 +302,8 @@ export interface StepJob {
   settle: boolean;
   /** Read the text on the screen. */
   read: boolean;
+  /** Read all of it again in several ways, and keep what any of them found (about a second). */
+  deep?: boolean;
 }
 
 /** The Python code for one step. The job travels as base64, so nothing in it is read as code. */
@@ -209,6 +316,8 @@ export interface ScreenText {
   text: string;
   x: number;
   y: number;
+  /** Its words with their boxes, so that a click can aim at one of them. */
+  words?: ScreenWord[];
 }
 
 /** A word as the step reads it: [line key, left, top, width, height, text], in screen pixels. */
@@ -260,6 +369,7 @@ export function phrasesFromWords(words: ScreenWord[]): ScreenText[] {
       text: run.map((w) => w[5]).join(' '),
       x: Math.round((left + right) / 2),
       y: Math.round((top + bottom) / 2),
+      ...(run.length > 1 ? { words: run } : {}),
     });
     run = [];
   };
@@ -274,13 +384,75 @@ export function phrasesFromWords(words: ScreenWord[]): ScreenText[] {
   return out;
 }
 
-/** Where a text is on the screen: an exact phrase first, then a phrase that contains it. */
-export function findText(found: ScreenText[], wanted: string): ScreenText | undefined {
-  const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
-  const w = norm(wanted);
-  if (!w) return undefined;
-  return found.find((f) => norm(f.text) === w) ?? found.find((f) => norm(f.text).includes(w));
+/** A label as it is compared: without case, accents, trailing dots and other marks. */
+const plain = (t: string) =>
+  t
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+
+/** Letters a reader mixes up, made the same: Il1|, O0, rn and m. */
+const blurred = (t: string) =>
+  plain(t)
+    .replace(/[il1|]/g, 'l')
+    .replace(/0/g, 'o')
+    .replace(/rn/g, 'm')
+    .replace(/\s+/g, '');
+
+/** The words of a phrase that make up the wanted label, as a place of their own. */
+function within(p: ScreenText, wanted: string, same: (t: string) => string): ScreenText[] {
+  const words = p.words ?? [];
+  const target = same(wanted);
+  const out: ScreenText[] = [];
+  for (let a = 0; a < words.length; a++) {
+    for (let b = a + 1; b <= words.length; b++) {
+      const part = words.slice(a, b);
+      if (same(part.map((w) => w[5]).join(' ')) !== target) continue;
+      const hit = phrasesFromWords(part.map((w) => ['', ...w.slice(1)] as ScreenWord));
+      // Read as one phrase, so its parts lie together: one box around them.
+      const box = hit.length === 1 ? hit[0] : undefined;
+      if (box) out.push(box);
+      break;
+    }
+  }
+  return out;
 }
+
+/**
+ * Every place where a text stands on the screen, the best kind of match only: the whole phrase;
+ * then the words inside a longer one ("View" in a menu bar that was read as one line), aimed at
+ * themselves and not at the middle of the line; then the same with the letters a reader mixes up;
+ * then a part of a word.
+ */
+export function findAll(found: ScreenText[], wanted: string): ScreenText[] {
+  if (!plain(wanted)) {
+    const raw = wanted.trim();
+    return raw ? found.filter((f) => f.text.trim() === raw) : [];
+  }
+  for (const same of [plain, blurred]) {
+    const target = same(wanted);
+    // Two letters mixed up make another word: short labels are matched as they stand.
+    if (same === blurred && target.length < 4) continue;
+    const whole = found.filter((f) => same(f.text) === target);
+    if (whole.length) return whole;
+    const inside = found.flatMap((f) => within(f, wanted, same));
+    if (inside.length) return inside;
+  }
+  const target = plain(wanted);
+  if (target.length < 3) return [];
+  return found
+    .filter((f) => plain(f.text).includes(target))
+    .map((f) => {
+      const word = f.words?.find((w) => plain(w[5]).includes(target));
+      return word ? (phrasesFromWords([word])[0] ?? f) : f;
+    });
+}
+
+/** Where a text is on the screen: the first of its places, reading from the top. */
+export const findText = (found: ScreenText[], wanted: string): ScreenText | undefined =>
+  findAll(found, wanted)[0];
 
 /** Lists the open windows, so a bot knows what is on screen and which program is in front. */
 export const WINDOWS_COMMAND = `DISPLAY=:99 sh -c 'A=$(xdotool getactivewindow 2>/dev/null); for w in $(xdotool search --onlyvisible --name ".+" 2>/dev/null); do n=$(xdotool getwindowname $w 2>/dev/null); [ "$w" = "$A" ] && echo "* $n" || echo "  $n"; done' | sort -u`;

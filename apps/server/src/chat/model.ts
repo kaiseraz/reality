@@ -4,6 +4,7 @@ import {
   createClient,
   ModelCallError,
   providerExtras,
+  wellFormed,
   type ModelConfig,
 } from '../llm/structured.ts';
 
@@ -58,6 +59,8 @@ export interface TurnRequest {
   volatile?: string | undefined;
   messages: AgentMessage[];
   tools: ToolSpec[];
+  /** An answer in words: the tools stay in the request (the conversation used them), none is called. */
+  wordsOnly?: boolean | undefined;
 }
 
 export interface AgentModel {
@@ -86,7 +89,9 @@ export class SdkAgentModel implements AgentModel {
       try {
         const res = await this.client.messages.create({
           model: this.config.model,
-          max_tokens: 16000,
+          // Claude's thinking counts here too: too little room cuts a long file off. More than
+          // this the SDK sends only as a stream.
+          max_tokens: this.config.provider === 'anthropic' ? 21_000 : 16_000,
           // Claude also caches the conversation so far: the marker sits on its last block and moves
           // on with every step, so a step pays in full only for what is new since the one before.
           ...(this.config.provider === 'anthropic'
@@ -97,17 +102,26 @@ export class SdkAgentModel implements AgentModel {
           system:
             this.config.provider === 'anthropic'
               ? [
-                  { type: 'text', text: req.system, cache_control: { type: 'ephemeral' } },
-                  ...(req.volatile ? [{ type: 'text' as const, text: req.volatile }] : []),
+                  {
+                    type: 'text',
+                    text: wellFormed(req.system),
+                    cache_control: { type: 'ephemeral' },
+                  },
+                  ...(req.volatile
+                    ? [{ type: 'text' as const, text: wellFormed(req.volatile) }]
+                    : []),
                 ]
-              : req.system + (req.volatile ?? ''),
-          messages: req.messages as Anthropic.MessageParam[],
+              : wellFormed(req.system + (req.volatile ?? '')),
+          messages: sendable(req.messages) as Anthropic.MessageParam[],
           ...(req.tools.length
             ? {
                 tools:
                   this.config.provider === 'anthropic'
                     ? markedTools(req.tools)
                     : (req.tools as Anthropic.Tool[]),
+                ...(req.wordsOnly && this.config.provider === 'anthropic'
+                  ? { tool_choice: { type: 'none' as const } }
+                  : {}),
               }
             : {}),
           ...providerExtras(this.config.provider),
@@ -118,6 +132,10 @@ export class SdkAgentModel implements AgentModel {
           else if (b.type === 'tool_use') {
             content.push({ type: 'tool_use', id: b.id, name: b.name, input: toolInput(b.input) });
           }
+        }
+        // It would not answer: said in words, so the bot's turn ends with a reason and not in silence.
+        if (res.stop_reason === 'refusal') {
+          content.splice(0, content.length, { type: 'text', text: DECLINED });
         }
         return {
           content,
@@ -151,6 +169,42 @@ export class SdkAgentModel implements AgentModel {
       }
     }
   }
+}
+
+/** What stands in the chat when the model declines a step. */
+export const DECLINED =
+  'The AI model behind me declined this step. Put it in other words or leave that part out, and I go on.';
+
+/**
+ * The conversation as an endpoint takes it: no empty words and no empty answer. A model that
+ * thinks may end a step with nothing but its thoughts, and one empty message in the history made
+ * every later call of that turn fail.
+ */
+export function sendable(messages: AgentMessage[]): AgentMessage[] {
+  return wellFormed(messages).map((m) => {
+    if (typeof m.content === 'string') {
+      return m.content.trim() ? m : ({ role: 'user', content: '(nothing)' } as const);
+    }
+    if (m.role === 'user') {
+      const empty = (c: ToolResult['content']) =>
+        Array.isArray(c) && c.some((p) => p.type === 'text' && !p.text.trim());
+      if (!m.content.some((r) => empty(r.content))) return m;
+      return {
+        role: 'user' as const,
+        content: m.content.map((r) =>
+          Array.isArray(r.content)
+            ? { ...r, content: r.content.filter((p) => p.type !== 'text' || p.text.trim()) }
+            : r,
+        ),
+      };
+    }
+    const content = m.content.filter((b) => b.type !== 'text' || b.text.trim());
+    if (content.length === m.content.length && content.length) return m;
+    return {
+      role: 'assistant' as const,
+      content: content.length ? content : [{ type: 'text' as const, text: '(no words)' }],
+    };
+  });
 }
 
 /**

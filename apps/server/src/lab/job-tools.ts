@@ -1,6 +1,8 @@
 import type pg from 'pg';
 import { z } from 'zod';
 import type { ToolChoice } from '@reality/schemas';
+import { instrumentId } from './instruments.ts';
+import { prose } from './params.ts';
 
 /**
  * The tools of one job, chosen for that job.
@@ -22,21 +24,37 @@ const Candidate = z.object({
   id: z.string().trim().min(1).max(120),
   name: z.string().trim().min(1).max(80),
   via: z.enum(VIA),
-  fits: z.string().trim().min(10).max(300),
-  weak: z.string().trim().min(10).max(300),
+  fits: prose(10, 300),
+  weak: prose(10, 300),
 });
 
-export const ToolNeed = z.object({
-  need: z.string().trim().min(10).max(240),
-  candidates: z.array(Candidate).min(2).max(6),
-  chosen: z.string().trim().min(1).max(120),
-  why: z.string().trim().min(20).max(400),
-});
+export const ToolNeed = z
+  .object({
+    need: prose(10, 240),
+    candidates: z.array(Candidate).min(2).max(6),
+    chosen: z.string().trim().min(1).max(120),
+    why: prose(20, 400),
+  })
+  .transform((n) => {
+    // Chosen by what people call it is chosen as well.
+    const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+    const taken =
+      n.candidates.find((c) => same(c.id, n.chosen)) ??
+      n.candidates.find((c) => same(c.name, n.chosen));
+    // An instrument goes by the id it is fetched under, or its proof would not be found again.
+    const id = (c: { id: string; via: string }) =>
+      c.via === 'instrument' ? instrumentId(c.id) : c.id;
+    return {
+      ...n,
+      candidates: n.candidates.map((c) => ({ ...c, id: id(c) })),
+      chosen: taken ? id(taken) : n.chosen,
+    };
+  });
 export type ToolNeed = z.infer<typeof ToolNeed>;
 export const ToolNeeds = z.object({
   needs: z.array(ToolNeed).min(1).max(10),
   /** Needs chosen for earlier that this job does not have after all. */
-  drop: z.array(z.string().trim().max(240)).max(20).default([]),
+  drop: z.array(prose(0, 240)).max(20).default([]),
 });
 
 /** What is wrong with a choice, in words the bot can act on; empty when it stands. */

@@ -140,7 +140,7 @@ export const TeamMember = z.object({
   reuseBotId: z.string().optional(),
   /** A ready expert from the catalog: it comes equipped, so it starts on the job at once. */
   expert: z.string().trim().max(40).optional(),
-  mission: z.string().trim().min(1).max(1000),
+  mission: z.string().trim().min(1).max(2000),
   deliverable: z.string().trim().min(1).max(500),
   check: ContractCheck,
   budgetMinutes: z

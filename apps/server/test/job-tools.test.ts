@@ -9,6 +9,7 @@ import { buildApp } from '../src/app.ts';
 import type { AgentMessage, AgentModel, Block, TurnResult } from '../src/chat/model.ts';
 import { loadConfig } from '../src/config.ts';
 import { choiceProblem, JobTools, ToolNeed, type VIA } from '../src/lab/job-tools.ts';
+import { instrumentId } from '../src/lab/instruments.ts';
 import type { MissionView } from '../src/missions/missions.ts';
 import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
 import { createRuntime, type Runtime } from '../src/runtime.ts';
@@ -50,6 +51,36 @@ describe('what counts as a choice', () => {
     expect(of(need(flight, 'octave', ['octave', 'instrument'], ['Octave', 'computer']))).toMatch(
       /twice/,
     );
+  });
+
+  it('finds a program again however its name was written', () => {
+    const n = ToolNeed.parse({
+      need: 'Whether the bracket holds two kilograms',
+      candidates: [
+        {
+          id: 'CalculiX-CCX',
+          name: 'CalculiX',
+          via: 'instrument',
+          fits: 'x '.repeat(300),
+          weak: 'No own mesher here.',
+        },
+        {
+          id: 'structural_fem',
+          name: 'FEM',
+          via: 'lab',
+          fits: 'It is ready to run.',
+          weak: 'One solver alone.',
+        },
+      ],
+      chosen: 'calculix',
+      why: 'It is the solver the field trusts for this.',
+    });
+    expect(n.chosen).toBe('calculix_ccx');
+    expect(n.candidates[0]).toMatchObject({ id: 'calculix_ccx' });
+    expect(n.candidates[0]!.fits.length).toBeLessThanOrEqual(300);
+    expect(choiceProblem(n, new Set(['structural_fem']))).toBe('');
+    expect(instrumentId('Quantum-ESPRESSO')).toBe('quantum_espresso');
+    expect(instrumentId(undefined)).toBe('');
   });
 });
 

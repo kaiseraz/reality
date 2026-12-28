@@ -120,7 +120,7 @@ export interface Person {
   sketch: (version: number, seen: number) => string;
 }
 
-export async function openStage(cast: Cast, port: number) {
+export async function openStage(cast: Cast, port: number, model: AgentModel = cast) {
   process.env.TEST_DATABASE_URL ??= 'postgres://reality:reality@localhost:5432/reality_stage';
   const { resetTestDatabase, TEST_DATABASE_URL } = await import('../../test/db.ts');
   await resetTestDatabase();
@@ -137,7 +137,7 @@ export async function openStage(cast: Cast, port: number) {
     planner: new RuleBasedPlanner(),
     analyst: null,
     synthesizer: null,
-    chatModel: cast,
+    chatModel: model,
     log: { error: (...a: unknown[]) => console.error('ERR', ...a) },
   });
   const app = buildApp(config, rt);

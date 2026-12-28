@@ -13,6 +13,7 @@ import { ModelAnalyst } from './analysis/model-analyst.ts';
 import { StructuredModel, type ModelConfig } from './llm/structured.ts';
 import { ModelForge } from './team/forge.ts';
 import { pricingOf, UsageLedger } from './llm/usage.ts';
+import { ClaudeSearch } from './llm/web-search.ts';
 import { AuthService } from './auth/auth-service.ts';
 import {
   ModelProjectPlanner,
@@ -185,6 +186,7 @@ export interface RuntimeOverrides {
   keepAwake?: boolean;
   /** How long a mission waits after an error before it tries again (tests: none). */
   missionRetryMs?: number;
+  turnRetryMs?: number;
 }
 
 /** A model configuration whose calls are counted (for mission budgets). */
@@ -456,6 +458,11 @@ export async function createRuntime(
     }
     return own;
   };
+  // Only a real run searches with it: a scripted model (tests) must never spend money.
+  const claudeSearch =
+    model?.provider === 'anthropic' && overrides.chatModel === undefined
+      ? new ClaudeSearch(model)
+      : null;
   const checkLessons = new CheckLessons(pool);
   const missions = new MissionService({
     pool,
@@ -560,6 +567,7 @@ export async function createRuntime(
       ? { keepAwake: new KeepAwake(overrides.log) }
       : {}),
     ...(overrides.missionRetryMs !== undefined ? { missionRetryMs: overrides.missionRetryMs } : {}),
+    ...(overrides.turnRetryMs !== undefined ? { turnRetryMs: overrides.turnRetryMs } : {}),
     teamMemory,
     modelFor,
     notebook,
@@ -605,6 +613,7 @@ export async function createRuntime(
       })(),
     }),
     readSample: sampleFile,
+    ...(claudeSearch ? { webSearch: (query: string) => claudeSearch.ask(query) } : {}),
     ...(config.OPENALEX_URL ? { openAlexUrl: config.OPENALEX_URL } : {}),
     bots,
     model: chatModel,

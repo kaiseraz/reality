@@ -22,6 +22,7 @@ import { loadConfig } from '../src/config.ts';
 import type { MissionView } from '../src/missions/missions.ts';
 import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
 import { createRuntime } from '../src/runtime.ts';
+import { strictModel } from './staged-team/strict-api.ts';
 
 process.env.TEST_DATABASE_URL ??= 'postgres://reality:reality@localhost:5432/reality_stage';
 const { resetTestDatabase, TEST_DATABASE_URL } = await import('../test/db.ts');
@@ -295,12 +296,17 @@ class Staged implements AgentModel {
     ];
   }
   async turn(req: { messages: AgentMessage[] }): Promise<TurnResult> {
+    // On the wire a tool's answer is text or a list of texts and pictures; words are what counts.
+    const words = (c: unknown): string =>
+      typeof c === 'string'
+        ? c
+        : Array.isArray(c)
+          ? c.map((b: { text?: unknown }) => (typeof b.text === 'string' ? b.text : '')).join('\n')
+          : '';
     const said = req.messages.flatMap((m) =>
       m.role === 'user' && Array.isArray(m.content)
-        ? m.content.map((r) =>
-            'content' in r && typeof r.content === 'string' ? r.content : JSON.stringify(r),
-          )
-        : [String(m.content)],
+        ? m.content.map((r) => ('content' in r ? words(r.content) : words([r])))
+        : [words(m.content)],
     );
     const seen = said.join('\n');
     const last = said.at(-1) ?? '';
@@ -357,11 +363,13 @@ const config = loadConfig({
   WEB_DIST: process.env.WEB_DIST ?? '',
 });
 const model = new Staged();
+// Every word goes over a line as strict as the real one, so a request it would turn down shows.
+const api = await strictModel(model);
 const rt = await createRuntime(config, {
   planner: new RuleBasedPlanner(),
   analyst: null,
   synthesizer: null,
-  chatModel: model,
+  chatModel: api.agent,
   log: { error: (...a: unknown[]) => console.error('ERR', ...a) },
 });
 const app = buildApp(config, rt);
@@ -400,6 +408,7 @@ await rt.chats.engine.idle(m.chatId);
 const chosen = await rt.jobTools.list(null, m.chatId, bot.id);
 const good =
   v?.verdict === 'verified' &&
+  api.refused.length === 0 &&
   model.refused[0]?.includes('was not chosen') === true &&
   chosen.length === NEEDS.length &&
   chosen.every((c) => c.proven);
@@ -408,6 +417,7 @@ for (const c of v?.criteria ?? [])
   console.log(`  ${c.field}: ${String(c.actual)} (${c.expected}) ${c.status}`);
 for (const c of chosen)
   console.log(`  ${c.need}: ${c.name}, ${c.proven ? 'proven' : 'NOT proven'}`);
+console.log(`REFUSED BY THE API ${api.refused.length}`, api.refused.slice(0, 5));
 console.log(good ? 'STAGED JOB GOOD' : 'STAGED JOB BAD');
 const at = process.argv.indexOf('--serve');
 if (at > 0) {

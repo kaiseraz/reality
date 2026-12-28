@@ -6,9 +6,11 @@ import {
   buildInputCommand,
   buildStepCode,
   describeInput,
+  findAll,
   findText,
   InputError,
   desktopActions,
+  keyNames,
   parseStep,
   phrasesFromWords,
   type ScreenWord,
@@ -20,7 +22,7 @@ describe('a bot operating its desktop', () => {
       'DISPLAY=:99 xdotool mousemove 20 32 click 1',
     );
     expect(buildInputCommand({ action: 'right_click', x: 1, y: 2 })).toContain('click 3');
-    expect(buildInputCommand({ action: 'key', keys: 'ctrl+s' })).toBe(
+    expect(buildInputCommand({ action: 'key', keys: 'ctrl+s' })).toContain(
       'DISPLAY=:99 xdotool key --clearmodifiers -- ctrl+s',
     );
     expect(
@@ -38,6 +40,12 @@ describe('a bot operating its desktop', () => {
   it('cannot be talked into running something else', () => {
     const typed = buildInputCommand({ action: 'type', text: `x'; rm -rf / #` });
     expect(typed).toContain(`-- 'x'"'"'; rm -rf / #'`);
+    // A capital umlaut goes as shift and its key, or it would arrive small.
+    expect(buildInputCommand({ action: 'type', text: 'x Ä5' })).toBe(
+      "DISPLAY=:99 xdotool type --clearmodifiers --delay 15 -- 'x ' && " +
+        'DISPLAY=:99 xdotool key --clearmodifiers -- shift+U00E4 && ' +
+        "DISPLAY=:99 xdotool type --clearmodifiers --delay 15 -- '5'",
+    );
     for (const keys of ['ctrl+s; rm -rf /', '$(reboot)', '`reboot`', 'a|b', 'a&b']) {
       expect(() => buildInputCommand({ action: 'key', keys })).toThrow(InputError);
     }
@@ -63,15 +71,61 @@ describe('a bot operating its desktop', () => {
       word('1.1.1.1', 700, 40, 'Close'),
       word('1.2.1.1', 760, 40, 'Other'),
     ]);
-    expect(found).toEqual([
+    expect(found).toMatchObject([
       { text: 'Run DRC', x: 939, y: 780 },
       { text: 'Close', x: 720, y: 780 },
       { text: 'Other', x: 780, y: 780 },
     ]);
-    expect(findText(found, 'run drc')).toEqual({ text: 'Run DRC', x: 939, y: 780 });
-    expect(findText(found, 'DRC')?.x).toBe(939);
+    expect(findText(found, 'run drc')).toMatchObject({ text: 'Run DRC', x: 939, y: 780 });
+    // On the word itself, not on the middle of the phrase it stands in.
+    expect(findText(found, 'DRC')?.x).toBeGreaterThan(945);
     expect(findText(found, 'Inspect')).toBeUndefined();
     expect(findText(found, '  ')).toBeUndefined();
+  });
+
+  it('clicks the word in a menu bar that was read as one line', () => {
+    const bar = 'File Edit View Tools Macro Windows Help'
+      .split(' ')
+      .map((t, i): ScreenWord => ['1.1.1.1', 10 + i * 40, 20, 32, 14, t]);
+    const found = phrasesFromWords(bar);
+    expect(found).toHaveLength(1);
+    expect(findText(found, 'View')).toMatchObject({ text: 'View', x: 106, y: 27 });
+    expect(findText(found, 'help')).toMatchObject({ x: 266 });
+    expect(findText(found, 'tools macro')).toMatchObject({ x: 166 });
+    expect(findText(found, 'Place')).toBeUndefined();
+  });
+
+  it('finds a label the reader got slightly wrong, and says when it stands twice', () => {
+    const at = (text: string, x: number) => ({ text, x, y: 50 });
+    expect(findText([at('Fiie name', 1), at('Save As...', 2)], 'Save as…')?.x).toBe(2);
+    expect(findText([at('Fiie name', 1)], 'File name')?.x).toBe(1);
+    expect(findText([at('Prüfen', 1)], 'prufen')?.x).toBe(1);
+    expect(findAll([at('OK', 1), at('OKAY', 2), at('OK', 3)], 'ok').map((f) => f.x)).toEqual([
+      1, 3,
+    ]);
+    // A short label is never guessed: "In" is not "ln", and "On" is no part of "Icon".
+    expect(findAll([at('ln', 1)], 'In')).toEqual([]);
+    expect(findAll([at('Icon', 1)], 'On')).toEqual([]);
+    expect(findAll([at('+', 4)], '+')).toHaveLength(1);
+  });
+
+  it('knows keys by the names people give them', () => {
+    expect(keyNames('Enter')).toBe('Return');
+    expect(keyNames('Ctrl+Shift+S Esc')).toBe('ctrl+shift+s Escape');
+    expect(keyNames('ctrl++ ctrl+- F5 f12')).toBe('ctrl+plus ctrl+minus F5 F12');
+    expect(keyNames('A PageDown Page_Down alt+3')).toBe('A Page_Down Page_Down alt+3');
+    // One X does not know fails instead of passing for a key that was pressed.
+    expect(buildInputCommand({ action: 'key', keys: 'Entr' })).toContain('No such key');
+  });
+
+  it('takes a click on a label for what it means', () => {
+    expect(desktopActions({ action: 'double_click', text: 'board.kicad_pcb' })).toEqual([
+      { action: 'click_text', button: 'double_click', text: 'board.kicad_pcb' },
+    ]);
+    expect(desktopActions({ action: 'click', text: 'OK', x: 1, y: 2 })[0]?.action).toBe('click');
+    expect(buildInputCommand({ action: 'scroll', direction: 'down' })).toContain(
+      'mousemove 640 512 click',
+    );
   });
 
   it('runs a step in one call and reads its one line of result', () => {

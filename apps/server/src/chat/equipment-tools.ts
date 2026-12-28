@@ -50,7 +50,7 @@ export const LIBRARY_TOOLS: ToolSpec[] = [
   {
     name: 'study',
     description:
-      'Puts a source of your field into your own library, in full: a standard, a handbook chapter, a paper, the manual of a program, a worked example. Fetch it on your computer first (PDFs: pdftotext; web pages: save the text), then give its path. It is split into passages you find with consult, and it stays yours across jobs. Real sources only: never a summary you wrote from memory.',
+      'Puts a source of your field into your own library, in full: a standard, a handbook chapter, a paper, the manual of a program, a worked example. Open it with computer_browse, which keeps the text of a page or a PDF on your computer, then give that path. It is split into passages you find with consult, and it stays yours across jobs. Real sources only: never a summary you wrote from memory.',
     input_schema: obj(
       {
         title: { type: 'string', description: 'Its real title' },

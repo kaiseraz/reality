@@ -55,6 +55,9 @@ export function ratesOf(model: string, promptTokens: number, at: Date): Rates | 
   return deepseek && deepseekPeak(at) ? doubled(deepseek) : deepseek;
 }
 
+/** What Anthropic charges for one web search, on top of the tokens. */
+const WEB_SEARCH = 0.01;
+
 /** What one call costs in dollars; null when the model's price is not known (never a guess). */
 export function dollarsOf(model: string, u: Usage, at = new Date()): number | null {
   const read = u.cachedTokens ?? 0;
@@ -66,6 +69,7 @@ export function dollarsOf(model: string, u: Usage, at = new Date()): number | nu
       written * r.cacheWrite +
       read * r.cacheRead +
       u.outputTokens * r.output) /
-    1_000_000
+      1_000_000 +
+    (u.webSearches ?? 0) * WEB_SEARCH
   );
 }

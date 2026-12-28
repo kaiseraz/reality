@@ -15,7 +15,6 @@ import {
 import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import Papa from 'papaparse';
 import { LESSONS_KEPT, type BotService } from '../bots/bots.ts';
-import { ModelCallError } from '../llm/structured.ts';
 import type { CheckResult, StepResult } from '../orchestrator/graph.ts';
 import { findSample, SAMPLES } from '../samples.ts';
 import { REVIEWED_SERVERS } from '../capabilities/servers.ts';
@@ -257,6 +256,7 @@ const OWN_TURNS = 3;
 /** Errors in a row that end a mission; fewer are waited out and tried again. */
 const MISSION_ERRORS = 6;
 const MISSION_RETRY_MS = 60_000;
+const TURN_RETRY_MS = 5_000;
 const SAMPLE_TAG = /\[sample:([a-z0-9_-]+)\]/;
 
 interface Runner {
@@ -270,6 +270,8 @@ interface Runner {
   active: Set<string>;
   /** The model's account refused, and the person was told; cleared by the next good turn. */
   refused: boolean;
+  /** Errors in a row of each bot. */
+  failed: Map<string, number>;
   /** Consecutive turn errors in this run. */
   errors: number;
   /** The scheduler loop is running; re-entrant calls just mark a wake-up. */
@@ -319,6 +321,8 @@ export interface EngineDeps extends ToolDeps {
   keepAwake?: { set(awake: boolean): void };
   /** How long a mission waits after an error before it tries again, times the errors in a row. */
   missionRetryMs?: number;
+  /** The same outside a mission, where somebody is watching. */
+  turnRetryMs?: number;
   /** The model this bot runs on: its own if the person gave it one, else the common one. */
   modelFor?: (bot: BotView) => AgentModel | null;
   /** Copies a chat's work to a folder on the person's computer. */
@@ -1536,6 +1540,7 @@ export class ChatEngine {
         reported: new Map(),
         allDone: '',
         refused: false,
+        failed: new Map(),
       };
       this.runners.set(chatId, r);
     }
@@ -1672,12 +1677,13 @@ export class ChatEngine {
         return {
           passed: false,
           error: true,
-          fatal: !(err instanceof ModelCallError && err.retryable),
           account,
         };
       });
       r.errors = res.error ? r.errors + 1 : 0;
       if (!res.error) r.refused = false;
+      const failed = res.error ? (r.failed.get(bot.id) ?? 0) + 1 : 0;
+      r.failed.set(bot.id, failed);
       // A mission runs while nobody is there to write "continue": an error is waited out and
       // tried again, and only a row of them ends the mission, with a report of what it reached.
       const night = res.error ? await this.deps.missions?.forChat(chat.id) : undefined;
@@ -1714,7 +1720,18 @@ export class ChatEngine {
           );
           this.queue(chat.id, bot.id, true);
         }
-      } else if (res.fatal) r.stopped = true;
+      } else if (res.error) {
+        // Only what every bot meets stops the room (an empty balance, a refused key). One bot's
+        // failed call used to end the turns of the whole team, with their work half done; now it
+        // starts its turn afresh, twice at most, and three errors in a row still stop everybody.
+        if ('account' in res && res.account) r.stopped = true;
+        else if (failed < 3 && r.errors < 3 && !r.stopped) {
+          await new Promise((done) =>
+            setTimeout(done, (this.deps.turnRetryMs ?? TURN_RETRY_MS) * failed),
+          );
+          if (!r.stopped) this.queue(chat.id, bot.id, mustReply);
+        }
+      }
       if (night?.status !== 'running' && r.errors >= 3 && !r.stopped) {
         r.stopped = true;
         await this.deps.store.add(chat.id, {
@@ -1926,7 +1943,7 @@ export class ChatEngine {
     chat: Chat,
     bot: BotView,
     mustReply: boolean,
-  ): Promise<{ passed: boolean; error?: boolean; fatal?: boolean }> {
+  ): Promise<{ passed: boolean; error?: boolean }> {
     return withUsageScope({ chatId: chat.id, botId: bot.id }, () =>
       this.turnInScope(chat, bot, mustReply),
     );
@@ -1993,7 +2010,7 @@ export class ChatEngine {
     chat: Chat,
     bot: BotView,
     mustReply: boolean,
-  ): Promise<{ passed: boolean; error?: boolean; fatal?: boolean }> {
+  ): Promise<{ passed: boolean; error?: boolean }> {
     const job = bot.isMain ? undefined : await this.deps.team?.openContract(chat.id, bot.id);
     const messages = await this.deps.store.readBy(chat.id, bot.id, TRANSCRIPT, Boolean(job));
     const team = await this.team(chat);
@@ -2465,7 +2482,13 @@ export class ChatEngine {
             convo.push({ role: 'assistant', content: [{ type: 'text', text: finalText }] });
           }
           convo.push({ role: 'user', content: `${fix} Answer with the message alone.` });
-          const res = await model.turn({ system, volatile, messages: convo, tools: [] });
+          const res = await model.turn({
+            system,
+            volatile,
+            messages: convo,
+            tools,
+            wordsOnly: true,
+          });
           await this.deps.usage?.record(res.model, res.usage);
           const again = res.content
             .filter((b): b is Extract<Block, { type: 'text' }> => b.type === 'text')
@@ -2473,7 +2496,9 @@ export class ChatEngine {
             .join('')
             .trim();
           // Asked again, it has nothing to say: what it wrote was thinking aloud, and goes unsaid.
-          finalText = again && !again.startsWith(PASS) ? again : '';
+          // A call instead of words answers nothing: then what it said before stands.
+          if (res.stop !== 'tool_use' || again)
+            finalText = again && !again.startsWith(PASS) ? again : '';
         }
       }
       // A model that may not think aloud says its thoughts first ("I have enough material.
@@ -2800,7 +2825,7 @@ export class ChatEngine {
       // A PDF read as text is noise, not a source.
       if (body.startsWith('%PDF') || body.includes('\u0000')) {
         return {
-          text: 'That file is not text. Convert it first (pdftotext file.pdf file.txt) and study the text.',
+          text: 'That file is not text. Open its address with computer_browse, which keeps the text of a PDF beside it, or convert it with python3 (fitz is installed), and study the text.',
           isError: true,
         };
       }
@@ -3775,7 +3800,7 @@ export function forgetOldScreens(convo: AgentMessage[]): void {
     for (const r of m.content) {
       if (!Array.isArray(r.content)) continue;
       const text = r.content.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n');
-      r.content = `${text}\n(Picture of the screen at that moment; no longer shown.)`;
+      r.content = `${text}\n(The picture that was here is no longer shown.)`;
     }
   }
 }

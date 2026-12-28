@@ -1,3 +1,4 @@
+import { readInput } from '../lab/params.ts';
 import { z } from 'zod';
 import { ProjectBrief, TeamMember, type BotView, type ChatCard } from '@reality/schemas';
 import type { ToolOutcome } from '../chat/tools.ts';
@@ -401,14 +402,18 @@ export async function teamTool(
     switch (name) {
       case 'propose_team': {
         if (!bot.isMain) return { text: 'Only the lead hires.', isError: true };
-        const parsed = z
-          .object({
-            goal: z.string().trim().min(1).max(500),
+        const parsed = readInput(
+          z.object({
+            goal: z.string().trim().min(1).max(1000),
             members: z.array(TeamMember).min(1).max(MAX_TEAM),
-          })
-          .safeParse(withExperts(input));
-        if (!parsed.success) {
-          return { text: `Invalid team: ${parsed.error.message}`, isError: true };
+          }),
+          withExperts(input),
+        );
+        if (!parsed.data) {
+          return {
+            text: `Invalid team, nobody was hired:\n${parsed.why}`,
+            isError: true,
+          };
         }
         const beforeSketch = input.before_sketch === true && !!deps.computers;
         if (beforeSketch && parsed.data.members.some((m) => m.role !== 'researcher')) {

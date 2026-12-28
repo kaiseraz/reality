@@ -11,6 +11,7 @@ import {
   type ExamCase,
   type Item,
 } from './opinions.ts';
+import { prose } from './params.ts';
 import { SHELF, shelfSupplier, type ShelfItem } from './recorded.ts';
 
 /**
@@ -32,9 +33,9 @@ export const Proposal = InstrumentFetch.omit({ howto: true }).extend({
   /** How a person would call it: Elmer, LAMMPS. */
   name: z.string().trim().min(1).max(60),
   /** What its physics rests on, in a phrase the bench can repeat. */
-  basis: z.string().trim().min(5).max(200),
+  basis: prose(5, 200),
   /** What it was tuned on, empty if nothing. A fit agreeing with its own fit seconds nobody. */
-  fitted_to: z.string().trim().max(300).default(''),
+  fitted_to: prose(0, 300).default(''),
   /** Python, run in the program's image: INPUTS["items"] in, summary({"answers": [...]}) out. */
   program: z.string().min(40).max(40_000),
 });
