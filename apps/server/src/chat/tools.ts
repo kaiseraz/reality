@@ -29,7 +29,7 @@ import { LiteratureError, searchLiterature } from '../research/openalex.ts';
 import type { TaskService } from '../tasks/task-service.ts';
 import { z } from 'zod';
 import { getLabEngine, LAB_ENGINES } from '../lab/engines.ts';
-import { problems, readInput } from '../lab/params.ts';
+import { fitted, problems, readInput } from '../lab/params.ts';
 import { benchFolder, followBench, type BenchScreen } from '../lab/bench-desk.ts';
 import { MAX_GEOMETRY } from '../lab/fem.ts';
 import type { CapabilityResolver } from '../analysis/executor.ts';
@@ -1399,7 +1399,12 @@ export async function runTool(
           text: `${engine.name} was not chosen for this job. First choose_tools: say what the job needs, compare ${engine.name} with at least one program from outside Reality that a professional would use for exactly this, and take what fits best. If it is ${engine.name}, run it again.`,
           isError: true,
         };
-      let raw: unknown = input.params ?? {};
+      // Some write the parameters beside the engine's name instead of under params.
+      const beside = Object.entries(input).filter(
+        ([k]) => !['engine', 'params', 'question'].includes(k),
+      );
+      let raw: unknown = input.params ?? Object.fromEntries(beside);
+      if (typeof raw === 'string') raw = fitted({ type: 'object' }, raw);
       if (engine.name === 'structural_fem') {
         const part = await partGeometry(deps, bot, raw);
         if (typeof part === 'string') return { text: part, isError: true };
@@ -1602,7 +1607,12 @@ export async function runTool(
       const taskId = str(input.task_id, 80).trim();
       if (!taskId) {
         const path = str(input.path, 500).trim().replace(/^~\//, '/home/gem/');
-        if (!path || !Array.isArray(input.nets))
+        // As {net: [pins]} it says the same.
+        const nets =
+          input.nets && typeof input.nets === 'object' && !Array.isArray(input.nets)
+            ? Object.entries(input.nets).map(([name, pins]) => ({ name, pins }))
+            : input.nets;
+        if (!path || !Array.isArray(nets))
           return {
             text: 'Give path and nets (the circuit, pin by pin); for a changed board that the lab made give its task id.',
             isError: true,
@@ -1610,20 +1620,17 @@ export async function runTool(
         const engine = getLabEngine('board_file');
         if (!engine) return { text: 'The board check is not available.', isError: true };
         try {
-          const parsed = engine.params.safeParse({
+          const parsed = readInput(engine.params, {
             board_kicad: await deps.computers.readFile(bot.id, path),
             name: (path.split('/').pop() ?? '').slice(0, 120),
-            nets: input.nets,
+            nets,
             ...(input.rules ? { rules: input.rules } : {}),
             ...(input.rails ? { rails: input.rails } : {}),
             ...(input.currents ? { currents: input.currents } : {}),
           });
-          if (!parsed.success)
+          if (!parsed.data)
             return {
-              text: `The board cannot be checked like this: ${parsed.error.issues
-                .slice(0, 6)
-                .map((i) => `${i.path.join('.') || 'input'}: ${i.message}`)
-                .join('; ')}`,
+              text: `The board cannot be checked like this:\n${parsed.why}`,
               isError: true,
             };
           const task = await deps.tasks.create(`Check the board ${path.split('/').pop() ?? ''}`, {

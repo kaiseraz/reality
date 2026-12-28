@@ -86,16 +86,21 @@ def answer_all(solve, version):
     for n, item in enumerate(INPUTS["items"]):
         # What the mesh has to resolve: the thin way through a bar, or the edge of a hole.
         thin = item["hole_mm"] / 5 if "hole_mm" in item else min(item["width_mm"], item["height_mm"])
+        # A wide flat bar meshed as fine as it is thin all over takes minutes and gigabytes, and
+        # second-order elements bend right with two across: past this many the mesh stays coarser.
+        least = 0.0 if "hole_mm" in item else (item["length_mm"] * item["width_mm"] * item["height_mm"] / 2000.0) ** (1 / 3.0)
+        fine_mm = max(thin / many, least)
+        coarse_mm = fine_mm * many / few
         try:
-            coarse = solve(item, "/tmp/part%da" % n, thin / few)
-            fine = solve(item, "/tmp/part%db" % n, thin / many)
+            coarse = solve(item, "/tmp/part%da" % n, coarse_mm)
+            fine = solve(item, "/tmp/part%db" % n, fine_mm)
         except Exception as e:  # one failing must not take the others with it
             skipped.append({"variant": item["variant"], "why": str(e)[-300:]})
             continue
         how = "second-order tetrahedra, mesh %.2f mm"
         answers.append({
             "variant": item["variant"], "value": fine, "coarse": coarse, "version": version(),
-            "settings": how % (thin / many), "settings_coarse": how % (thin / few),
+            "settings": how % fine_mm, "settings_coarse": how % coarse_mm,
         })
     summary({"answers": answers, "skipped": skipped})
 `;

@@ -14,6 +14,8 @@ const sentence = (i: Issue): string => {
     return `${i.keys.map((k) => `"${k}"`).join(', ')} is not known here, leave it out`;
   }
   if (i.code === 'invalid_union') {
+    // A choice that says itself what it takes needs no list of all its ways.
+    if (i.message !== 'Invalid input') return i.message;
     const ways = [...new Set(i.errors.flatMap((e) => e.map(sentence)))].slice(0, 3);
     return ways.length ? `${i.message} (${ways.join(' or ')})` : i.message;
   }
@@ -52,6 +54,33 @@ const given = (value: unknown): unknown => {
 };
 
 /**
+ * The same value where only its wrapping is wrong: "2" for 2, one thing where a list of things is
+ * asked for, a list or an object sent as its JSON text. What it says stays what it says.
+ */
+function unwrapped(value: unknown, issues: Issue[]): unknown {
+  const out = structuredClone(value);
+  for (const i of issues) {
+    if (i.code !== 'invalid_type' || !i.path.length) continue;
+    let at = out as Record<PropertyKey, unknown>;
+    for (const p of i.path.slice(0, -1)) at = at?.[p] as Record<PropertyKey, unknown>;
+    const last = i.path.at(-1) as PropertyKey;
+    const v = at?.[last];
+    if (v === undefined || v === null) continue;
+    const text = typeof v === 'string' ? v.trim() : '';
+    if (i.expected === 'number' || i.expected === 'int') {
+      if (text && Number.isFinite(Number(text))) at[last] = Number(text);
+    } else if (/^[[{]/.test(text)) {
+      try {
+        at[last] = JSON.parse(text);
+      } catch {
+        // Not JSON after all: the fault stands.
+      }
+    } else if (i.expected === 'array' && !Array.isArray(v)) at[last] = [v];
+  }
+  return out;
+}
+
+/**
  * Reads an input a model wrote: as it stands, else without its empty fields, else (some send the
  * whole object as text) out of its JSON. Never guesses a value, and reports the faults of what
  * was sent.
@@ -72,6 +101,8 @@ export function readInput<T>(
   if (asIs.success) return { data: asIs.data };
   const bare = schema.safeParse(given(value));
   if (bare.success) return { data: bare.data };
+  const mended = schema.safeParse(unwrapped(given(value), bare.error.issues));
+  if (mended.success) return { data: mended.data };
   return { why: problems(bare.error) };
 }
 
@@ -82,3 +113,59 @@ export const prose = (min: number, max: number) =>
     .trim()
     .min(min)
     .transform((s) => (s.length <= max ? s : `${s.slice(0, max - 1).trimEnd()}…`));
+
+type JsonSchema = Record<string, unknown>;
+
+/**
+ * A tool's input as its schema asks for it, where only the wrapping is wrong: a list sent as its
+ * JSON text, "3" for 3, 3 for "3", "true" for true, one thing for a list of things. Every tool
+ * reads its input after this, so none has to. What does not fit stays as it was, for the tool
+ * itself to answer.
+ */
+export function fitted(schema: JsonSchema | undefined, value: unknown): unknown {
+  if (!schema || value === null || value === undefined) return value;
+  const text = typeof value === 'string' ? value.trim() : '';
+  switch (schema.type) {
+    case 'array': {
+      let list: unknown = value;
+      if (text.startsWith('[')) {
+        try {
+          list = JSON.parse(text) as unknown;
+        } catch {
+          return value;
+        }
+      }
+      const items = schema.items as JsonSchema | undefined;
+      if (Array.isArray(list)) return list.map((v) => fitted(items, v));
+      const single = typeof list === 'object' ? 'object' : typeof list;
+      return items?.type === single && list !== '' ? [fitted(items, list)] : value;
+    }
+    case 'object': {
+      let thing: unknown = value;
+      if (text.startsWith('{')) {
+        try {
+          thing = JSON.parse(text) as unknown;
+        } catch {
+          return value;
+        }
+      }
+      if (!thing || typeof thing !== 'object' || Array.isArray(thing)) return value;
+      const known = (schema.properties ?? {}) as Record<string, JsonSchema>;
+      return Object.fromEntries(
+        Object.entries(thing).map(([k, v]) => [
+          k,
+          Object.hasOwn(known, k) ? fitted(known[k], v) : v,
+        ]),
+      );
+    }
+    case 'number':
+    case 'integer':
+      return text && Number.isFinite(Number(text)) ? Number(text) : value;
+    case 'boolean':
+      return text === 'true' ? true : text === 'false' ? false : value;
+    case 'string':
+      return typeof value === 'number' ? String(value) : value;
+    default:
+      return value;
+  }
+}

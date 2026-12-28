@@ -7,6 +7,7 @@ import {
   wellFormed,
   type ModelConfig,
 } from '../llm/structured.ts';
+import { Thoughts } from './thoughts.ts';
 
 /**
  * One step of a bot's turn: the model sees the conversation and the tools and answers with
@@ -70,6 +71,7 @@ export interface AgentModel {
 
 export class SdkAgentModel implements AgentModel {
   private readonly client: Anthropic;
+  private readonly thoughts = new Thoughts();
 
   constructor(private readonly config: ModelConfig) {
     this.client = createClient(config);
@@ -86,6 +88,10 @@ export class SdkAgentModel implements AgentModel {
    */
   async turn(req: TurnRequest): Promise<TurnResult> {
     for (let attempt = 0; ; attempt++) {
+      const convo = this.thoughts.weave(
+        [req.system, req.volatile, req.tools],
+        sendable(req.messages),
+      );
       try {
         const res = await this.client.messages.create({
           model: this.config.model,
@@ -112,7 +118,7 @@ export class SdkAgentModel implements AgentModel {
                     : []),
                 ]
               : wellFormed(req.system + (req.volatile ?? '')),
-          messages: sendable(req.messages) as Anthropic.MessageParam[],
+          messages: convo.messages as Anthropic.MessageParam[],
           ...(req.tools.length
             ? {
                 tools:
@@ -136,6 +142,8 @@ export class SdkAgentModel implements AgentModel {
         // It would not answer: said in words, so the bot's turn ends with a reason and not in silence.
         if (res.stop_reason === 'refusal') {
           content.splice(0, content.length, { type: 'text', text: DECLINED });
+        } else if (this.config.provider === 'anthropic' && res.stop_reason === 'tool_use') {
+          this.thoughts.keep(res.content, content, convo.behind);
         }
         return {
           content,
@@ -159,6 +167,11 @@ export class SdkAgentModel implements AgentModel {
         };
       } catch (err) {
         const e = asModelError(err, this.config.provider);
+        // Never worth a failed turn: refused with its thoughts, the step goes again without them.
+        if (convo.count && /thinking|signature/i.test(e.message)) {
+          this.thoughts.off = true;
+          continue;
+        }
         if (e instanceof ModelCallError && e.retryable && attempt < RETRIES.length) {
           // Not all bots of a team at the same moment again.
           const wait = (RETRIES[attempt] ?? 0) * (1 + Math.random() * 0.3);

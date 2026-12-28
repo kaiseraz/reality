@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { problems, readInput } from '../src/lab/params.ts';
+import { FEM_PARAMS } from '../src/lab/fem.ts';
+import { fitted, problems, readInput } from '../src/lab/params.ts';
 
 const Board = z
   .object({
@@ -50,5 +51,59 @@ describe('what a model wrote as parameters', () => {
   it('names what each way of a choice wants', () => {
     const size = z.object({ size: z.union([z.string(), z.number()]) }).safeParse({ size: [] });
     expect(problems(size.error!)).toMatch(/size: .*string.* or .*number/);
+  });
+});
+
+describe('a strength run as a bot asks for it', () => {
+  const ask = (more: Record<string, unknown>) =>
+    readInput(FEM_PARAMS, {
+      shape: 'part',
+      geometry: { format: 'step', text: 'x'.repeat(60), source: 'a.step' },
+      fixed: [{ hole_radius_mm: 2.5 }],
+      loads: [{ on: { axis: 'x', at: 'max' }, force_N: 20, direction: [0, 0, -1] }],
+      ...more,
+    });
+  it('is read where only the wrapping is wrong', () => {
+    const { data } = ask({
+      fixed: { hole_radius_mm: 2.5 },
+      loads: '[{"on":{"axis":"x","at":"max"},"force_N":20,"direction":[0,0,-1]}]',
+      required_safety_factor: '2',
+      material: { name: 'PLA', E_MPa: 3500, nu: 0.36, density_kg_m3: 1240, yield_MPa: 50 },
+    });
+    expect(data).toMatchObject({
+      fixed: [{ hole_radius_mm: 2.5 }],
+      loads: [{ force_N: 20 }],
+      required_safety_factor: 2,
+      material: { E_MPa: 3500 },
+    });
+  });
+  it('is sent back with what to write instead, and no number is made up', () => {
+    expect(ask({ material: 'PLA' }).why).toMatch(/its own four numbers with a source: \{E_MPa/);
+    expect(ask({ fixed: ['left'] }).why).toMatch(/fixed\[0\]: a face is \{axis/);
+    expect(ask({ required_safety_factor: 'high' }).why).toMatch(/required_safety_factor/);
+  });
+});
+
+describe('a tool input, as its schema asks for it', () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      slots: { type: 'array', items: { type: 'object', properties: { n: { type: 'number' } } } },
+      tags: { type: 'array', items: { type: 'string' } },
+      path: { type: 'string' },
+      firm: { type: 'boolean' },
+    },
+  };
+  it('is unwrapped at every depth, whatever the tool', () => {
+    expect(
+      fitted(schema, { slots: '[{"n":"3"}]', tags: 'a', path: 5, firm: 'true', more: '1' }),
+    ).toEqual({ slots: [{ n: 3 }], tags: ['a'], path: '5', firm: true, more: '1' });
+  });
+  it('stays as it was where it does not fit', () => {
+    const odd = { slots: '[{"n":', tags: '', path: '[1]', firm: 'maybe', x: null };
+    expect(fitted(schema, odd)).toEqual(odd);
+    expect(fitted(schema, 'text')).toBe('text');
+    // A file whose text is JSON stays text.
+    expect(fitted(schema, { path: '{"a":1}' })).toEqual({ path: '{"a":1}' });
   });
 });

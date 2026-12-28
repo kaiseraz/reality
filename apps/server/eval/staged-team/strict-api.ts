@@ -13,6 +13,16 @@ type Any = Record<string, any>;
 const NAME = /^[a-zA-Z0-9_-]{1,128}$/;
 const KEY = /^[a-zA-Z0-9_.-]{1,64}$/;
 
+/** What a thought is bound to: all that stood before it, as Sonnet 5.6 checks it. */
+const bound = (req: Any, upTo: number) =>
+  createHash('md5')
+    .update(
+      JSON.stringify([req.system, req.tools, req.messages.slice(0, upTo)], (k, v: unknown) =>
+        k === 'cache_control' ? undefined : v,
+      ),
+    )
+    .digest('hex');
+
 /** What the endpoint would refuse, in its own words where they are known; empty when it is fine. */
 export function refusal(raw: string, req: Any): string {
   if (/\\ud[89a-f][0-9a-f]{2}/i.test(raw))
@@ -57,6 +67,9 @@ export function refusal(raw: string, req: Any): string {
     const blocks: Any[] =
       typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : m.content;
     if (!blocks?.length) return `messages.${i}: all messages must have non-empty content`;
+    for (const b of blocks)
+      if (b.type === 'thinking' && (m.role !== 'assistant' || b.signature !== bound(req, i)))
+        return `messages.${i}: thinking blocks cannot be used behind another conversation`;
     const results = blocks.filter((b) => b.type === 'tool_result').map((b) => b.tool_use_id);
     if (owed.some((id) => !results.includes(id)))
       return `messages.${i}: \`tool_use\` ids were found without \`tool_result\` blocks immediately after: ${owed.join()}`;
@@ -156,6 +169,7 @@ class Cache {
 export async function strictModel(cast: AgentModel, model = 'claude-sonnet-5-6') {
   const refused: string[] = [];
   const cache = new Cache();
+  const thoughts = { kept: 0, steps: 0 };
   const server = createServer((q, s) => {
     const parts: Buffer[] = [];
     q.on('data', (d: Buffer) => parts.push(d));
@@ -176,11 +190,19 @@ export async function strictModel(cast: AgentModel, model = 'claude-sonnet-5-6')
             error: { type: 'invalid_request_error', message: why },
           });
         }
+        const answers = (req.messages as Any[]).filter((m) => m.role === 'assistant');
+        thoughts.steps += answers.length;
+        thoughts.kept += answers.filter((m) => m.content[0]?.type === 'thinking').length;
         const system = Array.isArray(req.system) ? req.system : [{ text: req.system }];
         const res = await cast.turn({
           system: system[0]?.text ?? '',
           volatile: system[1]?.text,
-          messages: req.messages as TurnRequest['messages'],
+          messages: (req.messages as Any[]).map((m) => ({
+            ...m,
+            content: Array.isArray(m.content)
+              ? m.content.filter((b: Any) => b.type !== 'thinking')
+              : m.content,
+          })) as TurnRequest['messages'],
           tools: req.tools ?? [],
         });
         reply(200, {
@@ -188,7 +210,10 @@ export async function strictModel(cast: AgentModel, model = 'claude-sonnet-5-6')
           type: 'message',
           role: 'assistant',
           model,
-          content: [{ type: 'thinking', thinking: '', signature: 'x' }, ...res.content],
+          content: [
+            { type: 'thinking', thinking: '', signature: bound(req, req.messages.length) },
+            ...res.content,
+          ],
           stop_reason: res.stop === 'tool_use' ? 'tool_use' : 'end_turn',
           stop_sequence: null,
           usage: {
@@ -209,5 +234,5 @@ export async function strictModel(cast: AgentModel, model = 'claude-sonnet-5-6')
   const agent = new SdkAgentModel({ provider: 'anthropic', model, apiKey: 'not-a-key' });
   if (before === undefined) delete process.env.ANTHROPIC_BASE_URL;
   else process.env.ANTHROPIC_BASE_URL = before;
-  return { agent, refused, close: () => server.close() };
+  return { agent, refused, thoughts, close: () => server.close() };
 }

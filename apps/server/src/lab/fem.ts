@@ -24,17 +24,21 @@ export const FEM_MATERIALS: Record<
 };
 
 const mm = (max: number) => z.number().positive().max(max);
-const material = z.union([
-  z.enum(Object.keys(FEM_MATERIALS) as [string, ...string[]]),
-  z
-    .object({
+const material = z.union(
+  [
+    z.enum(Object.keys(FEM_MATERIALS) as [string, ...string[]]),
+    // A name beside the numbers is only a name.
+    z.object({
       E_MPa: z.number().min(100).max(1_500_000),
       nu: z.number().min(0).max(0.49),
       density_kg_m3: z.number().min(10).max(25_000),
       yield_MPa: z.number().positive().max(10_000),
-    })
-    .strict(),
-]);
+    }),
+  ],
+  {
+    error: `one of ${Object.keys(FEM_MATERIALS).join(', ')}, or for any other material (a plastic, a wood) its own four numbers with a source: {E_MPa, nu, density_kg_m3, yield_MPa}`,
+  },
+);
 
 const common = {
   material: material.default('steel_s355'),
@@ -51,15 +55,21 @@ export const MAX_GEOMETRY = 12_000_000;
  * A face of a part, found by geometry: the plane at the part's lowest or highest x, y or z (or
  * at a coordinate), or every cylindrical face of a radius (the bore of a bolt hole).
  */
-const FACE = z.union([
-  z
-    .object({
-      axis: z.enum(['x', 'y', 'z']),
-      at: z.union([z.enum(['min', 'max']), z.number()]),
-    })
-    .strict(),
-  z.object({ hole_radius_mm: z.number().positive().max(5000) }).strict(),
-]);
+const FACE = z.union(
+  [
+    z
+      .object({
+        axis: z.enum(['x', 'y', 'z']),
+        at: z.union([z.enum(['min', 'max']), z.number()]),
+      })
+      .strict(),
+    z.object({ hole_radius_mm: z.number().positive().max(5000) }).strict(),
+  ],
+  {
+    error:
+      'a face is {axis: "x"|"y"|"z", at: "min"|"max"|<number in mm>} or {hole_radius_mm: <number>}',
+  },
+);
 
 export const FEM_PARAMS = z.discriminatedUnion('shape', [
   z
@@ -125,7 +135,9 @@ export const FEM_PARAMS = z.discriminatedUnion('shape', [
             .object({
               on: FACE,
               force_N: z.number().positive().max(1e8),
-              direction: z.tuple([z.number(), z.number(), z.number()]),
+              direction: z.tuple([z.number(), z.number(), z.number()], {
+                error: 'three numbers [x, y, z]; down is [0, 0, -1]',
+              }),
             })
             .strict()
             .refine((l) => Math.hypot(...l.direction) > 1e-9, { message: 'direction is zero' }),
@@ -151,6 +163,7 @@ import os, time, multiprocessing
 os.environ["OMP_NUM_THREADS"] = "1"
 multiprocessing.cpu_count = lambda: 1
 sys.path[:0] = ["/usr/lib/freecad-python3/lib", "/usr/share/freecad/Ext", "/usr/share/freecad/Mod", "/usr/share/freecad/Mod/Fem"]
+import contextlib, io
 import FreeCAD, Part, ObjectsFem
 from femmesh.gmshtools import GmshTools
 from femtools import ccxtools
@@ -323,18 +336,24 @@ def whole_load(path, an):
         for i, node, dof, v in rows: lines[i] = "%s,%d,%.13E" % (node, dof, v * want[n] / got)
     open(path, "w").write("\n".join(lines))
 
-def solve(size):
+# What CalculiX solves within its 3 GB, in a minute or two. The size of a mesh says little about
+# it: eight screw holes in a small plate, each drawn round by twelve elements, took a mesh of
+# 5 mm past 120 000 nodes, and the solver ended without a word.
+MOST_NODES = 70000
+
+def solve(size, around=12, grow=1.0):
     doc = FreeCAD.newDocument("lab%d" % int(size * 1000))
     part, an, shape = build(doc)
     solver = ObjectsFem.makeSolverCalculixCcxTools(doc, "Solver")
     solver.AnalysisType = "static"; solver.GeometricalNonlinearity = "linear"
     an.addObject(solver)
     mesh = ObjectsFem.makeMeshGmsh(doc, "Mesh"); mesh.Part = part
-    mesh.CharacteristicLengthMax = size; mesh.ElementOrder = "2nd"
+    mesh.CharacteristicLengthMax = size * grow; mesh.ElementOrder = "2nd"
     if S == "part":
         # Bent to a small radius in a thin wall, a second-order tetrahedron turns inside out, and
         # CalculiX stops at the first one: the bent elements are straightened out again.
         mesh.HighOrderOptimize = "Elastic+Optimization"
+        mesh.MeshSizeFromCurvature = max(5, int(round(around / grow)))
     an.addObject(mesh)
     if S == "plate_hole":
         reg = ObjectsFem.makeMeshRegion(doc, mesh, size / 4, "Hole")
@@ -343,15 +362,25 @@ def solve(size):
     err = GmshTools(mesh).create_mesh()
     if mesh.FemMesh.NodeCount == 0:
         raise RuntimeError("Gmsh made no mesh: %s" % err)
+    if S == "part" and mesh.FemMesh.NodeCount > MOST_NODES and grow < 3:
+        FreeCAD.closeDocument(doc.Name)
+        return solve(size, around, grow * 1.3)
     fea = ccxtools.FemToolsCcx(an, solver)
     fea.purge_results(); fea.update_objects(); fea.setup_working_dir(); fea.setup_ccx()
     msg = fea.check_prerequisites()
     if msg:
         raise RuntimeError("The analysis is incomplete: %s" % msg)
-    fea.write_inp_file(); whole_load(fea.inp_file_name, an); fea.ccx_run(); fea.load_results()
+    # The writer prints its own bookkeeping, which stood on the result card in place of the result.
+    with contextlib.redirect_stdout(io.StringIO()):
+        fea.write_inp_file()
+    whole_load(fea.inp_file_name, an); fea.ccx_run(); fea.load_results()
     res = [o for o in doc.Objects if o.isDerivedFrom("Fem::FemResultObject")]
     if not res:
-        raise RuntimeError("CalculiX gave no result")
+        # It ends without a word when its memory is full.
+        if S == "part" and grow < 3:
+            FreeCAD.closeDocument(doc.Name)
+            return solve(size, around, grow * 1.5)
+        raise RuntimeError("CalculiX gave no result on %d nodes: most likely too many for its memory. Give a larger mesh_mm, or leave out what carries no load." % mesh.FemMesh.NodeCount)
     res = res[0]
     if not res.vonMises:
         said = (fea.ccx_stdout or "") + (fea.ccx_stderr or "")
@@ -373,7 +402,7 @@ def solve(size):
     # All ten nodes: the ones in the middle of the edges carry the curve of a round wall.
     corners = [fm.getElementNodes(e)[:10] for e in fm.Volumes]
     base = os.path.splitext(fea.inp_file_name)[0]
-    return out, base, corners
+    return out, base, corners, grow
 
 def compare(rows):
     """The FEM numbers compared with the reference, in the same region of the part."""
@@ -437,16 +466,33 @@ size = float(P.get("mesh_mm") or auto)
 # CalculiX runs out of its 3 GB (no swap) past some 30 000 second-order tetrahedra on the finer
 # mesh (a tetrahedron per size^3 / 6): a smaller size is raised to that, and the result says so.
 model_volume = ref["volume"] / (4 if S == "tube" else 1)
-floor = 1.6 * (6 * model_volume / 30000) ** (1 / 3)
+# Nobody asked for the finest: half of that answers the same to a per cent or so, and in a third
+# of the time (a drone's plate took five minutes at the limit).
+floor = 1.6 * (6 * model_volume / (30000 if P.get("mesh_mm") else 15000)) ** (1 / 3)
 mesh_limited = size < floor
 size = max(size, floor)
 t0 = time.time()
-coarse_rows, coarse_base, _ = solve(size)
+# The finer mesh first: how fine it could be decides how coarse the other one is, so the two
+# always differ enough to say whether the answer has settled.
+rows, base, corners, grown = solve(size / 1.6)
+fine = compare(rows)
+size *= grown
+mesh_limited = mesh_limited or grown > 1
+coarse_rows, coarse_base, _, _ = solve(size, 12 / 1.6 / grown)
 coarse = compare(coarse_rows)
 coarse_rf = reactions(coarse_base)
-rows, base, corners = solve(size / 1.6)
-fine = compare(rows)
 change = lambda a, b: abs(a - b) / max(abs(a), 1e-12) * 100
+if S == "part" and change(fine["disp"], coarse["disp"]) > 4 and grown == 1 and time.time() - t0 < 200:
+    # Not settled yet, and there is room for a finer one: that is the engine's to try, not a
+    # fault of the part. What is already solved is never lost to it.
+    try:
+        finer_rows, finer_base, finer_corners, again = solve(size / 1.6 ** 2, 12 * 1.6)
+    except Exception as e:
+        print("A third, finer mesh could not be solved: %s" % e); again = 9
+    if again < 1.3:
+        coarse, coarse_rf, size = fine, reactions(base), size / 1.6
+        rows, base, corners = finer_rows, finer_base, finer_corners
+        fine = compare(rows)
 stress_conv = change(fine["stress"], coarse["stress"])
 # A part's peak stress sits at a corner the mesh refines without end, so a part is judged by its
 # displacement converging; a textbook shape by the compared stress.
@@ -524,6 +570,9 @@ summary(out)
 if S == "part":
     print("part from %s: peak von Mises %.1f MPa away from the fixed faces (%.1f MPa at them), safety factor %.2f (needs %.2f), max displacement %.4f mm, mass %.4f kg; displacement moves %.1f%% with the mesh, stress %.1f%% (%d nodes)" % (
         P["geometry"]["source"], fine["away"], fine["max_von_mises_MPa"], sf, P["required_safety_factor"], fine["max_displacement_mm"], mass, conv, stress_conv, len(rows)))
+    # A plate pressed between its own faces holds anything: true, and no proof that it holds.
+    if sf > 100:
+        print("A safety factor of %.0f says the load hardly touches this part. Either it is far heavier than it need be, or this is not how it is loaded in use (bent, pulled at its screws, dropped): check fixed and loads before you call it strong." % sf)
 else:
     print("%s in %s: max von Mises %.1f MPa, safety factor %.2f (needs %.2f), max displacement %.4f mm; %s %.1f MPa against %.1f MPa by theory (%+.1f%%), mesh change %.1f%% (%d nodes)%s" % (
         S, P["material"] if isinstance(P["material"], str) else "custom", fine["max_von_mises_MPa"], sf, P["required_safety_factor"],
@@ -594,7 +643,7 @@ peak_d = max(mag(n) for n in nodes)
 off("peak von Mises from the nodes", vm, claim.get("max_von_mises_MPa"))
 off("peak displacement from the nodes", peak_d, claim.get("max_displacement_mm"))
 if num(claim.get("convergence_pct")) > 5:
-    mismatches.append({"problem": "mesh not converged", "change_pct": claim.get("convergence_pct")})
+    mismatches.append({"problem": "the answer still moves with the mesh by more than 5%: give a smaller mesh_mm, or more material where the part is thinnest", "change_pct": claim.get("convergence_pct")})
 
 def ccx_reactions():
     """The support reaction totals CalculiX printed, all fixed sets added."""

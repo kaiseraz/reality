@@ -475,10 +475,10 @@ export async function teamTool(
         const brief =
           input.brief === undefined && !agreed
             ? undefined
-            : ProjectBrief.safeParse(input.brief ?? agreed);
-        if (brief && !brief.success) {
+            : readInput(ProjectBrief, input.brief ?? agreed);
+        if (brief && !brief.data) {
           return {
-            text: `The brief is not complete: ${brief.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}. Each "done" item is a value a checked lab task reports, with min, max or target.`,
+            text: `The brief is not complete:\n${brief.why}\nEach "done" item is a value a checked lab task reports, with min, max or target.`,
             isError: true,
           };
         }
@@ -567,7 +567,7 @@ export async function teamTool(
           kind: 'team',
           goal: parsed.data.goal,
           members,
-          ...(brief?.success
+          ...(brief?.data
             ? {
                 brief:
                   apart && !sketch

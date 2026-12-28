@@ -16,6 +16,7 @@ import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import Papa from 'papaparse';
 import { LESSONS_KEPT, type BotService } from '../bots/bots.ts';
 import type { CheckResult, StepResult } from '../orchestrator/graph.ts';
+import { fitted } from '../lab/params.ts';
 import { findSample, SAMPLES } from '../samples.ts';
 import { REVIEWED_SERVERS } from '../capabilities/servers.ts';
 import { TaskStateError } from '../tasks/task-service.ts';
@@ -2299,8 +2300,11 @@ export class ChatEngine {
           desktopSteps = Math.min(MAX_DESKTOP_STEPS, desktopSteps + 1);
         }
         const results: ToolResult[] = [];
-        for (const b of res.content) {
-          if (b.type !== 'tool_use') continue;
+        for (const call of res.content) {
+          if (call.type !== 'tool_use') continue;
+          // The conversation keeps what was said; the tools get it the way they ask for it.
+          const asks = tools.find((t) => t.name === call.name)?.input_schema;
+          const b = { ...call, input: fitted(asks, call.input) as Record<string, unknown> };
           if (b.name === 'computer_input' || b.name === 'open_lab_result') actedOnDesktop = true;
           // Started something whose result comes by itself: now the turn may wait for it.
           if (STARTS_A_TASK.has(b.name)) {
@@ -2457,7 +2461,13 @@ export class ChatEngine {
         } else {
           convo.push({ role: 'user', content: CLOSE_TURN });
         }
-        const res = await model.turn({ system, volatile, messages: convo, tools });
+        const res = await model.turn({
+          system,
+          volatile,
+          messages: convo,
+          tools,
+          wordsOnly: true,
+        });
         await this.deps.usage?.record(res.model, res.usage);
         const words = res.content
           .filter((b): b is Extract<Block, { type: 'text' }> => b.type === 'text')
@@ -3476,6 +3486,7 @@ export function endsInLabRun(input: Record<string, unknown>): boolean {
 export function accountProblem(message: string): string | null {
   if (/credit balance is too low|insufficient[_ ]credit|billing/i.test(message))
     return 'its credit balance is used up';
+  if (/spend[_ ]limit|API usage limits?/i.test(message)) return 'its spending limit is reached';
   if (/error 40[13]|invalid x-api-key|authentication_error|permission_error/i.test(message))
     return 'it does not accept the API key';
   return null;

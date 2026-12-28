@@ -311,6 +311,9 @@ function stopCheck(reason: string | null) {
 export function asModelError(err: unknown, provider: Provider): Error {
   if (err instanceof ModelCallError) return err;
   const who = WHO[provider];
+  // The month's money is spent: it comes as a rate limit, but no waiting tonight helps.
+  if (err instanceof Anthropic.APIError && /spend[_ ]limit/i.test(err.message))
+    return new ModelCallError(`${who} spend limit reached: ${err.message}`, false);
   if (err instanceof Anthropic.RateLimitError || err instanceof Anthropic.InternalServerError) {
     return new ModelCallError(`${who} temporarily unavailable: ${err.message}`, true);
   }

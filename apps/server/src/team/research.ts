@@ -205,7 +205,7 @@ export const buildsSomething = (members: Pick<TeamMember, 'role'>[]) =>
 const RESEARCHER_NAMES = ['Ines', 'Tove', 'Juno', 'Mara', 'Lior', 'Sena'];
 
 /** The researcher a build team gets when the lead brought none. */
-export function researcherFor(goal: string, taken: string[]): TeamMember {
+export function researcherFor(goal: string, taken: string[], domains: string[] = []): TeamMember {
   const used = new Set(taken.map(key));
   let name = RESEARCHER_NAMES.find((n) => !used.has(key(n)));
   for (let i = 2; !name; i++) if (!used.has(`ines ${i}`)) name = `Ines ${i}`;
@@ -220,7 +220,8 @@ export function researcherFor(goal: string, taken: string[]): TeamMember {
     deliverable: "The team's research dossier",
     check: { type: 'research' },
     budgetMinutes: 60,
-    domains: [],
+    // The sites the lead named for the others, which the person sees on the same card.
+    domains: [...new Set(domains)].slice(0, 10),
     after: [],
   };
 }
@@ -274,6 +275,7 @@ export function withResearch(
       researcherFor(
         goal,
         team.map((m) => m.name),
+        team.flatMap((m) => m.domains),
       ),
       ...team,
     ];

@@ -218,6 +218,67 @@ describe.skipIf(!hasImage)('structural FEM (database, FreeCAD image)', () => {
     expect(facts.shapes).toEqual([shapeKey(step)]);
   }, 600_000);
 
+  it('computes a plate with eight screw holes, whose round edges took the mesh past its memory', async () => {
+    const make = [
+      'import sys, math',
+      'sys.path[:0] = ["/usr/lib/freecad-python3/lib"]',
+      'import FreeCAD, Part',
+      'b = Part.makeCylinder(46, 4)',
+      'for k in range(8):',
+      '    a, r = math.radians(45 + 90 * (k // 2)), 30 + 10 * (k % 2)',
+      '    b = b.cut(Part.makeCylinder(1.6, 10, FreeCAD.Vector(r * math.cos(a), r * math.sin(a), -3)))',
+      'b.exportStep("/tmp/b.step")',
+      'sys.stdout.write(open("/tmp/b.step").read())',
+    ].join('\n');
+    const text = execFileSync('docker', ['run', '--rm', '-i', FEM_IMAGE, 'python3', '-'], {
+      input: make,
+      encoding: 'utf8',
+      maxBuffer: 50 * 1024 * 1024,
+    });
+    const { s, sim, checks } = await solve({
+      shape: 'part',
+      geometry: { format: 'step', text: text.slice(text.indexOf('ISO-10303-21')), source: 'plate' },
+      material: { E_MPa: 3500, nu: 0.36, density_kg_m3: 1240, yield_MPa: 50 },
+      fixed: [{ hole_radius_mm: 1.6 }],
+      loads: [{ on: { axis: 'z', at: 'max' }, force_N: 60, direction: [0, 0, -1] }],
+    });
+    expect(sim?.status, sim?.detail).toBe('done');
+    expect(Number(s.nodes)).toBeLessThan(75_000);
+    expect(Number(s.max_displacement_mm)).toBeCloseTo(0.0181, 3);
+    expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
+    // The other mesh really is another one.
+    expect(Number(s.convergence_pct)).toBeGreaterThan(0.01);
+  }, 600_000);
+
+  it('settles on a thin pin on a wide foot, refining by itself where it must', async () => {
+    const make = [
+      'import sys',
+      'sys.path[:0] = ["/usr/lib/freecad-python3/lib"]',
+      'import FreeCAD, Part',
+      'b = Part.makeCylinder(60, 8).fuse(Part.makeCylinder(1.95, 48, FreeCAD.Vector(0, 0, 8)))',
+      'b.exportStep("/tmp/b.step")',
+      'sys.stdout.write(open("/tmp/b.step").read())',
+    ].join('\n');
+    const text = execFileSync('docker', ['run', '--rm', '-i', FEM_IMAGE, 'python3', '-'], {
+      input: make,
+      encoding: 'utf8',
+      maxBuffer: 50 * 1024 * 1024,
+    });
+    const { s, sim, checks } = await solve({
+      shape: 'part',
+      geometry: { format: 'step', text: text.slice(text.indexOf('ISO-10303-21')), source: 'foot' },
+      material: { E_MPa: 3500, nu: 0.36, density_kg_m3: 1240, yield_MPa: 50 },
+      fixed: [{ axis: 'z', at: 'min' }],
+      loads: [{ on: { axis: 'z', at: 'max' }, force_N: 15, direction: [0, 0, -1] }],
+    });
+    expect(sim?.status, sim?.detail).toBe('done');
+    expect(checks[0]?.status, checks[0]?.detail).toBe('passed');
+    // The pin pressed together: F L / (E A), and a little for the foot under it.
+    const pin = (15 * 48) / (3500 * Math.PI * 1.95 ** 2);
+    expect(Number(s.max_displacement_mm) / pin).toBeGreaterThan(0.97);
+    expect(Number(s.max_displacement_mm) / pin).toBeLessThan(1.12);
+  }, 600_000);
+
   it('puts all of a force on a small round face, which the mesh sees as a polygon', async () => {
     const make = [
       'import sys',

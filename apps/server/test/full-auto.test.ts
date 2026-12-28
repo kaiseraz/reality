@@ -352,6 +352,12 @@ describe('a mission that runs without the person (database)', () => {
     );
     expect(accountProblem('Claude API error 401: invalid x-api-key')).toMatch(/API key/);
     expect(accountProblem('Claude API temporarily unavailable: overloaded')).toBeNull();
+    expect(
+      accountProblem('Claude API error 400: You have reached your specified API usage limits.'),
+    ).toMatch(/spending limit/);
+    expect(
+      accountProblem('Claude API spend limit reached: 429 enforced_spend_limit_reached'),
+    ).toMatch(/spending limit/);
   });
 
   it('waits an error out and tries again instead of stopping until someone writes', async () => {

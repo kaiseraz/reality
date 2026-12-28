@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type Anthropic from '@anthropic-ai/sdk';
+import Anthropic from '@anthropic-ai/sdk';
 import type { BotView, ChatState } from '@reality/schemas';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -17,6 +17,7 @@ import {
 } from '../src/chat/model.ts';
 import { loadConfig } from '../src/config.ts';
 import { dollarsOf } from '../src/llm/prices.ts';
+import { asModelError } from '../src/llm/structured.ts';
 import { ClaudeSearch } from '../src/llm/web-search.ts';
 import { RuleBasedPlanner } from '../src/planner/rule-planner.ts';
 import { createRuntime, type Runtime } from '../src/runtime.ts';
@@ -38,6 +39,23 @@ function answering(answer: Record<string, unknown>) {
   };
   return { model, sent };
 }
+
+describe('a spent month', () => {
+  it('is no rate limit to wait out: the call fails at once', () => {
+    const limit = (code: string) =>
+      asModelError(
+        Anthropic.APIError.generate(
+          429,
+          { type: 'error', error: { type: 'rate_limit_error', details: { error_code: code } } },
+          undefined,
+          new Headers(),
+        ),
+        'anthropic',
+      );
+    expect(limit('enforced_spend_limit_reached')).toMatchObject({ retryable: false });
+    expect(limit('ramp_limit_exceeded')).toMatchObject({ retryable: true });
+  });
+});
 
 describe('a model that thinks before it speaks', () => {
   it('never gets an empty message back, which would fail every later call of the turn', async () => {
