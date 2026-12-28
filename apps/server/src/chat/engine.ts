@@ -175,6 +175,7 @@ const PROMISES_WORK =
   /\b(I'll|I’ll|I will|let me|going to|on it|now (building|running|checking|fetching|writing|creating|making|testing))\b|\b\w+ing\b[^.!?\n]{0,60}\bnow\b|\bich (werde|baue|hole|prüfe|erstelle|mache) (jetzt|gleich|nun)\b|\bjetzt (baue|hole|prüfe|erstelle|mache) ich\b/i;
 const CUT_OFF =
   'Your last answer ran out of room and was cut off, so nothing in it was done. Do it again in smaller pieces: write a big file in parts (computer_write the first part, then computer_run with cat >> for the rest).';
+/** One after another: a long job may be cut now and then. */
 const MAX_CUTS = 3;
 const HOLD_TO_WORD =
   'You said you would do something, but you made no tool call, so nothing happened. Do it now with tools, or say plainly what is not done and why.';
@@ -2224,17 +2225,22 @@ export class ChatEngine {
         if (this.runner(chat.id).stopped) break;
         const res = await model.turn({ system, volatile, messages: convo, tools });
         await this.deps.usage?.record(res.model, res.usage);
-        if (res.stop === 'cut' && cuts < MAX_CUTS) {
-          // Half a tool call is not a tool call: only the words stay, and it goes again.
-          cuts++;
+        if (res.stop === 'cut') {
+          // Half a tool call is not a tool call: only the words stay, and it goes again. Left in,
+          // it is a call without an answer, and Claude refuses the whole conversation.
           const words = res.content.filter((b) => b.type === 'text');
-          convo.push({
-            role: 'assistant',
-            content: words.length ? words : [{ type: 'text', text: '(cut off)' }],
-          });
-          convo.push({ role: 'user', content: CUT_OFF });
-          continue;
-        }
+          res.content = words;
+          if (cuts < MAX_CUTS) {
+            cuts++;
+            convo.push({
+              role: 'assistant',
+              content: words.length ? words : [{ type: 'text', text: '(cut off)' }],
+            });
+            convo.push({ role: 'user', content: CUT_OFF });
+            continue;
+          }
+          worked = true; // Four times too long: it says in words where it stands.
+        } else cuts = 0;
         convo.push({ role: 'assistant', content: res.content });
         const text = res.content
           .filter((b): b is Extract<Block, { type: 'text' }> => b.type === 'text')

@@ -39,7 +39,7 @@ class ScriptedModel implements AgentModel {
     const next = this.scripts.get(bot)?.shift();
     const content = next ? next(req.messages) : [{ type: 'text' as const, text: '[PASS]' }];
     return {
-      content,
+      content: content.filter((b) => b.type !== 'text' || b.text !== '[CUT]'),
       stop: content.some((b) => b.type === 'text' && b.text === '[CUT]')
         ? 'cut'
         : content.some((b) => b.type === 'tool_use')
@@ -298,6 +298,16 @@ describe('chats with bots', () => {
     // Cut off mid-answer: it is told so, and goes again.
     model.script('Ivo', [say('[CUT]'), say('Done in pieces.')]);
     expect(await ask('Write something long.')).toBe('Done in pieces.');
+    // Too long again and again: half a call is never kept, or Claude refuses all that follows.
+    const half = () => [...say('[CUT]')(), ...tool('search_literature', { query: 'half' })()];
+    const before = model.calls.length;
+    model.script('Ivo', [half, half, half, half, say('The file is too long to write at once.')]);
+    expect(await ask('Write something longer.')).toBe('The file is too long to write at once.');
+    expect(JSON.stringify(model.calls.slice(before).map((c) => c.messages))).not.toContain('half');
+    // Now and then in a long job is not again and again.
+    const work = tool('search_literature', { query: 'whole' });
+    model.script('Ivo', [half, half, work, half, half, work, say('Written, in parts.')]);
+    expect(await ask('And the next.')).toBe('Written, in parts.');
     // "Now building it" with no call behind it is held to its word.
     model.script('Ivo', [
       say('Now building it.'),

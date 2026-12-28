@@ -117,6 +117,22 @@ export const prose = (min: number, max: number) =>
 type JsonSchema = Record<string, unknown>;
 
 /**
+ * One object where a list of them is asked for: the only entry, when it has what an entry needs;
+ * or the list by its names, {"VIN": ["J1.1"]} for [{name: "VIN", pins: ["J1.1"]}]. Undefined when
+ * it is neither.
+ */
+function entries(items: JsonSchema, one: Record<string, unknown>): unknown[] | undefined {
+  const needs = Array.isArray(items.required) ? (items.required as string[]) : [];
+  if (needs.every((k) => k in one)) return [one];
+  const [name, other, ...rest] = needs;
+  if (!name || !['id', 'name', 'key', 'ref'].includes(name) || name in one) return undefined;
+  const all = Object.entries(one);
+  if (all.every(([, v]) => v && typeof v === 'object' && !Array.isArray(v)))
+    return all.map(([k, v]) => ({ [name]: k, ...(v as object) }));
+  return other && !rest.length ? all.map(([k, v]) => ({ [name]: k, [other]: v })) : undefined;
+}
+
+/**
  * A tool's input as its schema asks for it, where only the wrapping is wrong: a list sent as its
  * JSON text, "3" for 3, 3 for "3", "true" for true, one thing for a list of things. Every tool
  * reads its input after this, so none has to. What does not fit stays as it was, for the tool
@@ -125,7 +141,9 @@ type JsonSchema = Record<string, unknown>;
 export function fitted(schema: JsonSchema | undefined, value: unknown): unknown {
   if (!schema || value === null || value === undefined) return value;
   const text = typeof value === 'string' ? value.trim() : '';
-  switch (schema.type) {
+  // One type or nothing: null was answered above.
+  const types = [schema.type].flat().filter((t) => t !== 'null');
+  switch (types.length === 1 ? types[0] : undefined) {
     case 'array': {
       let list: unknown = value;
       if (text.startsWith('[')) {
@@ -137,8 +155,11 @@ export function fitted(schema: JsonSchema | undefined, value: unknown): unknown 
       }
       const items = schema.items as JsonSchema | undefined;
       if (Array.isArray(list)) return list.map((v) => fitted(items, v));
-      const single = typeof list === 'object' ? 'object' : typeof list;
-      return items?.type === single && list !== '' ? [fitted(items, list)] : value;
+      if (items?.type === 'object' && list && typeof list === 'object')
+        return (
+          entries(items, list as Record<string, unknown>)?.map((v) => fitted(items, v)) ?? value
+        );
+      return items?.type === typeof list && list !== '' ? [fitted(items, list)] : value;
     }
     case 'object': {
       let thing: unknown = value;

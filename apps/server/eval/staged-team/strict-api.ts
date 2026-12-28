@@ -13,6 +13,21 @@ type Any = Record<string, any>;
 const NAME = /^[a-zA-Z0-9_-]{1,128}$/;
 const KEY = /^[a-zA-Z0-9_.-]{1,64}$/;
 
+/**
+ * With LOOSE=1 every input arrives as a careless model writes it: lists and objects as their JSON
+ * text at every depth, numbers and yes or no as text. The job has to come out the same.
+ */
+function loose(schema: Any | undefined, v: unknown): unknown {
+  if (!process.env.LOOSE || !schema || v === null || v === undefined) return v;
+  if (schema.type === 'array' && Array.isArray(v))
+    return JSON.stringify(v.map((x) => loose(schema.items as Any, x)));
+  if (schema.type === 'object' && typeof v === 'object')
+    return JSON.stringify(
+      Object.fromEntries(Object.entries(v).map(([k, x]) => [k, loose(schema.properties?.[k], x)])),
+    );
+  return ['number', 'integer', 'boolean'].includes(schema.type as string) ? String(v) : v;
+}
+
 /** What a thought is bound to: all that stood before it, as Sonnet 5.6 checks it. */
 const bound = (req: Any, upTo: number) =>
   createHash('md5')
@@ -169,7 +184,7 @@ class Cache {
 export async function strictModel(cast: AgentModel, model = 'claude-sonnet-5-6') {
   const refused: string[] = [];
   const cache = new Cache();
-  const thoughts = { kept: 0, steps: 0 };
+  const thoughts = { kept: 0, steps: 0, loose: 0 };
   const server = createServer((q, s) => {
     const parts: Buffer[] = [];
     q.on('data', (d: Buffer) => parts.push(d));
@@ -212,7 +227,15 @@ export async function strictModel(cast: AgentModel, model = 'claude-sonnet-5-6')
           model,
           content: [
             { type: 'thinking', thinking: '', signature: bound(req, req.messages.length) },
-            ...res.content,
+            ...res.content.map((b) => {
+              if (b.type !== 'tool_use') return b;
+              const asks = (req.tools as Any[]).find((x) => x.name === b.name)?.input_schema as Any;
+              const input = Object.fromEntries(
+                Object.entries(b.input).map(([k, v]) => [k, loose(asks?.properties?.[k], v)]),
+              );
+              if (JSON.stringify(input) !== JSON.stringify(b.input)) thoughts.loose++;
+              return { ...b, input };
+            }),
           ],
           stop_reason: res.stop === 'tool_use' ? 'tool_use' : 'end_turn',
           stop_sequence: null,

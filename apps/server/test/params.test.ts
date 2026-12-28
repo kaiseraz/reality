@@ -99,6 +99,28 @@ describe('a tool input, as its schema asks for it', () => {
       fitted(schema, { slots: '[{"n":"3"}]', tags: 'a', path: 5, firm: 'true', more: '1' }),
     ).toEqual({ slots: [{ n: 3 }], tags: ['a'], path: '5', firm: true, more: '1' });
   });
+  it('reads a list given by its names, and one entry given without its list', () => {
+    const list = (...required: string[]) => ({
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { pins: { type: 'array', items: { type: 'string' } } },
+        required,
+      },
+    });
+    expect(fitted(list('name', 'pins'), { VIN: ['J1.1'], GND: 'J1.2' })).toEqual([
+      { name: 'VIN', pins: ['J1.1'] },
+      { name: 'GND', pins: ['J1.2'] },
+    ]);
+    expect(fitted(list('id', 'task'), { strong: '38505d08' })).toEqual([
+      { id: 'strong', task: '38505d08' },
+    ]);
+    expect(fitted(list('id'), { stand: { mass: 1 } })).toEqual([{ id: 'stand', mass: 1 }]);
+    expect(fitted(list('id', 'task'), { id: 'a', task: 'b' })).toEqual([{ id: 'a', task: 'b' }]);
+    // Half an entry is neither: the tool says what is missing.
+    expect(fitted(list('id', 'task'), { id: 'a' })).toEqual({ id: 'a' });
+    expect(fitted(list('name', 'role', 'goal'), { Ada: 'CAD' })).toEqual({ Ada: 'CAD' });
+  });
   it('stays as it was where it does not fit', () => {
     const odd = { slots: '[{"n":', tags: '', path: '[1]', firm: 'maybe', x: null };
     expect(fitted(schema, odd)).toEqual(odd);
