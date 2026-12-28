@@ -50,7 +50,7 @@ if not exist "node_modules" (
 )
 if not exist ".env" (
   copy /y ".env.example" ".env" >nul
-  echo   [ok] Einstellungen angelegt: .env - dort META_MODEL_API_KEY eintragen fuer Muse Spark
+  echo   [ok] Einstellungen angelegt: .env - dort ANTHROPIC_API_KEY eintragen fuer Claude
 )
 
 rem --- Datenbank ------------------------------------------------------------------
@@ -62,45 +62,13 @@ if errorlevel 1 (
 )
 echo   [ok] Datenbank laeuft.
 
-rem --- Sandbox fuer Analysen ------------------------------------------------------
-docker image inspect reality-sandbox-python:dev >nul 2>nul
-if errorlevel 1 (
-  echo   Erster Start: Sandbox wird gebaut, einmalig und dauert ein paar Minuten ...
-  docker build -t reality-sandbox-python:dev sandbox/python
-  if errorlevel 1 goto fail
-)
-docker image inspect reality-sandbox-node:dev >nul 2>nul
-if errorlevel 1 (
-  echo   Erster Start: Sandbox fuer Node-Werkzeuge wird gebaut ...
-  docker build -t reality-sandbox-node:dev sandbox/node
-  if errorlevel 1 goto fail
-)
-echo   [ok] Sandbox bereit.
-
-rem --- Computer der Bots ----------------------------------------------------------
-rem Scheitert der Download, startet Reality trotzdem: nur die Computer fehlen dann.
-set "COMPUTER_IMG=ghcr.io/agent-infra/sandbox:1.11.0"
-if exist ".env" for /f "tokens=1,* delims==" %%a in ('findstr /b "COMPUTER_IMAGE=" ".env"') do set "COMPUTER_IMG=%%b"
-rem Ein schon gebautes Image bekommt Aenderungen am Bauplan; ohne Aenderung dauert das Sekunden.
-if /i "%COMPUTER_IMG%"=="reality-computer:dev" (
-  docker image inspect reality-computer:dev >nul 2>nul && docker build -q -t reality-computer:dev sandbox/computer >nul
-)
-docker image inspect "%COMPUTER_IMG%" >nul 2>nul
-if not errorlevel 1 goto computer_ok
-echo   Erster Start: Computer der Bots mit KiCad und FreeCAD werden gebaut, einmalig etwa 12 GB ...
-if /i "%COMPUTER_IMG%"=="reality-computer:dev" (
-  rem KiCad und FreeCAD gehoeren dazu: dieses Image wird hier gebaut, nicht geladen.
-  docker build -t reality-computer:dev sandbox/computer
-) else (
-  docker pull "%COMPUTER_IMG%"
-)
-if not errorlevel 1 goto computer_ok
-echo   [Hinweis] Computer-Image "%COMPUTER_IMG%" fehlt. Reality startet ohne Bot-Computer.
-echo   Selbst gebautes Image: docker build -t reality-computer:dev sandbox/computer
-goto computer_done
-:computer_ok
-echo   [ok] Computer der Bots bereit.
-:computer_done
+rem --- Bausteine: Sandboxen, Pruefstand, Festigkeit, Computer der Bots --------------
+rem Welche es sind, steht nur in images.mjs. Was da ist, bleibt unberuehrt. Fehlt etwas,
+rem das nicht zwingend ist, startet Reality trotzdem und sagt, was dann nicht geht.
+echo   Bausteine werden geprueft, beim ersten Start gebaut - das dauert dann laenger ...
+node apps\desktop\src\images.mjs
+if errorlevel 1 goto fail
+echo   [ok] Bausteine geprueft.
 
 rem --- Starten und Browser oeffnen ------------------------------------------------
 echo.

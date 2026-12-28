@@ -1,190 +1,201 @@
-# Reality: the AI workspace that morphs to the task
+# Reality: AI bots that build things and prove them
 
-**Reality is an open-source AI workspace that turns one sentence into a checked result: a team of AI bots, each with its own Linux computer, builds the work, and independent code verifies every number before it is shown.**
+**Reality is a desktop app in which a team of AI bots, each with its own Linux computer, turns one sentence into a checked result. The bots find the knowledge and fetch the programs a job needs by themselves, and independent code checks what they made before it counts.**
 
-**Built during the Meta Global AI Developer Hackathon (November 2026) on Meta's Muse Spark.** Licensed under Apache 2.0.
+You say "build me a wall bracket that holds 2 kg". The lead asks what is missing, looks up how it is really done, hires specialists, and has you approve a 3D sketch. The specialists choose programs for this very job, prove them on cases with known answers, build their parts and hand them in. A part goes into the sketch only when it is proven. At the end you get a package: build plan, parts list, CAD files and, for a board, its production files.
 
-You bring only the task. Reality brings the rest: it **acquires the capabilities** the task needs at runtime (a statistics library, a SQL engine, a chemistry toolkit, a CAD kernel), **shapes its workspace** around the work (data, lab, 3D CAD, a bot's live computer), and puts a **team of bots** on it, each with its own Linux computer. What makes it different: **every result is checked by code, independently**. No bot, not even the lead, can declare its own work done.
+It is not only for building: the same bots analyse data, research a question, run experiments and write pages.
 
-Built for the Meta Global AI Developer Hackathon, on Meta's Muse Spark.
+Reality runs on your own computer; only the model calls, and the web pages and downloads the bots need, go out. The code is Apache 2.0. It began in November 2026 at the Meta Global AI Developer Hackathon ([submission](docs/submission.md)).
 
-- Submission text: [docs/submission.md](docs/submission.md)
-- Plan and architecture: [docs/execution-plan.md](docs/execution-plan.md) · Decisions: [docs/adr/](docs/adr/)
-- Evaluation: [docs/eval/report.md](docs/eval/report.md)
+- [How a job runs](#how-a-job-runs) · [What it can do](#what-it-can-do) · [Quick start](#quick-start) · [Models and costs](#models-and-costs)
+- [Safety and trust](#safety-and-trust) · [Status](#status-what-is-proven-and-what-is-not) · [For developers](#for-developers) · [License](#license-and-credits)
 
-## What it does
+## Three ideas
 
-**One lead, a team it hires.** Everyone starts with one bot, the lead "Reality". Ask it something small and it answers. Give it a real job and it proposes a team on a card: specialists with a mission, a deliverable, a budget, the web domains and setup their computers need, and how code will check the job. You hire the team once. Each specialist then works under a **contract**: it hands in its work, and code decides whether it is met (a command on its computer exits 0, a file exists with the right content, a Reality task passes verification, or you accept it). Late or unproven work fails. Released bots rest with their **record** of met and failed contracts, and the lead hires proven ones again. Bots save scripts that worked as **team skills** for others to reuse.
+1. **Nothing is hard-wired.** No list says which program a field has to use. A bot works out what the job needs, compares programs, fetches one and proves it. The engines that ship with Reality are candidates like any other.
+2. **Code decides, not the bot.** A bot saying "done" counts for nothing. Contracts, parts, numbers and missions are judged by checks that read Reality's own records.
+3. **Only proven parts are built in.** A part that fails goes back to its builder with the reason; the sketch stays as it was.
 
-**Experts, not helpers.** The lead hires each specialist for a field as narrow as a job title ("PCB power-delivery engineer", not "engineer") and writes its **expert profile**: the methods and standards of that field by name, the quality bar a senior reviewer applies, the typical mistakes, plausibility checks with real numbers, and the programs professionals use. The specialist is briefed as a senior of that field (the PCB and CAD rules go only to engineers), and a reviewer from the same field can be hired to find the faults first. Before a specialist hands in its work, it **reviews it itself** against its quality bar; without that review nothing is handed in, and the review shows on its contract card. What a bot learns stays with it: how each of its jobs ended (written by code) and the **lessons** it records go with it into every later job, in any chat, so a rehired expert starts where it left off. `npm run eval:experts` compares specialists with and without a profile, judged blind.
+## How a job runs
 
-**Bots equip themselves, without a list.** There is no catalog of tools a field may use: that would set the limit. A new bot's first job is to equip itself as a senior of its field would. It works out what the job needs as capabilities, finds what professionals use, and fetches it from wherever it is published (apt, PyPI, npm, conda-forge, GitHub) with `equip`. Code checks every package first, the same way for `equip` as for a plain `pip install` or `npm install` on the bot's computer: it must exist, be at least 90 days old, be widely used (a look-alike of a known name is used by few) and have no known vulnerabilities in exactly that version. It installs exactly the checked version and runs the bot's own test, a small real task of its field with a known answer. Only a passed test makes something equipment. Where nothing does the job, the bot writes the tool itself and registers it with `register_tool`: after one passing run it calls it directly, with its own argument schema. The tools of installed MCP servers become its own tools too, called directly rather than through a generic call. What it has, what failed and why, and what waits for you show on its page.
+1. **Questions.** Everyone starts with one bot, the lead "Reality". It asks what it cannot know, and sums the job up as a brief.
+2. **Research.** Before anything is drawn, researchers look into one field each. One of them confirms the numbers in other sources and writes the dossier: reference designs, requirements, key numbers, risks, safety and permits, sources. Code checks that each number cites two sources of different origin or says "single source".
+3. **Sketch.** The lead draws the thing as slots, each with a place, a space and a highest mass, and the interfaces that join them. Code checks overlaps, interfaces, masses and limits. You see it in 3D and approve it or say what to change. A team with more than one engineer building one thing is not proposed without one.
+4. **Team.** You hire the specialists on one card, with their missions, deliverables, budgets and the access they need. Each works under a contract that code judges.
+5. **Programs.** Each specialist chooses its programs and proves them (see [below](#fetching-and-proving-programs)).
+6. **Parts.** A finished part is tried in its slot: space, mass, a hole for every screw, contact with what it joins, and every proof on the slot's checklist. A proof counts only if it was run on this very part. Accepted parts replace the drawn ones live, on the lead's screen and on the Lab page.
+7. **Package.** When every part is real, the package comes by itself: `buildplan.pdf` (parts list, assembly steps, a drawing of every part), `parts-list.csv`, `model.step`, `parts.zip`, and the production files of a board.
 
-**They know their field from its sources.** A model knows a field the way someone who once read about it does: roughly, and sometimes wrong in the detail that decides the result. Each expert builds its own **library**: the standard, the handbook chapter, the key papers, the manuals of its programs, worked examples, each read in full (`study`) and searched by passage (`consult`), cited as `[L3.12]` where a rule or a number is used. The library stays with the bot from job to job. And it **proves what it can do**: it takes worked examples from those sources, reproduces them with its own tools, and code compares the result with the answer the source states (`prove_skill`). The expected value must really stand in the source, so a match proves something; a miss shows a method to fix before real work depends on it. Sources and proven skills show on the bot's page.
+Small requests skip all this: ask something small and the lead just answers.
 
-**They plan, keep a notebook, and are reviewed by someone else.** Under a contract a specialist writes its plan before it builds: the milestones, and how each is checked. Every turn starts from a fresh conversation, so Reality keeps a **notebook** per job: what the bot's tools returned, and its own plan, decisions, findings and open points; the next turn starts from there instead of starting over. Before work is handed in, an **independent senior of the same field** reviews it in a fresh conversation, with the job and the quality bar but none of the specialist's reasoning. It does not take the summary's word: it opens the files, reruns the numbers on the specialist's computer and looks rules up in its library. Faults go back to be fixed before code checks the contract; they show under Checks, and what a reviewer had to catch stays with the specialist as a lesson.
+## What it can do
 
-**A bot that is yours.** Each bot has a **job title** in your own words ("Head of research") beside the role that sets its tools, a **character** of its own (the lead gives every specialist it hires a different one), and **standing instructions** you write once and it follows in every chat. You can put a single bot on a **model of its own**: the bot page offers every model a configured key can answer (Kimi, Claude, Meta), and everyone else stays on the common one. What the team learns stays on **three levels that go into every chat**: what it knows about you (how you like things, what you decided), what the team knows about the work, and each bot's own notes. Bots write there with `remember`; you read all of it on the team page and the bot's page and take back whatever should not be kept.
+### Using a computer
 
-**What it costs is kept down by design.** A bot's turn sends the same instructions and tool list on every step, up to thirty times. Reality puts everything that stays the same first and what changes (the notebook, a mission's budget) last, so the provider's prompt cache serves the repeated start at about a tenth of the price; cached tokens are counted at their own price (`MODEL_PRICE_CACHED`). A review costs model calls, so only work that already passes its code check is reviewed, once by default (`REVIEW_ROUNDS`, 0 switches it off). Equipping, the library and the proofs are paid once per expert, not per job: a rehired expert brings them along.
+Every bot has its own persistent Linux computer with a desktop, a browser, a terminal and a home folder. You watch all of them live, open one large, or take over.
 
-**What a bot may fetch by itself.** Everything that runs only on its own computer and passes the checks, it fetches without asking. What reaches beyond it (a new domain, a tool server) waits for you: after onboarding on **one card** with a reason for each item, which you tick one by one, and later as a single card. A tool server you ticked installs without a second card, unless its inspection finds something to judge or it needs a key. Switch a bot to **autonomous** on its page and it gets domains and tool servers by itself as well; keys, paid services, hosted servers that would receive data and anything that failed a check always ask you.
+- A bot sees its screen as a picture and as text with exact positions (OCR), and uses mouse and keyboard, up to ten actions in one go. It gets the next picture once the screen is calm.
+- Programs open from desktop icons or by name. Provebench, KiCad 9 and FreeCAD are installed; whatever else a job needs, the bot fetches.
+- Results open in the real program on the bot's desk: a board in KiCad, a model in FreeCAD or Provebench.
 
-**Every bot has its own computer.** A persistent Linux machine per bot (the open-source [AIO Sandbox](https://github.com/agent-infra/sandbox), Apache 2.0) with a browser, a terminal and a home folder that survives restarts. Bots run commands, write files and browse; you watch all computers live as tiles on the right and click one to watch it large or take control. The computers sit on a Docker network **without internet**; Reality's gateway lets each one reach only the domains you allowed, only public addresses on ports 80/443, and logs every decision. A domain a bot asks for turns into an Allow/Deny card, unless you set that bot to autonomous.
+### Finding knowledge
 
-**A real folder on your computer.** The bots in a chat share one project folder inside the sandbox, and Reality copies what they make to a folder of yours (by default under Reality in your documents; choose another in the Files tab). No bot computer ever has your folder mounted. A file you changed is not overwritten, the new version lands beside it, and nothing there is deleted. On a server, set `PROJECT_FOLDERS=off`.
+- Bots **search the web**, open pages, read PDFs page by page and **look at pictures**: blueprints, dimension drawings, pinouts. When the free search engine turns programs away, the search goes on with Claude's web search (with an Anthropic key) or an encyclopedia that is open to programs. Checks for humans are never bypassed.
+- Each bot keeps a **library** of what it studied in full and cites the passage a rule or number comes from.
+- Scientific literature comes from OpenAlex, and your own notes and files from the Knowledge page. Quotes are checked against their source.
 
-**A desk to start from.** A bot's computer starts on a desktop, not in a browser: its name on the wallpaper and icons for the browser, Provebench, FreeCAD and KiCad, each opened with a double click. The bot goes from the web to its bench and back like someone at their own computer. A finished bench opens on that desk, in Provebench or as STEP in FreeCAD (fitted, isometric), and clicking a bench in the computers view opens it on its bot's screen when that computer is on.
+### Fetching and proving programs
 
-**Provebench, the lab bench.** Bots model parts with build123d and write the numbers that matter onto the model; [Provebench](packages/provebench/README.md) measures each one on the exact geometry and again on the exported mesh by an independent method. A label is green only when both agree with the bot's claim. The bench opens in 3D in Reality and on the bot's desk, with the parts list, the checks and STEP for any CAD program.
+This is the core of Reality.
 
-**More than a computer.** When a picture says it better than words, a bot draws it with `show_visual`: a diagram, a plan or a small interactive page opens beside the chat and updates in versions. It runs in a closed frame without access to Reality's data or the network, and is marked as drawn, not checked.
+- **Choosing.** With `choose_tools` a bot splits the job into needs and compares two to six programs for each, at least one from outside Reality.
+- **Fetching onto its own computer** (`equip`) from apt, PyPI, npm, conda-forge or GitHub. Code first checks that the package exists, is not brand new, is widely used and has no known vulnerabilities. Then the bot's own test has to pass.
+- **Scientific programs** (`fetch_instrument`) come from Debian into a locked image without network. They have to hit at least three cases with known answers before a run counts. The same script runs once without the program, so an answer the bot simply wrote down proves nothing.
+- **Two programs, one answer.** An experiment asks programs that passed its exam and compares them. It counts for a contract or a mission only when two agree and every check passed.
+- **Writing the missing tool.** If nothing fits, a bot writes a tool and registers it after a passing run.
+- **Tool servers and libraries.** MCP servers and Python libraries are inspected without running them, approved by you and run in a sandbox.
 
-**It acquires what it lacks.** When a task needs something the sandbox does not have, Reality finds a candidate (a PyPI wheel, or an MCP server from PyPI, npm or the MCP registry), inspects it without running it (files, licence, OSV advisories), asks you once, installs it into an isolated layer, runs a requirement test, then uses and reuses it. Shown live: statsmodels (seasonality), DuckDB via MCP (SQL), RDKit (molecules), OpenCascade (CAD).
+### Building
 
-**Lab and engineering.** Simulations for thin films, ring resonators, tolerance stacks, quantum circuits, molecules and crystals, each re-checked by an independent method. Ask for a jet engine and Reality acquires a CAD kernel and builds a **turbofan of about 2,000 named solids**, exports **STEP** for any CAD program and shows it in 3D: orbit, cut it open, hide groups, search the parts list. An independent check recounts the parts and recomputes volumes from the meshes. No Fusion, no Python on your machine.
+- **Parts and assemblies:** CAD as code, STEP and STL for any CAD program, production drawings and build plans. Assemblies may have thousands of parts, shown as a tree from the whole product down to a single screw.
+- **Strength:** finite elements with FreeCAD, Gmsh and CalculiX. The run uses more than one mesh and refines again when the answer still moves; support reactions must carry the load, and the result is held against textbook formulas where they apply.
+- **Circuit boards:** a board may come from any program. `recheck_board` reads the KiCad file, runs KiCad's own design-rule check, compares every pin with the intended circuit and applies the electrical rules from the datasheets. A board without a fault also gets Gerbers, drill file, placement list and a STEP model, so it can go into its housing.
+- **Rockets, engines and more:** stability, ascent, tanks, engines, cooling fins, flow, photonics, quantum circuits, molecules and crystals ship as ready engines with independent checks.
 
-**Design you can watch.** The lab also designs **circuit boards** (placement, a two-layer router with vias and 45° tracks, KiCad 8 board files, Gerber and drill files, part models) **rockets** (from an orbital launcher to a club rocket on a shop-bought solid motor, with Barrowman stability, the flight off the launch rail and the descent under its parachutes) and **assemblies by hierarchy**, each re-checked by an independent method (the board by recomputing clearances and connectivity from the file itself). A bot's result then **opens in the real program on its own desktop**: a board in KiCad first as placed with the ratsnest, then routed, then in KiCad's 3D viewer with the part models; a jet engine in FreeCAD, about 1,900 parts built one at a time in under a minute, coloured by group, shell last and see-through. The web view shows the same boards in physically based 3D, with a build you can replay.
+### The Lab and Provebench
 
-**Bots that operate the programs themselves.** A bot looks at its screen (a picture, plus the text on it read with OCR and its exact position) and uses mouse and keyboard, one action or a short list of them per turn. A step takes well under a second besides the model: one call to a Python session on its computer does the actions, waits until the screen is calm and reads text again only where the screen changed (it used to take 8.4 s); programs on the desk open by name. Muse Spark has opened KiCad's Inspect menu, run the Design Rules Checker, read the result, closed it and saved the board with its own keystrokes. Someone who changes a board by hand (the bot, or you after taking over its desktop) asks for `recheck_board`: the file as KiCad saved it goes through the same independent check, including whether any pad moved to another net.
+[Provebench](packages/provebench/README.md) is the lab bench: it measures every labelled number twice, on the exact geometry and on the exported mesh, and shows the result in 3D. You can pull a model apart, cut it open and hide groups. The **Lab page** lists everything your bots built, the team's sketches, and finished examples that open right away.
 
-**Data analysis with proof.** Reality plans, you approve, it runs in a locked-down sandbox, and every number is re-computed independently before it is shown as verified. Numbers a bot writes that no tool produced are flagged in the chat. Evaluation: 14 tasks (6 synthetic with known truth, 8 on NOAA Mauna Loa CO₂ and UCI Bike Sharing): **14/14 correct, 0 policy violations**; a fixed-tool baseline gets 7/14.
+It is also where experiments run. A question a number can answer becomes a quantity, inputs, variants and known cases. The bench ranks the variants with error ranges and holds them against sources that can be looked up. It says "known", "disagrees" or "candidate", and never "discovery". A validation page is written from the runs the bench has judged.
 
-**Instruments: the programs professionals compute with, calibrated before they count.** When a job needs a real scientific program, a bot fetches it from Debian (only Debian main, every version pinned, built into a locked image without network) and **calibrates** it on at least three cases with a known answer: a formula, an exact value or a published one. Each case also runs without the program, so an answer the bot computed by itself calibrates nothing, and a reference may not hold a number the program printed before. Only then does a run count, and only with a check the bot wrote that Reality **proves** first: it must pass the real result, reject an empty one and one with any single number moved, and not copy the result's numbers. Seven fields work this way, each with its own test: circuits (ngspice, on textbook filters), quantum chemistry (psi4, on exact and textbook energies), molecular dynamics (LAMMPS, on the Lennard-Jones law), materials (GPAW, on published PBE lattice constants), statistics (R, on NIST's certified regressions), water and steam (iapws, on the NIST WebBook) and astronomy (ERFA, on the IAU definitions of time and Earth rotation). Unused images are removed; a dropped image is rebuilt from its pinned versions and calibrated again before it runs. Decision: [ADR 0014](docs/adr/0014-instruments.md).
+### Working as a team
 
-**Missions overnight.** Give a team a goal, criteria and a budget; it works until done. The verdict comes from code over fully verified evidence, with a report page.
+- **Experts:** the lead hires for narrow fields and writes each one a profile with methods, a quality bar, typical mistakes and plausibility checks.
+- **Handing over:** checked numbers go on a shared team sheet, files into one project folder. When someone gets stuck they are asked to go on, and then the lead is told.
+- **Review:** by default an independent reviewer looks at work that passed its code check before it is handed in.
+- **Memory:** bots keep a notebook per job, lessons across jobs, and what they know about you and the team. You can read and delete it. Scripts that worked become team skills.
+- **Missions:** a goal, criteria and a budget for a team that works through the night. By default it starts its team by itself; the verdict comes from code.
 
-**And:** research with citations checked against the source (OpenAlex, your notes), versioned pages, routines on a schedule, projects with dependencies and budgets, accounts.
+### Everyday work
 
-**The interface.** A dark, calm workspace: the sidebar folds with Ctrl+B, the chat in the middle, the bots' computers on the right. Each bot is a [blobatar](https://blobatar.dev/) made from its name, so the same name is the same creature everywhere, and its face shows what it is doing (thinking, searching, working, waiting for you, done). Every bot wears the interface's black and white; they differ by silhouette (ten of them, spread evenly over names) and eyes; a bot that joins a chat splits off it at the top of that chat, the way the drop in the logo has split off its shape.
-
-## The model: Kimi K3 by default
-
-Reality's bots are set up for Moonshot's Kimi K3, through its Anthropic-compatible endpoint (`https://api.moonshot.ai/anthropic`). It drives the **bots' conversations and tool use**, the **independent reviewer**, the **planner** (structured output via a forced tool call) and **research answers**. Set `KIMI_API_KEY` (and `KIMI_MODEL` if yours is not `kimi-k3.1-pro`; `kimi-k3` is the other current id). `PLANNER=auto` picks Kimi whenever its key is set, then DeepSeek (`DEEPSEEK_API_KEY`), then Meta's Muse Spark (`META_MODEL_API_KEY`, what Reality was first built and tested on), then Claude (`ANTHROPIC_API_KEY`), then built-in rules. Without any key, Reality still runs fully with deterministic planners. The live runs so far were on Muse Spark; Kimi K3 is not yet tested against its real endpoint (see Status).
-
-Check a key in seconds:
-
-```bash
-npm run check:model
-```
-
-It verifies that the model answers, calls a tool and uses its result, gives structured output, and accepts all of Reality's bot tools, and says what to fix when a step fails. The bot model tolerates small endpoint differences (string tool arguments, odd stop reasons) and retries passing failures.
-
-## Trust model
-
-- **Verification by code.** Results, contracts and missions are judged by independent checks; a bot's own claim counts for nothing.
-- **Sandboxes.** Analysis code runs in containers without network, read-only, non-root. Capabilities are mounted read-only after inspection and your approval.
-- **Bot computers.** Isolated network, allowlisted egress through a gateway, no host mounts, resource limits, idle shutdown, a full log. Their screens reach your browser only through Reality, so the computer's key never does.
-- **You decide.** Installations, plans with custom code, hiring a team and web access are approvals; a deterministic policy auto-approves only fully machine-checked plans that use reviewed analyses.
-- **Tool servers.** Every server a bot gets runs in a sandbox with no network, unless you approved domains for it; then the gateway is its only way out and every other host is refused and named. A hosted server is reached over https only, and its card says who receives what a bot sends.
-- **Skills from GitHub, when you ask.** Written methods a bot can get, pinned to a commit, read as text, checked for licence and hidden instructions, and usable once you approved what they say. They bring no rights: their scripts run only on the bot's own computer.
-- **Secrets.** Reality's own keys stay in the server and never enter sandboxes or computers. A key you type on a tool server's approval card is stored encrypted, goes only to that server, works only for your bots, and is cut out of whatever comes back. No API returns it and bots never see it.
+- **Data analysis:** every number is computed again independently before it shows as verified.
+- **Pages** with versions, **routines** on a schedule, **projects** with dependencies and budgets.
+- **Visuals:** a diagram or small interactive page beside the chat, marked as drawn, not checked.
+- **A real folder:** Reality copies the work into a folder of yours. A file you changed is not overwritten and nothing there is deleted.
+- **Your bots:** job title, character, standing instructions and, if you like, a model of their own. **Autonomous** bots get web domains and inspected tool servers without asking; keys and paid services always ask you.
+- **Light and dark theme**, a command palette (Ctrl+K), and accounts with an admin.
 
 ## Quick start
 
-On Windows, double-click `Start.bat`: it checks Node and Docker, starts Docker Desktop if needed, installs and builds what is missing on the first run (the bot computers are a one-time download of about 9 GB), starts Reality and opens http://localhost:5173.
-
-Or by hand:
+You need Windows with [Node 24](https://nodejs.org) and [Docker Desktop](https://www.docker.com/products/docker-desktop), plenty of free memory (16 GB is tight with a browser open) and about 40 GB of free disk. There is no installer yet; Reality runs from this folder.
 
 ```bash
 npm install
-npm run setup   # Postgres + sandbox images (Docker must be running)
-npm run dev     # API on :8787, UI on http://localhost:5173
+cp .env.example .env     # then put in your model key, see below
+npm run desktop          # opens Reality in its own window
 ```
 
-Keep the checkout out of a synced folder (OneDrive, Dropbox, iCloud). A sync client that frees up space leaves the files in `node_modules` in the cloud only, and `npm run dev` then fails with `UNKNOWN: unknown error, read` as soon as the sync client is not running. A folder such as `C:\dev\reality` avoids it.
+The first start gets what is missing, once: the database, the sandboxes, the Provebench lab bench, the strength calculations and the bots' computers with KiCad and FreeCAD (about 21 GB). That takes a while. If one of the last three cannot be had, Reality starts without it and says so. On first start you create your account; it becomes the administrator. `AUTH=off` in `.env` skips accounts for a single user.
 
-As a desktop app instead of a browser tab: `npm run desktop` opens Reality in its own
-window, starts the server if it is not running, and asks for a chat's project folder
-in the system's own file explorer, with real paths.
+`Start.bat` does the same, shows the progress of the builds and opens Reality in the browser at http://localhost:5173.
 
-Copy `.env.example` to `.env` and set `KIMI_API_KEY` (and optionally `KIMI_MODEL`). The bots' computers need their image once (about 9 GB):
+**Good to know**
+
+- Keep the laptop plugged in with the lid open during long jobs. On battery, Windows may put it to sleep and the bots stop.
+- Keep the folder out of OneDrive, Dropbox or iCloud. A sync client can move `node_modules` to the cloud, and starting then fails with `UNKNOWN: unknown error, read`.
+- Fetched scientific programs are downloaded when a bot first needs them.
+- An image that is already there is never rebuilt by itself. After changes under `sandbox/` or `packages/provebench`, run `npm run computer:build`, `npm run bench:build` or `npm run fem:build`.
+
+## Models and costs
+
+The bots are set up for **Claude Sonnet 5.6**:
 
 ```bash
-docker pull ghcr.io/agent-infra/sandbox:1.11.0
+ANTHROPIC_API_KEY=...
+PLANNER=anthropic
+# PLANNER_MODEL=claude-sonnet-5-6   (the default)
 ```
 
-Results open in KiCad 8 and FreeCAD 0.21 on the bot desktops. `Start.bat` builds that image once by itself (about 2.5 GB on top), since `.env.example` sets `COMPUTER_IMAGE=reality-computer:dev`; by hand it is:
+Kimi, DeepSeek and Meta's Muse Spark work through their own keys. With `PLANNER=auto`, the first key found wins, in the order Kimi, DeepSeek, Meta, Claude; so name the provider when several keys are set. A single bot can run on another model. The model should be able to see pictures, or bots cannot read their screens or blueprints. Without a key, only the built-in rules run. `npm run check:model` tests a key in seconds and costs next to nothing.
+
+**What it costs.** Every model call is recorded in dollars. Admins see the total by project, bot, model and account under **More → Costs**, with a CSV of every call. Repeated context is read from Claude's cache at a twentieth of the input price. Played through with scripted bots, a bracket comes to about $0.60 and a Falcon 9 model to about $3 at Sonnet 5.6 prices. For the rocket with a real model we expect $6 to $11; that is an estimate, not a measurement. There is no monthly spending limit in Reality yet, so set one with your provider.
+
+Other settings, all explained in [.env.example](.env.example) or [config.ts](apps/server/src/config.ts): `REVIEW_ROUNDS` (0 switches reviews off), `LAB_BUYING` (lets a model search for programs from the Lab page; off by default), `LAB_DISK_GB` (space for fetched programs) and `PROJECT_FOLDERS`.
+
+## Safety and trust
+
+- **You decide.** Hiring a team, approving a sketch, new web domains, tool servers and libraries are cards you answer. Autonomous bots get domains and inspected tool servers without asking, and a fully automatic mission also starts its team by itself.
+- **Bot computers** sit on a network without internet. A gateway lets each one reach only its allowed domains and logs every decision. Your own folders are never mounted. Inside its computer a bot has `sudo`, and the browser needs relaxed seccomp rules; the isolation rests on the network, the missing mounts and resource limits.
+- **Analysis and lab code** runs in containers without network, read-only and not as root.
+- **Keys** stay in the server and never enter a sandbox. Keys for tool servers are stored encrypted, and bots never see them.
+- **Real-world safety:** the dossier names hazards, permits and when to stop. Reality checks calculations and files, not the finished object. Have a qualified person check anything that can hurt someone.
+
+## Status: what is proven and what is not
+
+As of 28 December 2026.
+
+**Tested with real programs and scripted bots** (what the bots say is written down, everything they do is real):
+
+- Whole jobs from question to package: a bracket, a drone, a Falcon 9 model with 21 parts and a data job. The first three also with API faults and careless tool input.
+- One bot that proves R and ngspice, compares them, and builds a small board.
+- Operating the desktop with mouse and keyboard: 21 of 21 checks right.
+
+**Tested with live models:** bot teams with completed contracts on Muse Spark, which also operated KiCad, and about 170 evaluation jobs on Claude Haiku 5.5. An [evaluation of instruments](docs/eval/instruments-report.md) reached its goals in 9 of 9 runs. The [data evaluation](docs/eval/report.md) got 14 of 14 tasks right with the rule-based planner, not a model.
+
+**Not proven yet**
+
+- Any full job with Claude Sonnet 5.6, and so how well a real model chooses, fetches and proves programs in the new flow.
+- Claude's web search as the fallback, and reading PDFs from real websites, in a live run.
+- Kimi and DeepSeek against their real endpoints.
+
+**Known gaps**
+
+- No installer, no payment and no monthly limit per user. No SSO and no password mail.
+- The first start on a new machine has been checked in parts, not yet from start to end on an empty computer.
+- OCR can misread small labels. Without a graphics card, 3D on the bots' desktops is slow to appear.
+- Boards show simplified bodies for parts without a 3D model. Chips without known rules are named as not judged.
+
+## For developers
+
+```
+apps/desktop         The desktop app (Electron): starts everything and shows the window
+apps/server          The trusted core: API, chat engine, teams and contracts, sketches, lab,
+                     bot computers, sandboxes, checks, costs
+apps/server/eval     Evaluations and scripted whole jobs
+apps/web             The interface (React, three.js)
+packages/provebench  The lab bench: measuring, checks, drawings, build plans, 3D viewer
+packages/schemas     Contracts shared by server and web (Zod)
+packages/workspace   Workspace components and templates
+sandbox/             Images: bot computer, analysis, bench, finite elements
+samples/             Example data and the Lab page's examples
+deploy/              Running Reality on a server
+docs/                Plan, decisions (adr/) and evaluation reports
+```
 
 ```bash
-docker build -t reality-computer:dev sandbox/computer
+npm run check          # types, lint, format and tests (needs Docker and Postgres)
+npm run check:model    # does the configured model work with Reality? (small model calls)
+npm run dev            # API on :8787, interface on :5173
+npm run reset-password -- you@example.com
 ```
 
-`npm run eval:desktop` and `npm run eval:desktop-cad` run a board and a turbofan through a real bot desktop and take pictures of the screen. `npm run eval:desktop-drive` has the configured model operate KiCad itself (real model calls, a little credit).
+Some tests are off by default: `RUN_NETWORK_TESTS=1`, `RUN_COMPUTER_TESTS=1`, `RUN_KICAD_TESTS=1`, `RUN_DFT_TESTS=1`.
 
-Instruments need no setup: the first time a bot fetches one, Reality builds its image on `debian:bookworm-slim` (`INSTRUMENT_BASE` names another base image), which needs Docker to reach the Debian archive once; runs and calibrations then have no network. Whenever a bot fetches an instrument, images nobody used for 30 days are removed; one is rebuilt from its pinned versions when it is needed again.
-
-On the Lab page a person can ask any question a number can answer. It becomes an experiment of its own: the quantity, its inputs, the variants, and at least three known cases. Known answers are worked out by the bench from the published formula, or have to stand word for word on the page they are quoted from; the person looks the experiment over and runs it. A bot does the same with `plan_experiment`. From the Lab page this takes a model and is off with `LAB_BUYING`; it has been run end to end with written-out plans and real programs, not yet with a live model.
-
-**A bot picks its own programs for each job.** Nothing is laid down in advance: with `choose_tools` it says what the job needs, compares two to six programs per need (at least one from outside Reality), takes one and gives its reason; the engines that ship with Reality are only candidates among them, and one it did not choose does not run. A chosen program counts once it is proven, and that is read from the records, never from the bot's word: an instrument after its known cases, a program on the bot's computer after its test. A specialist under contract cannot hand in work before that. A board may come out of any program: `recheck_board` takes the KiCad file and the circuit it is meant to be, and KiCad judges it afresh, pin by pin. `apps/server/eval/staged-rocket.ts` plays a whole job (flight in R and ngspice, 34 parts in CadQuery, a board in KiCad) with real programs and a bot whose words are written down: it shows that the way works, not how well a live model walks it.
-
-Bots do the whole of it from a chat: `plan_experiment` makes the experiment, `fetch_instrument` and `offer_instrument` bring programs chosen for that very question, `run_experiment` runs it. The answer is a card in the chat. It counts for a mission's criteria and a specialist's contract only when two programs agree and every check passed, and the value is the bench's own, never the bot's.
-
-The experiments that ship are examples. The bench gets every number the same way (bending beams, buckling columns, plates with holes, ringing bars, cooling fins, metal crystals). No recipe names a program: a run says which quantity it needs, computed by two programs if they can be had, and sets the exam, at least three cases with known answers. Of those that pass, the one closest on the exam answers and the others second it. Whoever brings a program (the shelf of ones used before, a bot with `offer_instrument`, or, with `LAB_BUYING=on`, a model that searches Debian and writes the script) is heard only after passing it, and a program fitted to the quantity it is asked about counts for nothing. `LAB_BUYING` is off by default because it costs model calls and downloads; the search by a model has been tested with recorded answers only, not yet with a live model. `LAB_DISK_GB` (20) caps the disk fetched programs take together.
-
-On first visit, create your account (the first one is the administrator). For a single-user setup without login, set `AUTH=off`.
-
-## Layout
-
-```
-apps/server        Trusted core: API, orchestrator (LangGraph), planners, sandbox runner, capability
-                   engine, verifier, lab and CAD, chat engine, team and contracts, bot computers
-apps/server/eval   Evaluation suite, Meta probe, lab and CAD smoke tests
-apps/web           React SPA: chat, workbench, figures (three.js), lab and CAD views, studio
-packages/schemas   Zod contracts shared by server and web
-packages/workspace Component registry, patch engine, templates
-samples/           Datasets with known ground truth; samples/real: real public data;
-                   samples/lab: the lab page examples (packed by samples/pack-lab.mjs)
-sandbox/python     Base image for untrusted analysis code
-docs/              Execution plan, ADRs, evaluation report, submission
-```
-
-## Commands
+A whole team job without a model, from `apps/server`, with `TEST_DATABASE_URL` naming a database of its own:
 
 ```bash
-npm run check          # typecheck + lint + format check + tests (needs Docker + Postgres)
-npm run check:model    # is the configured model (Kimi, DeepSeek, Muse Spark or Claude) ready for Reality?
-npm run eval           # evaluation suite → docs/eval/report.md (needs network)
-npm run eval:experts   # experts vs. generic specialists, judged blind → docs/eval/experts-report.md (needs a model key)
-npm run dev:server     # http://127.0.0.1:8787/api/health
-npm run dev:web        # http://localhost:5173
-npm run desktop        # Reality as a desktop app (Electron), with the system's folder explorer
-npm run sandbox:build  # sandbox image only
+npx tsx eval/staged-team.ts bracket   # or drone, falcon, data; --serve keeps the room open
+npx tsx eval/staged-rocket.ts         # one bot, two fetched programs, a small board
 ```
 
-Opt-in tests: `RUN_NETWORK_TESTS=1` (real capability acquisition, CAD kernel), `RUN_COMPUTER_TESTS=1` (a real bot computer behind the gateway). Tests use their own databases; your data is untouched.
+`LOOSE=1` makes the bots careless and `FLAKY=1` plays a bad day of the API. The other `eval:*` scripts in [package.json](package.json) mostly make real model calls and cost money.
 
-## API (selection)
-
-| Method           | Path                                                                                                 | Purpose                                                    |
-| ---------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| POST / GET       | `/api/tasks`, `/api/tasks/:id`, `/api/tasks/:id/approval`                                            | Tasks, their state and approval gates                      |
-| GET              | `/api/tasks/:id/events`                                                                              | Live events (SSE)                                          |
-| GET              | `/api/capabilities`                                                                                  | Capability registry with lifecycle and tests               |
-| GET / POST       | `/api/bots`, `/api/bots/:id/chat`                                                                    | Bots (the lead is created on first use) and their chat     |
-| GET / POST       | `/api/chats`, `/api/chats/:id/messages`, `/api/chats/:id/answers/:mid`                               | Chats; answers to questions, access, team and review cards |
-| GET / POST       | `/api/missions`, `/api/missions/:id/stop`                                                            | Missions with goal, criteria, budget and verdict           |
-| GET / POST       | `/api/bots/:id/computer`, `/start`, `/stop`, `/access`                                               | A bot's computer: status, files, log, allowed domains      |
-| GET              | `/api/computers`, `/api/bots/:id/computer/thumb`                                                     | Which computers are on; a screen picture for the overview  |
-| GET              | `/api/bots/:id/computer/screen/*`                                                                    | The live screen (noVNC and its WebSocket, proxied)         |
-| POST             | `/api/tasks/:id/bench/desk`                                                                          | Open a finished bench on its bot's desk                    |
-| GET              | `/api/files/:id`                                                                                     | Binary results (STEP, STL)                                 |
-| GET / POST / PUT | `/api/pages`, `/api/routines`, `/api/projects`, `/api/knowledge`                                     | Pages, routines, projects, knowledge                       |
-| GET / POST       | `/api/auth/me`, `/api/auth/setup`, `/login`, `/logout`, `/users`, `/password`, `/users/:id/password` | Accounts (when `AUTH=on`): sign-in, members, passwords     |
-
-## Status and known gaps
-
-- Live models: on Muse Spark `npm run check:model` passes 4/4 against the real endpoint, and bot teams have planned, hired specialists and completed code-checked contracts on it. Kimi K3, the default, and DeepSeek are wired the same way and covered by tests, but not yet run live. The 14/14 evaluation was measured with the rule-based planner; a run of that set with a model is still to come.
-- Results on the bot desktop are tested on a real computer: board in KiCad (placed, routed, 3D), turbofan in FreeCAD (part by part, under a minute for ~1,900 parts), and Muse Spark operating KiCad (DRC from the menu, save, re-check). On a desktop without a graphics card several parts can land in one repaint late in the build. Screen text comes from OCR: small or unusual labels can be misread, then the bot aims by the picture, which is less exact. The re-check after a hand edit does not judge copper zones and arcs: it says so and the board does not pass. Custom footprints get a generic body with pins, not the real shape of the part.
-- Provebench on the bot desk draws 3D without a graphics card: the bench shows after about half a minute, the first time after a new computer image after about a minute (the window says it is opening meanwhile).
-- Bot computers relax seccomp for the browser (as the AIO Sandbox documents) and give the bot `sudo` inside; isolation rests on the network, no host mounts and limits.
-- Instruments with bot teams: one evaluation of three missions (a subwoofer filter, the water molecule, solid argon) times three ways of staffing reached all goals in 9 of 9 runs; a second run to confirm it is still to come, as is a first run of the germanium mission (`npm run eval:deep` in `apps/server`; it needs a model API key). Report: [docs/eval/instruments-report.md](docs/eval/instruments-report.md). The GPAW test is opt-in (`RUN_DFT_TESTS=1`: a 1.2 GB image and about five minutes).
-- Passwords: each account changes its own in the account menu (with the current one); an admin gives someone who forgot theirs a new one on the Accounts page (a random password, shown once; or through the API, `POST /api/auth/users/:id/password`); a locked-out admin runs `npm run reset-password -- you@example.com` on the server, which prints a random password once. Every change ends the account's other sessions. Reality sends no mail, so there is no reset link.
-- Not yet: gVisor in a real run, SSO.
+The server's routes live next to their features in `apps/server/src`. Background: [execution plan](docs/execution-plan.md), [decisions](docs/adr/), [deployment](deploy/README.md). The older documents describe the state at their time.
 
 ## License and credits
 
-Reality's own code is Apache License 2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Reality's own code is Apache License 2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE). Programs that bots fetch keep their own licenses.
 
 It stands on open source and public data. What it uses and under which licenses:
 
@@ -196,8 +207,8 @@ It stands on open source and public data. What it uses and under which licenses:
 | [Model Context Protocol TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk)                                                                                                          | tool protocol for acquired capability servers                         | MIT                                                                                       |
 | Fastify, Zod, React, Vite, three.js, dockview, xterm                                                                                                                                                     | server framework, contracts, UI and its parts                         | MIT (each component's own)                                                                |
 | [statsmodels](https://www.statsmodels.org/), [RDKit](https://www.rdkit.org/), [DuckDB](https://duckdb.org/), [OpenCascade](https://github.com/Open-Cascade-SAS/OCCT) via `cadquery-ocp`                  | capabilities a bot can acquire for statistics, molecules, SQL and CAD | BSD-3 (statsmodels, RDKit), MIT (DuckDB), LGPL-2.1 with the Open CASCADE exception (OCCT) |
+| [KiCad](https://www.kicad.org/), [FreeCAD](https://www.freecad.org/), [Gmsh](https://gmsh.info/), [CalculiX](https://www.calculix.de/)                                                                   | in the images for the bot computers, boards and strength calculations | GPL-3.0-or-later (KiCad), LGPL-2.1-or-later (FreeCAD), GPL-2.0-or-later (Gmsh, CalculiX)  |
+| [build123d](https://github.com/gumyr/build123d), [CadQuery](https://github.com/CadQuery/cadquery)                                                                                                        | CAD as code, on the bench and the bot computers                       | Apache-2.0                                                                                |
 | [OpenAlex](https://openalex.org/)                                                                                                                                                                        | the public API behind research steps                                  | public API                                                                                |
 | [NOAA GML Mauna Loa CO₂ monthly means](https://gml.noaa.gov/ccgg/trends/data.html) (Dr. Xin Lan, NOAA/GML, and Dr. Ralph Keeling, Scripps Institution of Oceanography)                                   | real public data in `samples/real/co2_mm_mlo.csv`                     | public domain (U.S. Government work; NOAA asks for citation)                              |
 | [UCI Bike Sharing Dataset](https://doi.org/10.24432/C5W894), Fanaee-T, H. & Gama, J. (2013), _Event labeling combining ensemble detectors and background knowledge_, Progress in Artificial Intelligence | real public data in `samples/real/bike_day.csv`                       | CC BY 4.0                                                                                 |
-
-> This folder is inside OneDrive. If syncing `node_modules` causes slowness or file locks, move the repo outside OneDrive or exclude `node_modules` from sync.

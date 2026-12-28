@@ -4,10 +4,11 @@
 // with every step shown in the window. The page itself stays the web app, isolated as
 // in a browser; the system's own file explorer hands over only the chosen path.
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
-import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync, readFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { computerImage, ensureImages, envText } from './images.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..', '..', '..');
@@ -41,6 +42,24 @@ const runCmd = (file, args, opts = {}) =>
     child.on('error', () => resolve(false));
     child.on('exit', (code) => resolve(code === 0));
   });
+
+/**
+ * npm as a command to spawn. On Windows npm is a script, which Node does not start without a
+ * shell (EINVAL); so the npm this app was started with runs by Node itself, as in scripts-dev.mjs.
+ */
+function npm(args) {
+  const cli = process.env.npm_execpath;
+  if (cli) return ['node', [cli, ...args]];
+  return process.platform === 'win32' ? ['cmd.exe', ['/d', '/c', 'npm', ...args]] : ['npm', args];
+}
+
+/** Ends the server with everything it started; on Windows a kill alone leaves the children. */
+function stopServer(child) {
+  if (!child?.pid || child.exitCode !== null) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+  } else child.kill();
+}
 
 /** True when the endpoint answers until the time runs out. */
 async function untilReady(url, ms) {
@@ -109,19 +128,6 @@ async function ensureDocker() {
   return false;
 }
 
-/** Which image carries the bots' computers, as .env says it (Start.bat reads the same). */
-function computerImage() {
-  try {
-    const line = readFileSync(path.join(root, '.env'), 'utf8')
-      .split('\n')
-      .find((l) => l.startsWith('COMPUTER_IMAGE='));
-    const value = line?.slice('COMPUTER_IMAGE='.length).trim();
-    return value ? value : 'ghcr.io/agent-infra/sandbox:1.11.0';
-  } catch {
-    return 'ghcr.io/agent-infra/sandbox:1.11.0';
-  }
-}
-
 function fail(title, note) {
   void showPage('Reality did not start.', [title], note);
   return true;
@@ -151,8 +157,7 @@ async function prepareEnvironment() {
   // First start: packages and settings.
   if (!existsSync(path.join(root, 'node_modules'))) {
     bootLog('First start: installing the packages, a few minutes…');
-    const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-    if (!(await runCmd(npm, ['install', '--no-audit', '--no-fund']))) {
+    if (!(await runCmd(...npm(['install', '--no-audit', '--no-fund'])))) {
       return fail(
         'The packages could not be installed.',
         'Run `npm install` in the Reality folder and read what it says.',
@@ -161,7 +166,7 @@ async function prepareEnvironment() {
   }
   if (!existsSync(path.join(root, '.env'))) {
     copyFileSync(path.join(root, '.env.example'), path.join(root, '.env'));
-    bootLog('Settings created as .env — put META_MODEL_API_KEY in it for Muse Spark.');
+    bootLog('Settings created as .env — put ANTHROPIC_API_KEY in it for Claude.');
   }
 
   // The database.
@@ -174,46 +179,19 @@ async function prepareEnvironment() {
   }
   bootLog('The database is up.');
 
-  // The sandbox images for analyses, built once.
-  for (const [image, dir, note] of [
-    [
-      'reality-sandbox-python:dev',
-      'sandbox/python',
-      'First start: building the analysis sandbox, a few minutes…',
-    ],
-    ['reality-sandbox-node:dev', 'sandbox/node', 'First start: building the Node-tools sandbox…'],
-  ]) {
-    if (await runCmd('docker', ['image', 'inspect', image])) continue;
-    bootLog(note);
-    if (!(await runCmd('docker', ['build', '-t', image, dir]))) {
-      return fail(
-        `The image ${image} could not be built.`,
-        'Check Docker and the files under sandbox/.',
-      );
-    }
+  // The images: analyses, the lab bench, strength runs and the bots' computers, each got once.
+  const failed = await ensureImages(
+    computerImage(envText()),
+    (args) => runCmd('docker', args),
+    bootLog,
+  );
+  if (failed) {
+    return fail(
+      `The image ${failed} could not be built.`,
+      'Check Docker and the files under sandbox/.',
+    );
   }
-  bootLog('The sandbox is ready.');
-
-  // The bots' computers, built once (about 12 GB). If it fails, Reality still runs.
-  const image = computerImage();
-  if (image === 'reality-computer:dev' && (await runCmd('docker', ['image', 'inspect', image]))) {
-    // A built image gets changes to its build plan, without a change this takes seconds.
-    await runCmd('docker', ['build', '-q', '-t', 'reality-computer:dev', 'sandbox/computer']);
-  }
-  if (!(await runCmd('docker', ['image', 'inspect', image]))) {
-    bootLog('First start: building the bots’ computers with KiCad and FreeCAD, about 12 GB…');
-    const built =
-      image === 'reality-computer:dev'
-        ? await runCmd('docker', ['build', '-t', image, 'sandbox/computer'])
-        : await runCmd('docker', ['pull', image]);
-    if (!built) {
-      bootLog(
-        `The computer image ${image} is missing; Reality runs without bot computers for now.`,
-      );
-      return null;
-    }
-  }
-  bootLog('The bots’ computers are ready.');
+  bootLog('The sandboxes are ready.');
   return null;
 }
 
@@ -260,8 +238,7 @@ if (!gotLock) {
     // The server may already run (a terminal with `npm run dev`); if not, this app starts it.
     if (!(await ok(`${API}/api/health`))) {
       bootLog('Starting Reality…');
-      const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-      ownServer = spawn(npm, ['run', 'dev'], {
+      ownServer = spawn(...npm(['run', 'dev']), {
         cwd: root,
         stdio: 'ignore',
         windowsHide: true,
@@ -283,6 +260,6 @@ if (!gotLock) {
 
   app.on('will-quit', () => {
     // A server this app started itself ends with it; one that ran before is kept.
-    ownServer?.kill();
+    stopServer(ownServer);
   });
 }
