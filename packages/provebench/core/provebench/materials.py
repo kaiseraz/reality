@@ -23,6 +23,10 @@ MATERIALS: dict[str, Material] = {
         Material("titanium", "Titanium Ti-6Al-4V", 4.43, "#a7a49c", True),
         Material("abs", "ABS", 1.04, "#e8e6e1", False),
         Material("pla", "PLA", 1.24, "#f0efe9", False),
+        Material("petg", "PETG", 1.27, "#dfe5e8", False),
+        Material("asa", "ASA", 1.07, "#e3e1dc", False),
+        Material("tpu", "TPU", 1.21, "#3b3e44", False),
+        Material("polycarbonate", "Polycarbonate", 1.20, "#d5dde2", False),
         Material("nylon", "Nylon PA12", 1.01, "#dcd8cc", False),
         Material("rubber", "Rubber", 1.20, "#2b2d31", False),
         Material("fr4", "FR4", 1.85, "#2f6b4f", False),
@@ -48,6 +52,16 @@ MATERIALS: dict[str, Material] = {
         Material("generic", "Unspecified", 0.0, "#b4bcc8", False),
     ]
 }
+
+
+ALIASES = {"aluminum": "aluminium", "pc": "polycarbonate", "pa12": "nylon", "stainless_steel": "stainless"}
+
+
+def find(name: str) -> str | None:
+    """The table's id for a material as people write it ("PETG", "Aluminum"), or None when it has none."""
+    key = "_".join(str(name).strip().lower().replace("-", " ").split())
+    key = ALIASES.get(key, key)
+    return key if key in MATERIALS else None
 
 
 def material(id_: str) -> Material:

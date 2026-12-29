@@ -31,6 +31,19 @@ def test_twice_passes_only_when_both_methods_and_the_claim_agree(tmp_path):
     assert not os.path.exists(tmp_path / "model.glb")
 
 
+def test_two_methods_that_both_give_the_claimed_number_agree(tmp_path):
+    b = Bench("t")
+    m = {"method_a": "by hand", "method_b": "on the model"}
+    b.twice("stress", "stress", 1.71183, 1.71209, claim=1.712, **m)
+    b.twice("unclaimed", "no claim, nothing to round to", 1.71183, 1.71209, **m)
+    b.twice("strict", "asked for more", 1.71183, 1.71209, claim=1.712, rel=1e-6, **m)
+    b.twice("one_off", "only one gives the claim", 1.7118, 1.7131, claim=1.712, **m)
+    b.twice("coarse", "a coarse claim hides nothing", 1.6, 2.4, claim=2, **m)
+    items = _ok(b.save(str(tmp_path)))
+    assert {k for k, v in items.items() if v["ok"]} == {"stress"}
+    assert "disagree by 0.015 %" in items["unclaimed"]["detail"]
+
+
 def test_live_publishes_revisions_and_the_feed(tmp_path):
     b = Bench("live")
     live = b.live(str(tmp_path), who="Chemist")

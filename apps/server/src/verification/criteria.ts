@@ -163,7 +163,8 @@ export function readingsOf(s: string): number[] {
 
 /**
  * Numbers in a text that no evidence backs (Astra's rule): each must match an evidence value
- * (also as a percentage, or rounded to two decimals) or a number from the request. Small
+ * (also as a percentage, or rounded to the decimals it is written with: 1.712 backs "1.7") or a
+ * number from the request. Small
  * integers (counts, list markers) and years are ignored.
  */
 export function unbackedNumbers(text: string, evidence: Evidence[], request = ''): string[] {
@@ -181,10 +182,17 @@ export function unbackedNumbers(text: string, evidence: Evidence[], request = ''
     }
   }
   collect(request);
-  const backed = (n: number) =>
+  // Rounding counts only from two digits on: "0.3" would match nearly anything.
+  const roundedTo = (s: string) => {
+    const [whole = '', decimals = ''] = s.replace(/^-/, '').replace(',', '.').split('.');
+    const digits = (whole + decimals).replace(/^0+/, '').length;
+    return /^\d+\.\d+$/.test(`${whole}.${decimals}`) && digits >= 2 ? decimals.length : null;
+  };
+  const backed = (n: number, places: number | null) =>
     allowed.some((a) => {
       if (!Number.isFinite(a)) return false;
       const tol = Math.max(1e-9, Math.abs(a) * 0.005, 0.005);
+      if (places !== null && Math.abs(n - a) <= 0.5 * 10 ** -places + 1e-9) return true;
       return Math.abs(n - a) <= tol || Math.abs(n - Math.round(a * 100) / 100) <= 1e-9;
     });
   const out: string[] = [];
@@ -194,7 +202,10 @@ export function unbackedNumbers(text: string, evidence: Evidence[], request = ''
     if (n === undefined) continue;
     if (Number.isInteger(n) && Math.abs(n) <= 12) continue;
     if (Number.isInteger(n) && n >= 1900 && n <= 2100) continue;
-    if (!readings.some(backed) && !out.includes(m[0])) out.push(m[0]);
+    const places = roundedTo(m[0]);
+    // "1.367" may be a thousand and more: its decimals are only those of the reading that has them.
+    const ok = readings.some((r) => backed(r, Number.isInteger(r) ? null : places));
+    if (!ok && !out.includes(m[0])) out.push(m[0]);
     if (out.length >= 30) break;
   }
   return out;

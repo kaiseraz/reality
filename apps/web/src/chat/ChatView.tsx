@@ -59,10 +59,7 @@ export function ChatView({
   // A new chat starts as a conversation, not as a wall of screens. The workbench opens by itself
   // when a bot goes to work on its computer, so the person sees it from the first step on.
   const [board, setBoard] = useState(false);
-  // Closed by the person: it stays closed in this chat until they open it.
-  const [closed, setClosed] = useState(false);
   const showBoard = (on: boolean) => {
-    setClosed(!on);
     setBoard(on);
     if (!on) setMax(false);
   };
@@ -191,13 +188,14 @@ export function ChatView({
   }, [newestVisual, state === null]);
 
   // A bot at work on its computer is worth watching: the first such step of a job opens the
-  // screens. Once per job, and only while bots work, so an old chat does not pop open.
+  // screens. Once per job, so one closed by hand stays closed until the next job, and only while
+  // bots work, so an old chat does not pop open.
   const job = active ? screenJob(state?.messages) : null;
   const [shownJob, setShownJob] = useState<number | null>(null);
   if (job !== null && job !== shownJob) {
     setShownJob(job);
     // Too narrow for both, and the chat would be squeezed to nothing.
-    if (!closed && window.innerWidth >= 800) {
+    if (window.innerWidth >= 800) {
       setBoard(true);
       setFocusComputers({ job: String(job) });
     }

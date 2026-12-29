@@ -76,6 +76,10 @@ class Rule(Annotation):
     source: str = ""
 
 
+# How far two methods may lie apart when both still give the number that was claimed.
+CLAIMED_REL = 0.005
+
+
 def _claim_tolerance(claim) -> float:
     """Half a unit of the last digit the author wrote: 5.7 allows ±0.05, 22 allows ±0.5."""
     d = Decimal(claim if isinstance(claim, str) else repr(claim))
@@ -132,20 +136,28 @@ class Bench:
         self.notes.append({"id": id, "title": title, "ok": bool(ok), "method": method, "detail": detail, "refs": refs or []})
 
     def twice(self, id: str, title: str, a: float, b: float, *, method_a: str, method_b: str, unit: str = "",
-              claim: float | str | None = None, rel: float = 1e-6, abs_tol: float = 1e-9, refs=None) -> float:
+              claim: float | str | None = None, rel: float | None = None, abs_tol: float = 1e-9, refs=None) -> float:
         """
         A number computed twice, by two independent methods. It counts only when the two agree
         (within rel × the value, or abs_tol) and, if a claim is given, when the claim matches to
         the digits it was written with. Returns the first value.
+        Without a `rel` of its own the two must agree to 1e-6, or, when a claim is given, both must
+        round to the claim as it is written and lie within 0.5 % of each other: 1.71183 and 1.71209
+        both are the 1.712 that was claimed.
         """
         if any(n["id"] == id for n in self.notes):
             raise ValueError(f'There is already a check "{id}".')
         a, b = float(a), float(b)
-        agree = abs(a - b) <= max(abs_tol, rel * max(abs(a), abs(b)))
+        off, size = abs(a - b), max(abs(a), abs(b))
+        agree = off <= max(abs_tol, (1e-6 if rel is None else rel) * size)
+        if not agree and rel is None and claim is not None:
+            tol = _claim_tolerance(claim)
+            agree = off <= CLAIMED_REL * size and all(abs(float(claim) - x) <= tol for x in (a, b))
         ok = agree and all(map(lambda x: x == x, (a, b)))  # NaN never passes
         detail = f"{method_a}: {_g(a)} {unit} · {method_b}: {_g(b)} {unit}".replace("  ", " ")
         if not agree:
-            detail = "The two methods disagree. " + detail
+            by = f" by {off / size * 100:.2g} %" if size > 0 and off == off else ""
+            detail = f"The two methods disagree{by}. " + detail
         if claim is not None:
             tol = _claim_tolerance(claim)
             if abs(float(claim) - a) > tol:
@@ -209,7 +221,15 @@ class Bench:
             name = name or history.name or None
             material = material or history.material
         material = material or "generic"
-        M.material(material)
+        known = M.find(material)
+        if known is None:
+            # Nobody can list every material: the part keeps the name it was given. Its mass is
+            # known only with a density, and nothing is made up for it.
+            made_of = made_of or str(material).strip()
+            if density is None:
+                print(f'Part "{id}": "{material}" is not in the material table, so it has no mass. '
+                      "Give density=<g/cm³> from its data sheet if the mass matters.")
+        material = known or "generic"
         if density is not None and not (isinstance(density, (int, float)) and 0 < density < 25):
             raise ValueError(f'Part "{id}": density is in g/cm³, above 0 and below 25.')
         if at is not None:

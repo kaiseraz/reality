@@ -253,6 +253,8 @@ interface Live {
   checked?: number;
   /** The desk being laid out after a start: until then the browser and the pointer are not the bot's. */
   desk?: Promise<void>;
+  /** What its bot had installed before, coming back after a start: commands wait for it. */
+  tools?: Promise<void>;
 }
 
 const compact = (botId: string) =>
@@ -915,7 +917,9 @@ export class BotComputers {
     await this.seedHome(live);
     // In the background: the browser answers some seconds after the computer does.
     live.desk = this.showDesk(botId, live).catch(() => undefined);
-    await this.restoreTools(botId, live);
+    // In the background too: it can take minutes, and reading a page or a file needs none of it
+    // (seen: a bot that only wanted to open a data sheet waited two minutes for a CAD library).
+    live.tools = this.restoreTools(botId, live).catch(() => undefined);
     await this.log(botId, 'power', 'Computer started', {});
     this.onStarted?.(botId);
     return live;
@@ -1221,6 +1225,8 @@ export class BotComputers {
     show?: string | false,
   ): Promise<{ output: string; exitCode: number; blocked: string[] }> {
     const l = await this.ensure(botId);
+    // A command may need what is still being installed again, and apt runs only once at a time.
+    await l.tools;
     const mark = await this.cursor();
     const { output, exitCode } =
       timeoutS > DIRECT_EXEC_S

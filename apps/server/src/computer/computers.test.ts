@@ -114,6 +114,33 @@ describe('a bot computer that is still starting', () => {
     expect(starts).toBe(1);
   });
 
+  it('lets a command wait for the programs coming back, and nothing else', async () => {
+    const m = manager() as unknown as {
+      live: Map<string, object>;
+      ensure: (id: string) => Promise<unknown>;
+      cursor: () => Promise<number>;
+      deniedSince: () => Promise<string[]>;
+      execDirect: () => Promise<{ output: string; exitCode: number }>;
+      exec: (id: string, command: string, s: number, show: false) => Promise<{ output: string }>;
+    };
+    let back: () => void = () => undefined;
+    const tools = new Promise<void>((r) => (back = r));
+    m.live.set('a', { container: 'c', checked: Date.now(), tools });
+    m.cursor = () => Promise.resolve(0);
+    m.deniedSince = () => Promise.resolve([]);
+    let ran = false;
+    m.execDirect = () => {
+      ran = true;
+      return Promise.resolve({ output: 'done', exitCode: 0 });
+    };
+    await m.ensure('a');
+    const command = m.exec('a', 'python3 part.py', 10, false);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ran).toBe(false);
+    back();
+    expect((await command).output).toBe('done');
+  });
+
   it('asks the gateway again when it drops the connection', async () => {
     let calls = 0;
     const server = createServer((req, res) => {

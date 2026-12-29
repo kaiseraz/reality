@@ -98,11 +98,25 @@ def test_bad_inputs_explain_themselves():
     b = Bench()
     with pytest.raises(ValueError, match="lower case"):
         b.add("Plate", Box(1, 1, 1))
-    with pytest.raises(ValueError, match="Unknown material"):
-        b.add("p", Box(1, 1, 1), material="unobtainium")
     b.add("p", Box(1, 1, 1))
     a = b.annotate("R", "radius", "p#0")
     assert a.error and "not a cylinder" in a.error
+
+
+def test_a_material_the_table_lacks_keeps_its_name_and_gets_no_made_up_mass(tmp_path, capsys):
+    b = Bench()
+    b.add("printed", Box(10, 10, 10), material="PETG")
+    b.add("alu", Box(10, 10, 10), at=Pos(20, 0, 0), material="Aluminum")
+    b.add("odd", Box(10, 10, 10), at=Pos(40, 0, 0), material="Unobtainium")
+    b.add("oak", Box(10, 10, 10), at=Pos(60, 0, 0), material="Oak", density=0.7)
+    said = capsys.readouterr().out
+    assert '"odd"' in said and "density" in said and '"oak"' not in said
+    parts = {p["id"]: p for p in b.save(str(tmp_path))["parts"]}
+    assert parts["printed"]["material"] == "petg" and parts["printed"]["mass_g"] == pytest.approx(1.27)
+    assert parts["alu"]["material"] == "aluminium"
+    assert parts["odd"]["made_of"] == "Unobtainium" and parts["odd"]["mass_g"] is None
+    assert parts["oak"]["made_of"] == "Oak" and parts["oak"]["mass_g"] == pytest.approx(0.7)
+    assert b.annotate("Mass", "mass", "odd").error
 
 
 def test_trailing_zeros_do_not_widen_the_tolerance():

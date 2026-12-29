@@ -120,6 +120,15 @@ describe('evidence and criteria (pure)', () => {
     expect(unbackedNumbers('It rose by 1,5 percent.', [])).toEqual(['1,5']);
   });
 
+  it('takes a rounded number for what it is: 1.712 backs "1,7", and 1.76 does not', () => {
+    const run = (t: string) => [{ id: 'R', stepId: 'chat', values: { t } }];
+    expect(unbackedNumbers('Etwa 1,7 MPa im Arm.', run('claim 1.712'))).toEqual([]);
+    expect(unbackedNumbers('About 1.7 MPa.', run('claim 1.76'))).toEqual(['1.7']);
+    expect(unbackedNumbers('About 1.72 MPa.', run('claim 1.75'))).toEqual(['1.72']);
+    // One digit says too little to be a rounding of anything.
+    expect(unbackedNumbers('About 0.3 mm.', run('0.34'))).toEqual(['0.3']);
+  });
+
   it('reads German numbers: a result of 1367.05 backs "1.367,05 €"', () => {
     const run = [{ id: 'R', stepId: 'chat', values: { t: 'Sep 1367.05 Okt 1276.74' } }];
     expect(

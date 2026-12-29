@@ -20,6 +20,10 @@ describe('the screens open by themselves', () => {
     const next = [...first, line(4, 'user', 'b')];
     expect(screenJob(next)).toBeNull();
     expect(screenJob([...next, line(5, 'action', 'looks at its screen')])).toBe(4);
+    // An answer to a bot's question goes on with the same job.
+    const answered = [...first, line(4, 'user', 'Answer to “Which wall?”: Brick')];
+    expect(screenJob(answered)).toBe(1);
+    expect(screenJob([...answered, line(5, 'action', 'browses the web')])).toBe(1);
     // A person who only says that they work on something opens nothing.
     expect(screenJob([line(6, 'user', 'works on its computer')])).toBeNull();
     expect(screenJob(undefined)).toBeNull();
