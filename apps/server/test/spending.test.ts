@@ -32,6 +32,15 @@ describe('the price of a model call', () => {
     expect(dollarsOf('claude-opus-5-6', u)).toBeCloseTo(0.2 + 0.1 + 0.006 + 0.2, 9);
   });
 
+  it('counts what is kept for an hour at twice the plain price', () => {
+    const u = { inputTokens: 20_000, cacheWriteTokens: 20_000, outputTokens: 0 };
+    expect(dollarsOf('claude-sonnet-5-6', u)).toBeCloseTo(0.05, 9);
+    expect(dollarsOf('claude-sonnet-5-6', { ...u, cacheWriteLongTokens: 15_000 })).toBeCloseTo(
+      0.0125 + 0.06,
+      9,
+    );
+  });
+
   it('charges a long Haiku prompt five times as much, counting its cached part', () => {
     const u = { inputTokens: 1, cachedTokens: 100_000, outputTokens: 1000 };
     expect(dollarsOf('claude-haiku-5-5', u)).toBeCloseTo((0.5 + 5000 + 2500) / M, 9);

@@ -354,6 +354,59 @@ describe('chats with bots', () => {
     expect((await read()).at(-1)?.text).toBe('Now I know both.');
   });
 
+  it('wakes a bot once for results that come close together', async () => {
+    const uma = await newBot(app, 'Uma');
+    const chat = (await app.inject({ url: `/api/bots/${uma.id}/chat` })).json<ChatState>();
+    const engine = runtime.chats.engine as unknown as {
+      deps: { gatherMs?: number };
+      wakeForResult(c: unknown, botId: string): Promise<void>;
+    };
+    const { store } = runtime.chats;
+    const room = await store.get(chat.id);
+    const calls = () => model.calls.filter((c) => c.bot === 'Uma').length;
+    const real = store.openRuns.bind(store);
+    const run = (status: string, botId = uma.id) => ({
+      chatId: chat.id,
+      taskId: 't',
+      botId,
+      reported: null,
+      status,
+    });
+    let open = [run('running')];
+    store.openRuns = async () => open;
+    engine.deps.gatherMs = 60_000;
+    model.script('Uma', [say('One.'), say('Two.'), say('Three.'), say('Four.')]);
+    const result = async () => {
+      await engine.wakeForResult(room, uma.id);
+      await new Promise((r) => setTimeout(r, 100));
+      await runtime.chats.engine.idle(chat.id);
+    };
+    try {
+      // Two of three are in: it is left alone. The last one wakes it, once for all.
+      await result();
+      await result();
+      expect(calls()).toBe(0);
+      open = [];
+      await result();
+      expect(calls()).toBe(1);
+      // What waits for the person, or is another bot's, holds nothing up.
+      open = [run('awaiting_approval'), run('running', 'another')];
+      await result();
+      expect(calls()).toBe(2);
+      // A long one does not keep it from the first result for good.
+      engine.deps.gatherMs = 300;
+      open = [run('running')];
+      await result();
+      expect(calls()).toBe(2);
+      await new Promise((r) => setTimeout(r, 500));
+      await runtime.chats.engine.idle(chat.id);
+      expect(calls()).toBe(3);
+    } finally {
+      store.openRuns = real;
+      delete engine.deps.gatherMs;
+    }
+  });
+
   it('data questions run as verified Reality tasks and the bot reports the result', async () => {
     const ada = await newBot(app, 'Ada');
     model.script('Ada', [

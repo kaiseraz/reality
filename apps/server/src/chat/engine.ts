@@ -272,6 +272,8 @@ const IDLE_REPORTS = 2;
 /** A mission works through the night: its budgets stop it, not a turn count. */
 const MISSION_TURNS_PER_RUN = 400;
 const TRANSCRIPT = 40;
+/** So long a bot's first result waits for the others it started, at most. */
+const GATHER_MS = 2 * 60_000;
 /** How often a bot may pick up its own board work before it waits for the person. */
 const OWN_TURNS = 3;
 /** Errors in a row that end a mission; fewer are waited out and tried again. */
@@ -359,6 +361,8 @@ export interface EngineDeps extends ToolDeps {
   library?: Library;
   /** Reviews by an independent senior per contract (REVIEW_ROUNDS); 0 switches them off. */
   reviewRounds?: number;
+  /** How long a result waits for the bot's others (tests: shorter). */
+  gatherMs?: number;
   /** Keeps this computer awake while a mission runs (absent: it may sleep). */
   keepAwake?: { set(awake: boolean): void };
   /** How long a mission waits after an error before it tries again, times the errors in a row. */
@@ -390,6 +394,8 @@ export class ChatEngine {
   private readonly runners = new Map<string, Runner>();
   /** Cards being answered for the person, one after the other per chat. */
   private readonly settling = new Map<string, Promise<unknown>>();
+  /** Bots with a result in while more of their tasks run: when they are woken at the latest. */
+  private readonly gathering = new Map<string, NodeJS.Timeout>();
   private readonly presence = new Map<string, { state: Presence; activity: string }>();
   /** Bots handed to their person: turns freeze at the next checkpoint until hand-back. */
   private readonly holds = new Map<string, Hold>();
@@ -1678,10 +1684,39 @@ export class ChatEngine {
       }
       if (run.botId) {
         this.setPresence(run.botId, run.status === 'completed' ? 'celebrate' : 'idle', '');
-        this.queue(chat.id, run.botId, true);
-        this.pump(chat);
+        await this.wakeForResult(chat, run.botId);
       }
     }
+  }
+
+  /**
+   * A bot that started several tasks is woken once for those that end close together, not once
+   * for each: every turn reads the whole start again, and with half the results it could only
+   * say that it waits for the rest. With nothing else of its own running it wakes at once.
+   */
+  private async wakeForResult(chat: Chat, botId: string): Promise<void> {
+    const key = `${chat.id} ${botId}`;
+    const wake = () => {
+      clearTimeout(this.gathering.get(key));
+      this.gathering.delete(key);
+      if (this.runner(chat.id).stopped) return;
+      this.queue(chat.id, botId, true);
+      this.pump(chat);
+    };
+    const more = (await this.deps.store.openRuns().catch(() => [])).some(
+      (x) =>
+        x.chatId === chat.id &&
+        x.botId === botId &&
+        // Those wait for the person, or never ran. One that just ended is told in a moment.
+        x.status !== 'awaiting_approval' &&
+        x.status !== 'rejected',
+    );
+    if (!more) return wake();
+    // The first result of a group sets the time; a later one does not put it off.
+    if (this.gathering.has(key)) return;
+    const timer = setTimeout(wake, this.deps.gatherMs ?? GATHER_MS);
+    timer.unref();
+    this.gathering.set(key, timer);
   }
 
   /** Each simulation of a lab task, with what its view needs. */
@@ -1871,6 +1906,8 @@ export class ChatEngine {
   /** Stops every chat and waits for turns in flight, so nothing writes after shutdown. */
   async shutdown(): Promise<void> {
     for (const r of this.runners.values()) r.stopped = true;
+    for (const t of this.gathering.values()) clearTimeout(t);
+    this.gathering.clear();
     await Promise.all([...this.runners.keys()].map((id) => this.idle(id)));
   }
 
@@ -1966,6 +2003,9 @@ export class ChatEngine {
 
   /** One bot's turn in a parallel chat; frees its slot and re-pumps when done. */
   private async runTurn(chat: Chat, r: Runner, bot: BotView, mustReply: boolean): Promise<void> {
+    // Awake for another reason, it reads the results that are in: no second turn for them.
+    clearTimeout(this.gathering.get(`${chat.id} ${bot.id}`));
+    this.gathering.delete(`${chat.id} ${bot.id}`);
     try {
       const res = await this.turn(chat, bot, mustReply).catch(async (err: unknown) => {
         this.deps.log?.error({ err }, 'bot turn');
@@ -2482,6 +2522,7 @@ export class ChatEngine {
         : '') +
       (bot.isMain && this.deps.team ? LEAD_PROMPT : '') +
       (chat.free ? freePrompt(bot.isMain || chat.botIds.length === 1) : '');
+    const comesBack = team.length > 1 || Boolean(running);
     const hand = this.deps.computers ? (this.deps.handFor?.(bot) ?? null) : null;
     const offered: ToolSpec[] = [
       ...TOOLS,
@@ -2632,8 +2673,9 @@ export class ChatEngine {
           volatile,
           messages: [...convo],
           tools: tools.map((t) => ({ ...t })),
+          comesBack,
         };
-        const res = await model.turn({ system, volatile, messages: convo, tools });
+        const res = await model.turn({ system, volatile, messages: convo, tools, comesBack });
         await this.deps.usage?.record(res.model, res.usage);
         if (res.stop === 'cut') {
           // Half a tool call is not a tool call: only the words stay, and it goes again. Left in,
@@ -2917,6 +2959,7 @@ export class ChatEngine {
           volatile,
           messages: convo,
           tools,
+          comesBack,
           wordsOnly: true,
         });
         await this.deps.usage?.record(res.model, res.usage);
@@ -2948,6 +2991,7 @@ export class ChatEngine {
             volatile,
             messages: convo,
             tools,
+            comesBack,
             wordsOnly: true,
           });
           await this.deps.usage?.record(res.model, res.usage);

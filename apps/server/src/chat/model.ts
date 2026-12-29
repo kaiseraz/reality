@@ -69,6 +69,12 @@ export interface TurnRequest {
   volatile?: string | undefined;
   messages: AgentMessage[];
   tools: ToolSpec[];
+  /**
+   * The bot comes back to this start again and again with minutes in between (a team waits for
+   * each other and for the lab): what never changes in it is kept for an hour. It costs more to
+   * write once, so a chat with one bot goes without.
+   */
+  comesBack?: boolean | undefined;
   /** An answer in words: the tools stay in the request (the conversation used them), none is called. */
   wordsOnly?: boolean | undefined;
 }
@@ -127,7 +133,7 @@ export class SdkAgentModel implements AgentModel {
               {
                 type: 'text',
                 text: wellFormed(req.system),
-                cache_control: { type: 'ephemeral' },
+                cache_control: kept(req.comesBack),
               },
               ...(req.volatile ? [{ type: 'text' as const, text: wellFormed(req.volatile) }] : []),
             ]
@@ -137,7 +143,7 @@ export class SdkAgentModel implements AgentModel {
         ? {
             tools:
               this.config.provider === 'anthropic'
-                ? markedTools(req.tools, this.putsOff)
+                ? markedTools(req.tools, this.putsOff, req.comesBack)
                 : (req.tools.map(shown) as Anthropic.Tool[]),
             ...(req.wordsOnly && this.config.provider === 'anthropic'
               ? { tool_choice: { type: 'none' as const } }
@@ -219,6 +225,12 @@ export class SdkAgentModel implements AgentModel {
   }
 }
 
+/** The marker of what the provider keeps: five minutes, or an hour. What is kept longer comes first. */
+const kept = (long = false) => ({
+  type: 'ephemeral' as const,
+  ...(long ? { ttl: '1h' as const } : {}),
+});
+
 /** The tokens of an answer as they are counted here. */
 const tokensOf = (u: Anthropic.Usage): TurnResult['usage'] => ({
   // Written to the cache is sent at (about) the full price; read from it is not.
@@ -226,6 +238,9 @@ const tokensOf = (u: Anthropic.Usage): TurnResult['usage'] => ({
   outputTokens: u.output_tokens,
   cachedTokens: u.cache_read_input_tokens ?? 0,
   ...(u.cache_creation_input_tokens ? { cacheWriteTokens: u.cache_creation_input_tokens } : {}),
+  ...(u.cache_creation?.ephemeral_1h_input_tokens
+    ? { cacheWriteLongTokens: u.cache_creation.ephemeral_1h_input_tokens }
+    : {}),
 });
 
 /** What stands in the chat when the model declines a step. */
@@ -268,13 +283,13 @@ export function sendable(messages: AgentMessage[]): AgentMessage[] {
  * The tools with a cache marker of their own: they come first in what Claude caches, so they are
  * still served from it when a bot's instructions changed, or for another bot with the same tools.
  */
-function markedTools(tools: ToolSpec[], putsOff: boolean): Anthropic.Tool[] {
+function markedTools(tools: ToolSpec[], putsOff: boolean, long?: boolean): Anthropic.Tool[] {
   // One that is put off may not carry the marker: it is no part of what is cached.
   const last = tools.findLastIndex((t) => !(putsOff && t.later));
   return tools.map((t, i) => ({
     ...(shown(t) as Anthropic.Tool),
     ...(putsOff && t.later ? { defer_loading: true } : {}),
-    ...(i === last ? { cache_control: { type: 'ephemeral' as const } } : {}),
+    ...(i === last ? { cache_control: kept(long) } : {}),
   }));
 }
 

@@ -55,6 +55,9 @@ export function ratesOf(model: string, promptTokens: number, at: Date): Rates | 
   return deepseek && deepseekPeak(at) ? doubled(deepseek) : deepseek;
 }
 
+/** Kept for an hour, a token costs twice the plain price to write (Anthropic, December 2026). */
+const LONG_WRITE = 2;
+
 /** What Anthropic charges for one web search, on top of the tokens. */
 const WEB_SEARCH = 0.01;
 
@@ -62,11 +65,13 @@ const WEB_SEARCH = 0.01;
 export function dollarsOf(model: string, u: Usage, at = new Date()): number | null {
   const read = u.cachedTokens ?? 0;
   const written = Math.min(u.cacheWriteTokens ?? 0, u.inputTokens);
+  const long = Math.min(u.cacheWriteLongTokens ?? 0, written);
   const r = ratesOf(model, u.inputTokens + read, at);
   if (!r) return null;
   return (
     ((u.inputTokens - written) * r.input +
-      written * r.cacheWrite +
+      (written - long) * r.cacheWrite +
+      long * r.input * LONG_WRITE +
       read * r.cacheRead +
       u.outputTokens * r.output) /
       1_000_000 +

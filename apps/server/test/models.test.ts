@@ -98,6 +98,21 @@ describe('what model use costs', () => {
     expect(tools[1]).not.toHaveProperty('cache_control');
     await kimi.turn({ ...req, tools });
     expect(sent[3]?.tools).toEqual(tools);
+    // In a team a bot comes back after minutes: what never changes is kept for an hour, the
+    // conversation for five minutes. The longer one must come first, or Claude refuses.
+    Object.assign(answer.usage, {
+      cache_creation_input_tokens: 50,
+      cache_creation: { ephemeral_5m_input_tokens: 10, ephemeral_1h_input_tokens: 40 },
+    });
+    const back = await claude.turn({ ...req, tools, comesBack: true });
+    const hour = { type: 'ephemeral', ttl: '1h' };
+    expect(sent[4]).toMatchObject({
+      tools: [{ name: 'a' }, { name: 'b', cache_control: hour }],
+      system: [{ text: 'STABLE', cache_control: hour }, { text: ' NOTEBOOK' }],
+      cache_control: { type: 'ephemeral' },
+    });
+    expect(sent[4]?.cache_control).not.toHaveProperty('ttl');
+    expect(back.usage).toMatchObject({ cacheWriteTokens: 50, cacheWriteLongTokens: 40 });
   });
 });
 

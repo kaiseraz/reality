@@ -17,6 +17,8 @@ export interface Usage {
   cachedTokens?: number | undefined;
   /** Of inputTokens, those written to the provider's cache (Claude charges a little more). */
   cacheWriteTokens?: number | undefined;
+  /** Of cacheWriteTokens, those kept for an hour instead of five minutes (dearer to write). */
+  cacheWriteLongTokens?: number | undefined;
   /** Web searches the provider ran for this call; they are billed one by one. */
   webSearches?: number | undefined;
 }
