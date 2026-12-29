@@ -40,7 +40,14 @@ import {
   type MissionService,
   type MissionView,
 } from '../missions/missions.ts';
-import type { AgentMessage, AgentModel, Block, ToolResult, ToolSpec } from './model.ts';
+import type {
+  AgentMessage,
+  AgentModel,
+  Block,
+  ToolResult,
+  ToolSpec,
+  TurnRequest,
+} from './model.ts';
 import type { Chat } from './store.ts';
 import {
   runTool,
@@ -68,6 +75,7 @@ import { OWN_PREFIX } from '../bots/equipment.ts';
 import { SHARED_PREFIX, type SharedTool } from '../bots/shared-tools.ts';
 import { HAND_TOOL, OPERATE_DESKTOP, operateDesktop } from './desk-hand.ts';
 import { forgetOldScreens, SCREENS_KEPT, screensIn } from './screens.ts';
+import { keepWarm } from './warm.ts';
 import { brought, MORE_TOOLS, putOff } from './tool-groups.ts';
 import { NOTE_TOOL, notebookPrompt, type Notebook, type NoteKind } from './notebook.ts';
 import { lastNumber, numberAppears, type Library } from '../bots/library.ts';
@@ -272,6 +280,10 @@ const TURN_RETRY_MS = 5_000;
 /** Notes Reality writes in the person's name when they click a card: not their own words. */
 const WRITTEN_FOR_THE_PERSON =
   /^(Allowed |Did not allow |Approved |Did not approve |Answer to |Hired |Not this team|Accepted |Did not accept |The sketch \(version |Change the sketch \(version |Reality was restarted)/;
+/** Of a chat's dollar limit, what is kept for the reviewer's look at the finished work. */
+const KEPT_FOR_REVIEW = 0.15;
+/** From this share of the limit on, the bots are told to come to an end. */
+const COME_TO_AN_END = 0.7;
 const dollars = (usd: number) => `$${usd.toFixed(2)}`;
 
 const SAMPLE_TAG = /\[sample:([a-z0-9_-]+)\]/;
@@ -315,6 +327,12 @@ interface Runner {
   free: boolean;
   /** The person was told that the limit is reached. */
   limitTold: boolean;
+  /** The person was told that the rest of the limit is kept for the review. */
+  keptTold: boolean;
+  /** Bots called while the rest is kept for the review: their turn comes after it. */
+  held: Set<string>;
+  /** Bots that know that the limit is near. */
+  nearTold: Set<string>;
   /** Bots that were answered at once and have done nothing since: they get another turn. */
   goOn: Set<string>;
 }
@@ -939,14 +957,17 @@ export class ChatEngine {
       (await this.deps.store.get(chat.id))?.free?.sinceUsd ??
       (await this.deps.usage.dollarsForChat(chat.id));
     await this.deps.store.setFree(chat.id, { limitUsd, sinceUsd: since });
+    const paused = r.keptTold;
     r.free = true;
     r.limitTold = false;
+    r.keptTold = false;
+    r.nearTold.clear();
     await this.deps.store.add(chat.id, {
       role: 'system',
       text: `Everything is allowed in this chat, up to ${dollars(limitUsd)}. The bots no longer ask; keys and payments stay with you, and nothing with known security problems is installed.`,
     });
-    if (before && before.spentUsd >= before.limitUsd && before.spentUsd < limitUsd) {
-      r.stopped = false;
+    if (before && (paused || before.spentUsd >= before.limitUsd) && before.spentUsd < limitUsd) {
+      if (before.spentUsd >= before.limitUsd) r.stopped = false;
       const fresh = (await this.deps.store.get(chat.id)) ?? chat;
       const open = ((await this.deps.team?.forChat(chat.id)) ?? []).filter(
         (c) => c.status === 'active',
@@ -976,6 +997,55 @@ export class ChatEngine {
       });
     }
     return false;
+  }
+
+  /**
+   * The last part of the limit belongs to the reviewer: a finished work nobody looked at is worth
+   * less than one with a detail less. From there on only the open reviews go on, on what is there;
+   * the ids of those reviewers, or null when nothing is kept. The lead may always speak.
+   */
+  private async keptForReview(chat: Chat): Promise<Set<string> | null> {
+    const free = await this.freeState(chat.id);
+    if (!free || !this.deps.team || free.spentUsd < free.limitUsd * (1 - KEPT_FOR_REVIEW))
+      return null;
+    const team = await this.team((await this.deps.store.get(chat.id)) ?? chat);
+    const all = await this.deps.team.forChat(chat.id);
+    const reviews = all.filter(
+      (c) => c.status === 'active' && team.some((b) => b.id === c.botId && b.role === 'reviewer'),
+    );
+    if (!reviews.length) return null;
+    const r = this.runner(chat.id);
+    if (!r.keptTold && free.spentUsd < free.limitUsd) {
+      r.keptTold = true;
+      const names = reviews.map((c) => `@${team.find((b) => b.id === c.botId)?.name}`).join(', ');
+      const open = [];
+      for (const c of reviews) {
+        open.push(...(await this.deps.team.waitingOn(c)));
+        this.deps.team.startNow(c.id);
+        this.queue(chat.id, c.botId, true);
+      }
+      await this.deps.store.add(chat.id, {
+        role: 'system',
+        text: `${dollars(free.spentUsd)} of ${dollars(free.limitUsd)} are spent. The rest is kept for the final check, so the others pause until it is done. ${names}: check now what is in the project folder, the most important first, and hand in with submit_work.${open.length ? ` Not handed in yet: ${[...new Set(open.map((o) => `${o.deliverable} (${o.name})`))].join('; ')}. Say plainly what is missing and do not call it finished.` : ''}`,
+      });
+    }
+    return new Set(reviews.map((c) => c.botId));
+  }
+
+  private async pausedForReview(chat: Chat, bot: BotView): Promise<boolean> {
+    if (bot.isMain || bot.role === 'reviewer') return false;
+    const kept = await this.keptForReview(chat);
+    return kept !== null && !kept.has(bot.id);
+  }
+
+  /** Said once to each bot when the limit is near, with a result it reads anyway. */
+  private async nearLimit(chat: Chat, bot: BotView): Promise<string> {
+    const r = this.runner(chat.id);
+    if (!r.free || r.nearTold.has(bot.id)) return '';
+    const free = await this.freeState(chat.id);
+    if (!free || free.spentUsd < free.limitUsd * COME_TO_AN_END) return '';
+    r.nearTold.add(bot.id);
+    return `\n\nReality: ${dollars(free.spentUsd)} of the ${dollars(free.limitUsd)} for this chat are spent. Come to an end: start nothing new, leave out what is only nice to have, finish and check what was asked for, and hand it in.`;
   }
 
   /**
@@ -1758,6 +1828,9 @@ export class ChatEngine {
         failed: new Map(),
         free: false,
         limitTold: false,
+        keptTold: false,
+        held: new Set(),
+        nearTold: new Set(),
         goOn: new Set(),
       };
       this.runners.set(chatId, r);
@@ -1986,13 +2059,22 @@ export class ChatEngine {
   }
 
   private async nextBot(chat: Chat, r: Runner): Promise<BotView | null> {
-    const team = await this.team(chat);
+    const everyone = await this.team(chat);
+    const kept = r.free ? await this.keptForReview(chat) : null;
+    const team = kept ? everyone.filter((b) => b.isMain || kept.has(b.id)) : everyone;
+    if (!kept && r.held.size) {
+      r.queue.push(...[...r.held].filter((id) => !r.queue.includes(id)));
+      r.held.clear();
+    }
     // Queued bots that are already mid-turn wait for their next round, in order.
     const skipped: string[] = [];
     while (r.queue.length) {
       const id = r.queue.shift();
       const b = team.find((x) => x.id === id);
-      if (!b) continue;
+      if (!b) {
+        if (id && everyone.some((x) => x.id === id)) r.held.add(id);
+        continue;
+      }
       if (r.active.has(b.id)) {
         skipped.push(b.id);
         continue;
@@ -2079,6 +2161,10 @@ export class ChatEngine {
     // At the chat's dollar limit the job waits for the person to raise it.
     const free = await this.freeState(c.chatId);
     if (free && free.spentUsd >= free.limitUsd) return 'person';
+    // Nor does it lose time while the rest of the money is kept for the review.
+    const chat = free ? await this.deps.store.get(c.chatId) : null;
+    const bot = chat ? await this.deps.bots.get(c.botId) : null;
+    if (chat && bot && (await this.pausedForReview(chat, bot))) return 'person';
     const runs = await this.deps.store.openRuns();
     return runs.some((x) => x.chatId === c.chatId && x.botId === c.botId) ? 'run' : false;
   }
@@ -2155,6 +2241,19 @@ export class ChatEngine {
       if (b) out.push(b);
     }
     return out;
+  }
+
+  /** While a bot's tools run, its conversation stays at hand with the provider. */
+  private warmWhile(chat: Chat, model: AgentModel, req: TurnRequest, since: number): () => void {
+    if (!model.keepWarm) return () => {};
+    return keepWarm(async () => {
+      if (this.runner(chat.id).stopped) return false;
+      const done = await model.keepWarm?.(req);
+      if (!done) return false;
+      await this.deps.usage?.record(done.model, done.usage);
+      // Read anew instead of kept: it does not match, and asking again would only cost.
+      return (done.usage.cacheWriteTokens ?? 0) <= (done.usage.cachedTokens ?? 0);
+    }, since);
   }
 
   private setPresence(botId: string, state: Presence, activity: string) {
@@ -2430,6 +2529,8 @@ export class ChatEngine {
     // The text of the step that ended the turn; finalText may only be narration before a tool call.
     let closing = '';
     let passedOn = false;
+    /** Ends keeping the conversation warm; set while tools run. */
+    let cool = () => {};
     const lastBotText = [...messages]
       .reverse()
       .find((m) => m.role === 'bot' && m.botId === bot.id)?.text;
@@ -2470,6 +2571,8 @@ export class ChatEngine {
                 return 'the person had the desktop in between, so it may look different.';
               if (this.runner(chat.id).stopped) return 'the person stopped the work.';
               if (!(await this.withinLimit(chat))) return 'the limit of this chat is reached.';
+              if (await this.pausedForReview(chat, bot))
+                return 'the rest of the limit is kept for the final check.';
               return null;
             },
             act: async (name, given) => {
@@ -2497,7 +2600,17 @@ export class ChatEngine {
         // The person may hold this desktop (take-over): the turn waits here.
         await this.checkpoint(chat.id, bot);
         if (this.runner(chat.id).stopped) break;
-        if (this.runner(chat.id).free && !(await this.withinLimit(chat))) break;
+        if (this.runner(chat.id).free) {
+          if (!(await this.withinLimit(chat))) break;
+          if (await this.pausedForReview(chat, bot)) break;
+        }
+        const askedAt = Date.now();
+        const asked: TurnRequest = {
+          system,
+          volatile,
+          messages: [...convo],
+          tools: tools.map((t) => ({ ...t })),
+        };
         const res = await model.turn({ system, volatile, messages: convo, tools });
         await this.deps.usage?.record(res.model, res.usage);
         if (res.stop === 'cut') {
@@ -2581,6 +2694,7 @@ export class ChatEngine {
           desktopSteps = Math.min(MAX_DESKTOP_STEPS, desktopSteps + 1);
         }
         const results: ToolResult[] = [];
+        cool = this.warmWhile(chat, model, asked, askedAt);
         for (const call of res.content) {
           if (call.type !== 'tool_use') continue;
           // Bringing tools is no work the person has to read about.
@@ -2730,6 +2844,10 @@ export class ChatEngine {
             ...(out.isError ? { is_error: true } : {}),
           });
         }
+        cool();
+        const near = results.at(-1);
+        if (near && typeof near.content === 'string')
+          near.content += await this.nearLimit(chat, bot);
         // Old screens are out of date, but taking one out makes the model read all that follows
         // it again at the full price: they go together, once there are enough of them.
         if (screensIn(convo) >= SCREENS_KEPT) forgetOldScreens(convo);
@@ -2898,6 +3016,7 @@ export class ChatEngine {
       }
       return { passed: !said && !worked };
     } finally {
+      cool();
       const now = this.presence.get(bot.id)?.state;
       if (waiting) this.setPresence(bot.id, 'waiting', 'waits for you');
       else if (now !== 'waiting' && now !== 'celebrate') this.setPresence(bot.id, 'idle', '');

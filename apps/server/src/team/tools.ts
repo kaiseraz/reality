@@ -10,7 +10,7 @@ import { expertByKey } from './experts.ts';
 import { MAX_RESEARCHERS, withResearch, type ResearchState } from './research.ts';
 import { briefLines, hiredBrief } from './brief.ts';
 import type { Evidence } from '../verification/criteria.ts';
-import type { ExpertForge } from './forge.ts';
+import { isComplete, type ExpertForge } from './forge.ts';
 
 /**
  * A team is as big as its job: this only stops a runaway proposal, it is no size a job should
@@ -371,7 +371,7 @@ export async function forgeTeam(
   return Promise.all(
     members.map(async (m) => {
       const kept = m.reuseBotId ? roster.find((b) => b.id === m.reuseBotId)?.expertise : undefined;
-      if (kept || m.expert) return m;
+      if (kept || m.expert || isComplete(m.expertise)) return m;
       try {
         const expertise = await forge.forge({
           goal,

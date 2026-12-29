@@ -419,6 +419,54 @@ describe('the lead hires a team under contracts judged by code (database)', () =
     expect(samCard).toMatchObject({ after: [lukas.bot.name] });
   });
 
+  it('checks the research of a small job with the finished part, that of a big one by itself', async () => {
+    const pool = new pg.Pool({ connectionString: TEST_DATABASE_URL });
+    const m = (name: string, role: string, after: string[] = []) =>
+      TeamMember.parse({
+        name,
+        role,
+        mission: `${name} does its part.`,
+        deliverable: `${name}.md`,
+        check: { type: 'command', command: `grep -q Result ${name}.md` },
+        budgetMinutes: 30,
+        after,
+      });
+    const handed = async (builders: string[]) => {
+      const chat = await rt.chats.store.create(null, 'group', 'A thing', [lead.id]);
+      const crew = await rt.team.hire(
+        chat,
+        lead,
+        [
+          m('Ines', 'researcher'),
+          ...builders.map((b) => m(b, 'engineer', ['Ines'])),
+          m('Nils', 'reviewer', builders),
+        ],
+        'A thing',
+      );
+      const met = async (i: number) => {
+        const { contract, bot } = crew[i]!;
+        await pool.query("UPDATE bot_contracts SET status = 'met', evidence = 'ok' WHERE id = $1", [
+          contract.id,
+        ]);
+        return rt.team.handovers((await rt.team.contract(contract.id))!, bot);
+      };
+      const nils = crew.at(-1)!.bot.id;
+      return { met, nils };
+    };
+    const small = await handed(['Jette']);
+    const first = await small.met(0);
+    expect(first).toHaveLength(1);
+    expect(first[0]?.text).toContain('Nobody else checks the dossier');
+    const last = await small.met(1);
+    expect(last.map((h) => h.botId)).toEqual([small.nils]);
+    expect(last[0]?.text).toContain('The research behind it was not reviewed on its own');
+    const big = await handed(['Uwe', 'Olga']);
+    const all = await big.met(0);
+    expect(all.map((h) => h.botId)).toContain(big.nils);
+    expect(all.map((h) => h.text).join()).not.toContain('Nobody else checks');
+    await pool.end();
+  });
+
   it('the research before the sketch goes from the fields to the dossier, and then to the lead', async () => {
     const chat = await rt.chats.store.create(null, 'group', 'Research', [lead.id]);
     expect(await rt.team.research(chat.id)).toBe('none');

@@ -190,6 +190,8 @@ export class StructuredModel {
     toolName: string;
     toolDescription: string;
     maxTokens?: number;
+    /** How hard Claude thinks about it; what it thinks counts in maxTokens. */
+    effort?: 'low' | 'medium' | 'high';
   }): Promise<StructuredResult> {
     try {
       const said = { ...req, system: wellFormed(req.system), user: wellFormed(req.user) };
@@ -207,7 +209,7 @@ export class StructuredModel {
       max_tokens: req.maxTokens ?? 16000,
       system: req.system,
       messages: [{ role: 'user', content: req.user }],
-      output_config: { effort: 'high', format: betaZodOutputFormat(req.schema) },
+      output_config: { effort: req.effort ?? 'high', format: betaZodOutputFormat(req.schema) },
       // Server-side fallback: on a policy refusal the API retries on a suitable model.
       betas: ['server-side-fallback-2026-07-01'],
       fallbacks: 'default',

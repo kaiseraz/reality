@@ -497,7 +497,7 @@ export class TeamService {
   async waitingOn(
     c: Contract,
   ): Promise<{ botId: string; name: string; deliverable: string; status: ContractStatus }[]> {
-    if (!c.after.length) return [];
+    if (!c.after.length || this.early.has(c.id)) return [];
     const { rows } = await this.pool.query<ContractRow>(
       `SELECT DISTINCT ON (bot_id) * FROM bot_contracts WHERE chat_id = $1 AND bot_id = ANY($2)
         ORDER BY bot_id, created_at DESC`,
@@ -517,6 +517,14 @@ export class TeamService {
     return out;
   }
 
+  /** Contracts that no longer wait for the work before them: only the money for the check is left. */
+  private readonly early = new Set<string>();
+
+  /** This job starts on what is there, finished or not. */
+  startNow(contractId: string): void {
+    this.early.add(contractId);
+  }
+
   /** When a contract that waited for others was told to start. */
   private readonly started = new Map<string, number>();
 
@@ -527,7 +535,16 @@ export class TeamService {
    */
   async handovers(c: Contract, author: BotView): Promise<Handover[]> {
     const out: Handover[] = [];
-    for (const x of await this.forChat(c.chatId)) {
+    const all = await this.forChat(c.chatId);
+    // One who builds: the research serves that one part, and the part is checked as a whole.
+    // Checking the dossier first cost more than writing it, and changed two footnotes.
+    const building = new Set<string>();
+    for (const x of all) {
+      const role = (await this.deps.bots.get(x.botId))?.role;
+      if (role !== 'researcher' && role !== 'reviewer') building.add(x.botId);
+    }
+    const small = building.size === 1;
+    for (const x of all) {
       if (x.status !== 'active' || x.botId === c.botId) continue;
       const bot = await this.deps.bots.get(x.botId);
       if (!bot) continue;
@@ -552,15 +569,16 @@ export class TeamService {
           }
           out.push({
             botId: x.botId,
-            text: `@${bot.name}: ${author.name}'s research is done (${c.evidence}). Read ${DOSSIER_PATH} in the project folder before you design anything${shared ? `; its ${shared} sources are in your library now, look things up with consult` : ''}. Start from the reference designs and take every design value from the dossier or from a source you cite ([n] or [L…]); where you depart from it, say why. Its Safety and permits section binds the design: design out each hazard it names, and build nothing its Stop if line rules out. Then do your part: ${x.deliverable}. Ask @${author.name} what the dossier does not answer.`,
+            text: `@${bot.name}: ${author.name}'s research is done (${c.evidence}). Read ${DOSSIER_PATH} in the project folder before you design anything${shared ? `; its ${shared} sources are in your library now, look things up with consult` : ''}. Start from the reference designs and take every design value from the dossier or from a source you cite ([n] or [L…]); where you depart from it, say why.${small ? ' Nobody else checks the dossier: open the source of the few numbers your design hangs on before you use them.' : ''} Its Safety and permits section binds the design: design out each hazard it names, and build nothing its Stop if line rules out. Then do your part: ${x.deliverable}. Ask @${author.name} what the dossier does not answer.`,
           });
           continue;
         }
         out.push({
           botId: x.botId,
-          text: `@${bot.name}: ${author.name}'s work you build on is met (${c.deliverable}; ${c.evidence}). Open it in the project folder and do your part on that result now: ${x.deliverable}. Tell @${author.name} what does not fit.`,
+          text: `@${bot.name}: ${author.name}'s work you build on is met (${c.deliverable}; ${c.evidence}). Open it in the project folder and do your part on that result now: ${x.deliverable}.${small && bot.role === 'reviewer' ? ' The research behind it was not reviewed on its own: check in their sources the numbers this work hangs on.' : ''} Tell @${author.name} what does not fit.`,
         });
       } else if (bot.role === 'reviewer') {
+        if (small && x.after.length && author.role === 'researcher') continue;
         out.push({
           botId: x.botId,
           text: `@${bot.name}: ${author.name}'s work passed its code check: ${c.deliverable}. Review it now as a senior of that field: open the files, rerun the numbers, try the edge cases, and tell @${author.name} every fault with where it is, or say plainly that it passes.`,

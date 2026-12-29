@@ -112,6 +112,17 @@ describe('the expert forge', () => {
     });
     expect(out[1]?.expertise).toEqual(sketch);
     expect(out[2]?.expertise).toBeUndefined();
+    // The lead already wrote down what it takes: no second call for the same.
+    const full = {
+      ...profile('mirror designer'),
+      methods: ['m1', 'm2'],
+      qualityBar: ['q1', 'q2'],
+      pitfalls: ['p1', 'p2'],
+    };
+    const ready = TeamMember.parse({ ...job, name: 'Uwe', role: 'engineer', expertise: full });
+    const [uwe] = await forgeTeam(deps, null, 'A laser', [ready], []);
+    expect(seen).not.toContain('Uwe');
+    expect(uwe?.expertise).toEqual(full);
     // Without a forge, the proposal goes through as the lead wrote it.
     expect(await forgeTeam({ ...deps, forge: null }, null, 'A laser', members, [])).toBe(members);
   });

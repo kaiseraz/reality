@@ -76,6 +76,18 @@ export function asExpertise(d: z.infer<typeof Draft>): Expertise {
   });
 }
 
+/**
+ * The lead's sketch already says what a specialist is held to: another call would only word it
+ * anew. What this person's earlier work got wrong reaches the specialist in its lessons anyway.
+ */
+export const isComplete = (d: Expertise | undefined): d is Expertise =>
+  !!d &&
+  d.field.trim().length > 0 &&
+  d.methods.length >= 2 &&
+  d.qualityBar.length >= 2 &&
+  d.pitfalls.length >= 2 &&
+  d.sanityChecks.length >= 1;
+
 const labList = () =>
   LAB_ENGINES.map((e) => `- ${e.name}: ${e.title}; checked by ${e.check} (${e.checkDescription})`)
     .join('\n')
@@ -137,7 +149,9 @@ export class ModelForge implements ExpertForge {
       schema: Draft,
       toolName: 'expert_profile',
       toolDescription: 'The profile of the best specialist for this job.',
-      maxTokens: 6000,
+      // What it thinks counts here too: with 6000 every profile was cut off, paid for and lost.
+      maxTokens: 16_000,
+      effort: 'medium',
     });
     return asExpertise(Draft.parse(res.value));
   }

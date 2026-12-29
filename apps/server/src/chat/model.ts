@@ -50,7 +50,12 @@ export interface TurnResult {
   /** cut: it ran out of room mid-answer, so a tool call in it may be incomplete. */
   stop: 'tool_use' | 'end' | 'cut';
   model: string;
-  usage: { inputTokens: number; outputTokens: number; cachedTokens?: number | undefined };
+  usage: {
+    inputTokens: number;
+    outputTokens: number;
+    cachedTokens?: number | undefined;
+    cacheWriteTokens?: number | undefined;
+  };
 }
 
 /**
@@ -73,6 +78,8 @@ export interface AgentModel {
   /** Whether tools can be put off until they are asked for; otherwise all are shown at once. */
   readonly putsOff?: boolean | undefined;
   turn(req: TurnRequest): Promise<TurnResult>;
+  /** Has the provider keep what it holds of this request, without an answer; null: it cannot. */
+  keepWarm?(req: TurnRequest): Promise<Pick<TurnResult, 'model' | 'usage'> | null>;
 }
 
 export class SdkAgentModel implements AgentModel {
@@ -93,6 +100,67 @@ export class SdkAgentModel implements AgentModel {
     return this.config.provider === 'anthropic' && !this.allAtOnce;
   }
 
+  private woven(req: TurnRequest) {
+    return this.thoughts.weave(
+      [req.system, req.volatile, req.tools],
+      sendable(this.putsOff ? req.messages : spelledOut(req.messages)),
+    );
+  }
+
+  /** The request as it goes out. */
+  private body(req: TurnRequest, messages: unknown[]): Anthropic.MessageCreateParamsNonStreaming {
+    return {
+      model: this.config.model,
+      // Claude's thinking counts here too: too little room cuts a long file off. More than
+      // this the SDK sends only as a stream.
+      max_tokens: this.config.provider === 'anthropic' ? 21_000 : 16_000,
+      // Claude also caches the conversation so far: the marker sits on its last block and moves
+      // on with every step, so a step pays in full only for what is new since the one before.
+      ...(this.config.provider === 'anthropic'
+        ? { cache_control: { type: 'ephemeral' as const } }
+        : {}),
+      // Claude caches what is marked; Kimi and Meta cache a repeated start by themselves (and
+      // ignore or refuse markers), so there the stable part simply comes first.
+      system:
+        this.config.provider === 'anthropic'
+          ? [
+              {
+                type: 'text',
+                text: wellFormed(req.system),
+                cache_control: { type: 'ephemeral' },
+              },
+              ...(req.volatile ? [{ type: 'text' as const, text: wellFormed(req.volatile) }] : []),
+            ]
+          : wellFormed(req.system + (req.volatile ?? '')),
+      messages: messages as Anthropic.MessageParam[],
+      ...(req.tools.length
+        ? {
+            tools:
+              this.config.provider === 'anthropic'
+                ? markedTools(req.tools, this.putsOff)
+                : (req.tools.map(shown) as Anthropic.Tool[]),
+            ...(req.wordsOnly && this.config.provider === 'anthropic'
+              ? { tool_choice: { type: 'none' as const } }
+              : {}),
+          }
+        : {}),
+      ...providerExtras(this.config.provider),
+    };
+  }
+
+  /**
+   * The same request again without room for an answer: Claude only reads it, and keeps what it
+   * has of it for another five minutes. Null where nothing is kept that way.
+   */
+  async keepWarm(req: TurnRequest): Promise<Pick<TurnResult, 'model' | 'usage'> | null> {
+    if (this.config.provider !== 'anthropic') return null;
+    const res = await this.client.messages.create({
+      ...this.body(req, this.woven(req).messages),
+      max_tokens: 0,
+    });
+    return { model: res.model, usage: tokensOf(res.usage) };
+  }
+
   /**
    * One model call. Tolerant of endpoints that differ in small ways: tool arguments sent as a
    * JSON string, a tool call with the wrong stop reason, an empty tool list; and it retries a
@@ -100,50 +168,9 @@ export class SdkAgentModel implements AgentModel {
    */
   async turn(req: TurnRequest): Promise<TurnResult> {
     for (let attempt = 0; ; attempt++) {
-      const convo = this.thoughts.weave(
-        [req.system, req.volatile, req.tools],
-        sendable(this.putsOff ? req.messages : spelledOut(req.messages)),
-      );
+      const convo = this.woven(req);
       try {
-        const res = await this.client.messages.create({
-          model: this.config.model,
-          // Claude's thinking counts here too: too little room cuts a long file off. More than
-          // this the SDK sends only as a stream.
-          max_tokens: this.config.provider === 'anthropic' ? 21_000 : 16_000,
-          // Claude also caches the conversation so far: the marker sits on its last block and moves
-          // on with every step, so a step pays in full only for what is new since the one before.
-          ...(this.config.provider === 'anthropic'
-            ? { cache_control: { type: 'ephemeral' as const } }
-            : {}),
-          // Claude caches what is marked; Kimi and Meta cache a repeated start by themselves (and
-          // ignore or refuse markers), so there the stable part simply comes first.
-          system:
-            this.config.provider === 'anthropic'
-              ? [
-                  {
-                    type: 'text',
-                    text: wellFormed(req.system),
-                    cache_control: { type: 'ephemeral' },
-                  },
-                  ...(req.volatile
-                    ? [{ type: 'text' as const, text: wellFormed(req.volatile) }]
-                    : []),
-                ]
-              : wellFormed(req.system + (req.volatile ?? '')),
-          messages: convo.messages as Anthropic.MessageParam[],
-          ...(req.tools.length
-            ? {
-                tools:
-                  this.config.provider === 'anthropic'
-                    ? markedTools(req.tools, this.putsOff)
-                    : (req.tools.map(shown) as Anthropic.Tool[]),
-                ...(req.wordsOnly && this.config.provider === 'anthropic'
-                  ? { tool_choice: { type: 'none' as const } }
-                  : {}),
-              }
-            : {}),
-          ...providerExtras(this.config.provider),
-        });
+        const res = await this.client.messages.create(this.body(req, convo.messages));
         const content: Block[] = [];
         for (const b of res.content) {
           if (b.type === 'text') content.push({ type: 'text', text: b.text });
@@ -167,15 +194,7 @@ export class SdkAgentModel implements AgentModel {
                 ? ('tool_use' as const)
                 : ('end' as const),
           model: res.model,
-          usage: {
-            // Written to the cache is sent at (about) the full price; read from it is not.
-            inputTokens: res.usage.input_tokens + (res.usage.cache_creation_input_tokens ?? 0),
-            outputTokens: res.usage.output_tokens,
-            cachedTokens: res.usage.cache_read_input_tokens ?? 0,
-            ...(res.usage.cache_creation_input_tokens
-              ? { cacheWriteTokens: res.usage.cache_creation_input_tokens }
-              : {}),
-          },
+          usage: tokensOf(res.usage),
         };
       } catch (err) {
         const e = asModelError(err, this.config.provider);
@@ -199,6 +218,15 @@ export class SdkAgentModel implements AgentModel {
     }
   }
 }
+
+/** The tokens of an answer as they are counted here. */
+const tokensOf = (u: Anthropic.Usage): TurnResult['usage'] => ({
+  // Written to the cache is sent at (about) the full price; read from it is not.
+  inputTokens: u.input_tokens + (u.cache_creation_input_tokens ?? 0),
+  outputTokens: u.output_tokens,
+  cachedTokens: u.cache_read_input_tokens ?? 0,
+  ...(u.cache_creation_input_tokens ? { cacheWriteTokens: u.cache_creation_input_tokens } : {}),
+});
 
 /** What stands in the chat when the model declines a step. */
 export const DECLINED =
