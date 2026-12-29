@@ -66,6 +66,8 @@ import {
 } from './equipment-tools.ts';
 import { OWN_PREFIX } from '../bots/equipment.ts';
 import { SHARED_PREFIX, type SharedTool } from '../bots/shared-tools.ts';
+import { HAND_TOOL, OPERATE_DESKTOP, operateDesktop } from './desk-hand.ts';
+import { forgetOldScreens, SCREENS_KEPT, screensIn } from './screens.ts';
 import { brought, MORE_TOOLS, putOff } from './tool-groups.ts';
 import { NOTE_TOOL, notebookPrompt, type Notebook, type NoteKind } from './notebook.ts';
 import { lastNumber, numberAppears, type Library } from '../bots/library.ts';
@@ -186,7 +188,9 @@ const MAX_CUTS = 3;
 const UNSEEN =
   ' The person has NOT seen the message you just wrote, and will not: your next message is the only one they get. Write it whole again, with everything that was in it (what you found, the sources with their links, the numbers, what is open), never "as above" or "now".';
 const HOLD_TO_WORD = `You said you would do something, but you made no tool call, so nothing happened. Do it now with tools, or say plainly what is not done and why.${UNSEEN}`;
-const DESKTOP_TOOLS = new Set(['computer_screen', 'computer_input']);
+const DESKTOP_TOOLS = new Set(['computer_screen', 'computer_input', OPERATE_DESKTOP]);
+/** So often the helper at the desktop may fail in one turn before the bot does it all itself. */
+const HAND_FAILS = 2;
 /** Extra steps a turn may spend looking at and operating its desktop. */
 const MAX_DESKTOP_STEPS = 60;
 const MAX_LOOK_BACKS = 4;
@@ -344,6 +348,8 @@ export interface EngineDeps extends ToolDeps {
   turnRetryMs?: number;
   /** The model this bot runs on: its own if the person gave it one, else the common one. */
   modelFor?: (bot: BotView) => AgentModel | null;
+  /** The small model that clicks on a bot's desktop after its plan; null: the bot clicks itself. */
+  handFor?: (bot: BotView) => AgentModel | null;
   /** Copies a chat's work to a folder on the person's computer. */
   folders?: ProjectFolders | null;
   /** Research missions; chats that belong to one work until it is done. */
@@ -2355,8 +2361,10 @@ export class ChatEngine {
         : '') +
       (bot.isMain && this.deps.team ? LEAD_PROMPT : '') +
       (chat.free ? freePrompt(bot.isMain || chat.botIds.length === 1) : '');
+    const hand = this.deps.computers ? (this.deps.handFor?.(bot) ?? null) : null;
     const offered: ToolSpec[] = [
       ...TOOLS,
+      ...(hand ? [HAND_TOOL] : []),
       ...(running ? [FINISH_MISSION] : [ASK_TOOL]),
       ...(bot.isMain && this.deps.team ? LEAD_TOOLS : []),
       ...(contract ? [SUBMIT_TOOL] : []),
@@ -2430,6 +2438,7 @@ export class ChatEngine {
       // Operating a program takes one step per click, so those steps have their own allowance.
       let desktopSteps = 0;
       let actedOnDesktop = false;
+      let handFailed = 0;
       let lookedBack = 0;
       let heldToWord = 0;
       let cuts = 0;
@@ -2443,6 +2452,47 @@ export class ChatEngine {
       let askedForProof = false;
       let rewroteInLanguage = false;
       let correctedClaim = false;
+      const byHand = async (
+        by: AgentModel,
+        input: Record<string, unknown>,
+      ): Promise<ToolOutcome> => {
+        if (handFailed >= HAND_FAILS)
+          return {
+            text: 'The helper did not get there twice in this turn. Do it yourself with computer_input.',
+            isError: true,
+          };
+        const done = await operateDesktop(
+          {
+            model: by,
+            tools: TOOLS.filter((t) => t.name === 'computer_screen' || t.name === 'computer_input'),
+            mayGoOn: async () => {
+              if (await this.checkpoint(chat.id, bot))
+                return 'the person had the desktop in between, so it may look different.';
+              if (this.runner(chat.id).stopped) return 'the person stopped the work.';
+              if (!(await this.withinLimit(chat))) return 'the limit of this chat is reached.';
+              return null;
+            },
+            act: async (name, given) => {
+              const asks = TOOLS.find((t) => t.name === name)?.input_schema;
+              const fit = fitted(asks, given) as Record<string, unknown>;
+              // Every click is told in the chat, whoever makes it.
+              if (name === 'computer_input')
+                await this.deps.store.add(chat.id, {
+                  role: 'action',
+                  botId: bot.id,
+                  text: actionText(name, fit, 'operates its desktop'),
+                });
+              return runTool(this.deps, { chat, bot, team, chatSample }, name, fit);
+            },
+            count: async (name, used) => {
+              await this.deps.usage?.record(name, used);
+            },
+          },
+          input,
+        );
+        if (done.gaveUp) handFailed++;
+        return done;
+      };
       for (let step = 0; step < MAX_STEPS + desktopSteps; step++) {
         // The person may hold this desktop (take-over): the turn waits here.
         await this.checkpoint(chat.id, bot);
@@ -2558,7 +2608,8 @@ export class ChatEngine {
           // The conversation keeps what was said; the tools get it the way they ask for it.
           const asks = tools.find((t) => t.name === call.name)?.input_schema;
           const b = { ...call, input: fitted(asks, call.input) as Record<string, unknown> };
-          if (b.name === 'computer_input' || b.name === 'open_lab_result') actedOnDesktop = true;
+          if (['computer_input', OPERATE_DESKTOP, 'open_lab_result'].includes(b.name))
+            actedOnDesktop = true;
           // Started something whose result comes by itself: now the turn may wait for it.
           if (STARTS_A_TASK.has(b.name)) {
             actedOnDesktop = false;
@@ -2582,6 +2633,7 @@ export class ChatEngine {
             .then(
               async (held) =>
                 held ??
+                (hand && b.name === OPERATE_DESKTOP ? await byHand(hand, b.input) : undefined) ??
                 (await this.equipmentTool(chat, bot, team, chatSample, kit, b.name, b.input)),
             )
             .then(
@@ -4074,35 +4126,6 @@ function labFacts(summary: Record<string, unknown>): string {
   }
   const text = parts.join(', ');
   return text.length > 5000 ? `${text.slice(0, 5000)} …` : text;
-}
-
-/**
- * So many screens stay before all of them go. Read again from the cache, a picture costs a
- * twentieth of what it costs to write the steps behind it anew after every click.
- */
-const SCREENS_KEPT = 10;
-
-export function screensIn(convo: readonly AgentMessage[]): number {
-  let n = 0;
-  for (const m of convo) {
-    if (m.role !== 'user' || typeof m.content === 'string') continue;
-    for (const r of m.content) {
-      if (Array.isArray(r.content)) n += r.content.filter((p) => p.type === 'image').length;
-    }
-  }
-  return n;
-}
-
-/** Replaces the screen pictures of earlier steps with a note; the text beside them stays. */
-export function forgetOldScreens(convo: AgentMessage[]): void {
-  for (const m of convo) {
-    if (m.role !== 'user' || typeof m.content === 'string') continue;
-    for (const r of m.content) {
-      if (!Array.isArray(r.content) || !r.content.some((p) => p.type === 'image')) continue;
-      const text = r.content.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n');
-      r.content = `${text}\n(The picture that was here is no longer shown.)`;
-    }
-  }
 }
 
 function actionText(tool: string, input: Record<string, unknown>, fallback: string): string {

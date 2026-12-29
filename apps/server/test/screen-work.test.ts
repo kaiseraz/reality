@@ -17,6 +17,7 @@ describe('work the person can watch', () => {
         'computer_open',
         'computer_screen',
         'computer_input',
+        'operate_desktop',
         'open_lab_result',
         'recheck_board',
         'run_simulation',

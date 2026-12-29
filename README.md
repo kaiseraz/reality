@@ -121,7 +121,7 @@ Kimi, DeepSeek and Meta's Muse Spark work through their own keys. With `PLANNER=
 
 **What it costs.** Every model call is recorded in dollars. Admins see the total by project, bot, model and account under **More → Costs**, with a CSV of every call. Repeated context is read from Claude's cache at a twentieth of the input price. Played through with scripted bots, a bracket comes to about $0.60 and a Falcon 9 model to about $3 at Sonnet 5.6 prices. For the rocket with a real model we expect $6 to $11; that is an estimate, not a measurement. A chat where everything is allowed has its own dollar limit. There is no monthly spending limit in Reality yet, so set one with your provider.
 
-Other settings, all explained in [.env.example](.env.example) or [config.ts](apps/server/src/config.ts): `REVIEW_ROUNDS` (0 switches reviews off), `LAB_BUYING` (lets a model search for programs from the Lab page; off by default), `LAB_DISK_GB` (space for fetched programs) and `PROJECT_FOLDERS`.
+Other settings, all explained in [.env.example](.env.example) or [config.ts](apps/server/src/config.ts): `REVIEW_ROUNDS` (0 switches reviews off), `DESKTOP_HELPER` (lets Claude Haiku do routine clicking after a bot's plan; off by default), `LAB_BUYING` (lets a model search for programs from the Lab page; off by default), `LAB_DISK_GB` (space for fetched programs) and `PROJECT_FOLDERS`.
 
 ## Safety and trust
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentMessage } from '../src/chat/model.ts';
-import { forgetOldScreens, screensIn } from '../src/chat/engine.ts';
+import { forgetOldScreens, screensIn } from '../src/chat/screens.ts';
 import { TOOLS } from '../src/chat/tools.ts';
 import {
   buildInputCommand,

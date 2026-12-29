@@ -84,6 +84,11 @@ const ConfigSchema = z.object({
   DOCKER_BIN: optionalString(),
   /** Each bot's own computer (open-source sandbox image, see README); off disables the feature. */
   COMPUTERS: z.enum(['on', 'off']).default('on'),
+  /**
+   * Whether a small model (Claude Haiku) does the routine clicking on a bot's desktop after the
+   * bot's plan. Cheaper; off until a real run has shown that the work is as good.
+   */
+  DESKTOP_HELPER: z.enum(['on', 'off']).default('off'),
   COMPUTER_IMAGE: z.string().min(1).default('ghcr.io/agent-infra/sandbox:1.11.0'),
   /**
    * Whether the bench may look for programs it is missing by itself: a model searches Debian and

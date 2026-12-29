@@ -182,6 +182,8 @@ export interface RuntimeOverrides {
   allowPrivateUrls?: boolean;
   /** The model bots converse with. Default: the configured model; null: built-in rules. */
   chatModel?: AgentModel | null;
+  /** The model that clicks on desktops after a bot's plan (tests). */
+  handModel?: AgentModel;
   /** Keeps the computer awake while a mission runs. Only the real server asks for it. */
   keepAwake?: boolean;
   /** How long a mission waits after an error before it tries again (tests: none). */
@@ -458,6 +460,19 @@ export async function createRuntime(
     }
     return own;
   };
+  // Clicking after a plan needs no big model. Only bots on Claude have one that is known to see.
+  const HAND = 'claude-haiku-5-5';
+  const handChoice = choices.find((c) => c.config.model === HAND);
+  const helper =
+    overrides.handModel ??
+    (config.DESKTOP_HELPER === 'on' && handChoice && overrides.chatModel === undefined
+      ? new SdkAgentModel(handChoice.config)
+      : null);
+  const handFor = (bot: { model?: string | null | undefined }): AgentModel | null => {
+    if (!helper || overrides.handModel) return helper;
+    const own = modelFor(bot)?.name ?? '';
+    return own.startsWith('claude-') && own !== HAND ? helper : null;
+  };
   // Only a real run searches with it: a scripted model (tests) must never spend money.
   const claudeSearch =
     model?.provider === 'anthropic' && overrides.chatModel === undefined
@@ -570,6 +585,7 @@ export async function createRuntime(
     ...(overrides.turnRetryMs !== undefined ? { turnRetryMs: overrides.turnRetryMs } : {}),
     teamMemory,
     modelFor,
+    handFor,
     notebook,
     library,
     equipment,
