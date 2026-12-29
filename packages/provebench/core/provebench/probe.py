@@ -110,6 +110,82 @@ class _Bench(Bench):
         return super().face(part, type, near, radius)
 
 
+# The sketch of the whole lies among the inputs under this name.
+SKETCH = "sketch.json"
+
+
+def _numbers(v, by: float):
+    """The same shape with every length in it a little longer."""
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return v * by
+    if isinstance(v, list):
+        return [_numbers(x, by) for x in v]
+    if isinstance(v, dict):
+        return {k: x if k in ("axis", "turn", "ring", "row") else _numbers(x, by) for k, x in v.items()}
+    return v
+
+
+def _weighed(sketch: dict) -> None:
+    n = max(1, len(sketch["slots"]))
+    for k, s in enumerate(sketch["slots"], 1):
+        for m in ("mass_g", "max_mass_g"):
+            if isinstance(s.get(m), (int, float)):
+                s[m] *= 1 + 2 * CHANGE * k / n
+
+
+def _shaped(sketch: dict) -> None:
+    for s in sketch["slots"]:
+        if s.get("shape"):
+            s["shape"] = _numbers(s["shape"], 1 + CHANGE)
+
+
+def _placed(sketch: dict) -> None:
+    for s in sketch["slots"]:
+        if s.get("at"):
+            s["at"] = _numbers(s["at"], 1 + CHANGE)
+
+
+def probe_sketch(script: str, inputs: str, was: dict, sheet: dict | None = None) -> dict:
+    """Which of the numbers `was` move with the sketch: its masses, its shapes, where things are."""
+    path = os.path.join(inputs, SKETCH)
+    with open(path, encoding="utf-8") as f:
+        kept = f.read()
+    moved: set[str] = set()
+    tried, why = 0, ""
+    try:
+        for change in (_weighed, _shaped, _placed):
+            if len(moved) == len(was):
+                break
+            other = json.loads(kept)
+            change(other)
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(other, f)
+            try:
+                now = _values(script, inputs, sheet or {})
+            except BaseException as e:  # noqa: BLE001 — SystemExit of a script too
+                why = why or f"{type(e).__name__}: {e}"[:200]
+                continue
+            tried += 1
+            moved |= {k for k in was if _moved(was[k], now.get(k))}
+    finally:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(kept)
+    return {"moved": sorted(moved), "still": sorted(set(was) - moved), "tried": tried, "why": why}
+
+
+def sketch_in(inputs: str) -> dict | None:
+    """The sketch in numbers (provebench.sketch.facts), when one lies among the inputs."""
+    path = os.path.join(inputs, SKETCH)
+    if not os.path.exists(path):
+        return None
+    from .sketch import facts
+
+    with open(path, encoding="utf-8") as f:
+        return facts(json.load(f))
+
+
 def _values(script: str, inputs: str, sheet: dict) -> dict:
     bench = _Bench("probe")
 
@@ -117,7 +193,7 @@ def _values(script: str, inputs: str, sheet: dict) -> dict:
         return bench.annotate(label, kind, refs, **{k: v for k, v in kw.items() if k != "claim"})
 
     runpy.run_path(script, init_globals={"bench": bench, "live": _Silent(), "INPUTS": inputs, "SHEET": sheet,
-                                         "from_sheet": from_sheet}, run_name="__provebench__")
+                                         "from_sheet": from_sheet, "SKETCH": sketch_in(inputs)}, run_name="__provebench__")
     return {n["id"]: n["values"] for n in bench.notes if "values" in n}
 
 
@@ -188,7 +264,8 @@ def main(job_path: str) -> None:
     out = {}
     try:
         for name in job["files"]:
-            out[name] = probe(job["script"], job["inputs"], name, job["was"], job["sheet"])
+            out[name] = (probe_sketch(job["script"], job["inputs"], job["was"], job["sheet"]) if name == SKETCH
+                         else probe(job["script"], job["inputs"], name, job["was"], job["sheet"]))
     finally:
         put_back(safe, keep)
     with open(job["out"], "w", encoding="utf-8") as f:

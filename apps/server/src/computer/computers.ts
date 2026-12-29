@@ -43,8 +43,19 @@ const IN_USE_MS = 2 * 60_000;
  * How many computers a machine holds: 6 GB for itself and Docker, 1.5 GB each (three at work
  * with KiCad, FreeCAD and PyMOL took 3.3 GB together), and no more than there are slots.
  */
-export const maxComputers = (totalBytes: number) =>
-  Math.min(SLOTS, Math.max(2, Math.floor((totalBytes / 1024 ** 3 - 6) / 1.5)));
+export const maxComputers = (totalBytes: number, dockerBytes = Infinity) =>
+  Math.min(
+    SLOTS,
+    Math.max(
+      2,
+      Math.min(
+        Math.floor((totalBytes / 1024 ** 3 - 6) / 1.5),
+        // On Windows and macOS Docker has only a part of the memory (often half): seven computers
+        // and three strength runs filled its 7.7 GB, and Docker stood still. 2.5 GB are for runs.
+        Math.floor((dockerBytes / 1024 ** 3 - 2.5) / 1.2),
+      ),
+    ),
+  );
 /** The bot's home folder, kept in its own volume. */
 export const WORKSPACE = '/home/gem/workspace';
 /** Where a chat's bots share their work; one volume per owner, one folder per chat. */
@@ -752,11 +763,16 @@ export class BotComputers {
    * starts, the longest unused ones go; their files stay, and they start again when needed. One in
    * use is never stopped for this.
    */
+  private dockerBytes: number | undefined;
+
   private async makeRoom(): Promise<void> {
     const idle = [...this.live.entries()]
       .filter(([, l]) => Date.now() - l.lastUsed > IN_USE_MS)
       .sort(([, a], [, b]) => a.lastUsed - b.lastUsed);
-    let over = this.live.size + 1 - maxComputers(totalmem());
+    this.dockerBytes ??= await this.run(['info', '--format', '{{.MemTotal}}'], 20_000)
+      .then((r) => Number(r.stdout.trim()) || undefined)
+      .catch(() => undefined);
+    let over = this.live.size + 1 - maxComputers(totalmem(), this.dockerBytes);
     for (const [botId] of idle) {
       if (over <= 0) break;
       await this.stop(botId).catch(() => undefined);

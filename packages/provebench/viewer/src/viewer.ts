@@ -241,6 +241,7 @@ export class ProvebenchViewer {
   /** Where the camera goes back to after it showed a part that came in. */
   private goBack = 0;
   private shownTab = 'checks';
+  private liveHtml = '';
   private live: { timer: number; rev: number; src: string; state: string } | null = null;
 
   constructor(
@@ -273,6 +274,7 @@ export class ProvebenchViewer {
     this.controls.autoRotateSpeed = 1.2;
 
     this.look = new Look(this.renderer, this.world);
+    this.root.classList.toggle('pb-lite', this.look.lite);
     this.world.add(this.model);
 
     this.bindUi();
@@ -453,16 +455,23 @@ export class ProvebenchViewer {
     if (j.sketch) {
       const { real, of, version } = j.sketch;
       const all = real === of && of > 0;
-      this.els.live.innerHTML = `<div class="pb-live-head${all ? ' pb-live-done' : ''}"><i></i>${all ? 'ALL REAL' : 'LIVE'}<span>${real} of ${of} parts real</span><em>version ${version}</em></div>
+      this.showLive(`<div class="pb-live-head${all ? ' pb-live-done' : ''}"><i></i>${all ? 'ALL REAL' : 'LIVE'}<span>${real} of ${of} parts real</span><em>version ${version}</em></div>
         <div class="pb-slot-bar${all ? ' pb-slot-full' : ''}"><i style="width:${of ? (100 * real) / of : 0}%"></i></div>
-        <ol>${j.events.slice(-5).map((e) => `<li class="pb-ev-${escK(e.kind)}"><b>${ago(e.at)}</b>${escK(e.text)}</li>`).join('')}</ol>`;
+        <ol>${j.events.slice(-5).map((e) => `<li class="pb-ev-${escK(e.kind)}"><b>${ago(e.at)}</b>${escK(e.text)}</li>`).join('')}</ol>`);
       return;
     }
     const ev = j.events.slice(-6);
-    this.els.live.innerHTML = `<div class="pb-live-head pb-live-${escK(j.state)}"><i></i>${state}<span>${escK(j.who)}</span>${j.checking ? '<s>checking…</s>' : ''}<em>rev ${j.rev}</em></div>
+    this.showLive(`<div class="pb-live-head pb-live-${escK(j.state)}"><i></i>${state}<span>${escK(j.who)}</span>${j.checking ? '<s>checking…</s>' : ''}<em>rev ${j.rev}</em></div>
       <ol>${ev.map((e, i) => `<li class="pb-ev-${escK(e.kind)}" style="opacity:${0.45 + (0.55 * (i + 1)) / ev.length}"><b>${fmtT(e.t)}</b>${escK(e.text)}</li>`).join('')}</ol>
       ${this.boardProgress()}
-      <div class="pb-live-note">The bot's own words; numbers count only as checked.</div>`;
+      <div class="pb-live-note">The bot's own words; numbers count only as checked.</div>`);
+  }
+
+  /** Asked every other second, mostly with nothing new: then nothing is drawn again. */
+  private showLive(html: string): void {
+    if (html === this.liveHtml && this.els.live.childElementCount) return;
+    this.liveHtml = html;
+    this.els.live.innerHTML = html;
   }
 
   /** How far a board built live has got: placing, then each routing pass net by net. */

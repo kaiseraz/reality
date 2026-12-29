@@ -11,6 +11,7 @@ import { PROVEBENCH_IMAGE } from '../lab/provebench.ts';
 import type { DockerRunner } from '../sandbox/docker-runner.ts';
 import { napWatch } from '../sandbox/nap.ts';
 import {
+  goalOf,
   hasList,
   judgeMass,
   judgeProofs,
@@ -18,6 +19,7 @@ import {
   reportText,
   type PartCheck,
   type PartEvidence,
+  type Proof,
 } from './parts.ts';
 import type { ResearchState } from './research.ts';
 import { shapeKey } from './run-shapes.ts';
@@ -42,6 +44,10 @@ export interface SketchData {
   title: string;
   description: string;
   limits: { mass_g?: number; size_mm?: number[] };
+  /** What the whole has to prove before anybody builds: that it flies straight, does not tip … */
+  proofs?: Proof[];
+  /** Or why nothing about the whole has to be reckoned. */
+  no_proofs?: string;
   slots: SketchItem[];
   interfaces: SketchItem[];
 }
@@ -81,6 +87,8 @@ export interface SketchVersion {
   summary: SketchSummary;
   why: string;
   createdAt: string;
+  /** Whether what the whole has to prove is proven for this version; left out where nothing is asked. */
+  proven?: boolean;
 }
 
 /** What the bench writes of a sketch and the app may ask for; nothing else is ever served. */
@@ -154,6 +162,8 @@ export interface SketchChange {
   title?: string;
   description?: string;
   limits?: SketchData['limits'];
+  proofs?: Proof[];
+  noProofs?: string;
   slots?: SketchItem[];
   interfaces?: SketchItem[];
   removeSlots?: string[];
@@ -173,6 +183,9 @@ const PlaceShape = z
   .object({ at: VEC3.optional(), axis: VEC3.optional(), turn: z.number().finite().optional() })
   .strict();
 
+/** A proof with its goal: the same name with a lower goal is another proof. */
+const proofMark = (p: Proof): string => `proof_${JSON.stringify(ordered(p))}`;
+
 const without = (item: SketchItem, ...keys: string[]): Json =>
   Object.fromEntries(Object.entries(item).filter(([k]) => !keys.includes(k)));
 
@@ -189,6 +202,16 @@ function merged(old: SketchItem[], items: SketchItem[]): SketchItem[] {
   return [...out.values()];
 }
 
+/** What the whole has to prove, after a change: a list, or the reason why there is none. */
+function wholeOf(old: SketchData, c: SketchChange): Pick<SketchData, 'proofs' | 'no_proofs'> {
+  if (c.proofs?.length) return { proofs: c.proofs };
+  if (c.noProofs?.trim()) return { no_proofs: c.noProofs.trim() };
+  return {
+    ...(old.proofs ? { proofs: old.proofs } : {}),
+    ...(old.no_proofs ? { no_proofs: old.no_proofs } : {}),
+  };
+}
+
 /** The sketch after a change. What joined a removed slot to its neighbours goes with it. */
 export function changed(old: SketchData, c: SketchChange): SketchData {
   const gone = new Set(c.removeSlots ?? []);
@@ -198,6 +221,7 @@ export function changed(old: SketchData, c: SketchChange): SketchData {
     title: c.title?.trim() || old.title,
     description: c.description ?? old.description,
     limits: c.limits ?? old.limits,
+    ...wholeOf(old, c),
     slots: merged(
       old.slots.filter((s) => !gone.has(s.id)),
       c.slots ?? [],
@@ -223,6 +247,24 @@ const ordered = (v: unknown): unknown =>
 const same = (a: unknown, b: unknown): boolean =>
   JSON.stringify(ordered(a)) === JSON.stringify(ordered(b));
 const pairOf = (i: SketchItem) => (Array.isArray(i.between) ? i.between.map(String) : []);
+
+/**
+ * The sketch as far as anything reckoned about the whole can depend on it, and its mark: who builds
+ * what, what it is called and what it has to prove change nothing. `masses`: of the parts that are
+ * real by now, in place of the most their slots may weigh.
+ */
+export function numbersOf(d: SketchData, masses: Record<string, number> = {}) {
+  const slots = d.slots.map((s) => ({
+    ...without(s, 'builder', 'job', 'proofs', 'fit_only', 'name'),
+    ...(s.id in masses ? { mass_g: masses[s.id] } : {}),
+  }));
+  const joints = d.interfaces.map((i) => without(i, 'name', 'note'));
+  const data = { title: d.title, limits: d.limits, slots, interfaces: joints };
+  const mark = createHash('sha256')
+    .update(JSON.stringify(ordered([slots, joints])))
+    .digest('hex');
+  return { data, mark };
+}
 
 /** The slots a change touches, and those that share an interface with one: they have to know. */
 export function affected(
@@ -281,6 +323,9 @@ export function bigChange(
   if (Math.abs(m - was) > 0.05 * was)
     out.push(`it may weigh ${(m / 1000).toFixed(2)} kg instead of ${(was / 1000).toFixed(2)}`);
   if (!same(approved.data.limits, now.data.limits)) out.push('its limits changed');
+  const whole = (d: SketchData) => [d.proofs ?? null, d.no_proofs ?? null];
+  if (!same(whole(approved.data), whole(now.data)))
+    out.push('another checklist for the whole of it');
   // The person approved what every part has to prove: nobody loosens that behind their back.
   const lists = approved.data.slots.filter((s) => {
     const next = now.data.slots.find((x) => x.id === s.id);
@@ -334,6 +379,9 @@ const ofPart = (r: PartRow): SlotPart => ({
   sketchVersion: r.sketch_version,
   inPlace: r.in_place ?? r.status === 'fitted',
 });
+const UNPROVEN =
+  'The sketch as it stands now is not proven as a whole: run what it has to prove on this version (provebench with sketch: true, both methods from SKETCH), then prove_sketch.';
+
 /** Slots somebody builds: those that others are inside of are not. */
 export const builtSlots = (d: SketchData): SketchItem[] => {
   const divided = new Set(d.slots.map((s) => s.in).filter(Boolean));
@@ -423,6 +471,8 @@ function asksAnew(old: SketchData, now: SketchData, slot: string): string {
   if (!a) return '';
   if (!same(a.proofs ?? null, b.proofs ?? null)) return 'it has another checklist now.';
   if (!same(a.material ?? null, b.material ?? null)) return 'it is of another material now.';
+  // The old part may well lie inside the new space, and still be the fin that was too small.
+  if (!same(a.shape ?? null, b.shape ?? null)) return 'its slot has another shape now.';
   const loads = (d: SketchData) =>
     d.interfaces.filter((i) => pairOf(i).includes(slot)).map((i) => [i.id, i.carries ?? null]);
   if (!same(loads(old), loads(now))) return 'what its interfaces carry changed.';
@@ -456,7 +506,86 @@ export class SketchBoard {
       'SELECT * FROM sketches WHERE chat_id = $1 ORDER BY version DESC LIMIT 1',
       [chatId],
     );
-    return rows[0] ? ofRow(rows[0]) : null;
+    if (!rows[0]) return null;
+    const s = ofRow(rows[0]);
+    return s.data.proofs?.length ? { ...s, proven: await this.holds(chatId, s.data) } : s;
+  }
+
+  /** The masses of the parts that are real by now, for one piece each. */
+  private async masses(chatId: string): Promise<Record<string, number>> {
+    const out: Record<string, number> = {};
+    for (const p of (await this.parts(chatId)).values()) {
+      const f = p.inPlace ? await this.fitted(chatId, p.slot) : null;
+      if (f && f.massG > 0) out[p.slot] = f.massG;
+    }
+    return out;
+  }
+
+  /** The newest sketch as numbers for the bench, with the masses of what is real already. */
+  async numbers(chatId: string) {
+    const s = await this.latest(chatId);
+    if (!s) return null;
+    const now = numbersOf(s.data, await this.masses(chatId));
+    return {
+      version: s.version,
+      form: `sketch:${numbersOf(s.data).mark}`,
+      key: `weighed:${now.mark}`,
+      data: now.data,
+    };
+  }
+
+  /**
+   * Whether the whole is proven as it stands: the newest answer to its checklist passed, for these
+   * very shapes, places and highest masses. `weighed`: with the real masses of its parts, too.
+   */
+  private async holds(chatId: string, d: SketchData, weighed = false): Promise<boolean> {
+    if (!d.proofs?.length) return true;
+    const { rows } = await this.deps.pool.query<{ ok: boolean; checks: PartCheck[] }>(
+      `SELECT ok, checks FROM sketch_proofs WHERE chat_id = $1 AND ${weighed ? 'key' : 'form'} = $2
+        ORDER BY id DESC LIMIT 1`,
+      [
+        chatId,
+        weighed
+          ? `weighed:${numbersOf(d, await this.masses(chatId)).mark}`
+          : `sketch:${numbersOf(d).mark}`,
+      ],
+    );
+    const said = rows[0];
+    return !!said?.ok && same(said.checks.map((c) => c.id).sort(), d.proofs.map(proofMark).sort());
+  }
+
+  /** The checklist of the whole against the runs somebody names for it. */
+  async prove(
+    chatId: string,
+    botId: string,
+    claims: Record<string, string>,
+    evidence: PartEvidence[],
+  ): Promise<{ error: string } | { version: number; checks: PartCheck[] }> {
+    return this.inTurn(chatId, async () => {
+      const s = await this.latest(chatId);
+      const now = await this.numbers(chatId);
+      if (!s || !now) return { error: 'There is no sketch in this room.' };
+      if (!s.data.proofs?.length)
+        return {
+          error: 'The sketch says nothing the whole has to prove (proofs in write_sketch).',
+        };
+      const checks = judgeProofs(s.data.proofs, claims, evidence, now.key, 'sketch');
+      const { proofs } = s.data;
+      await this.deps.pool.query(
+        `INSERT INTO sketch_proofs (chat_id, version, form, key, ok, checks, bot_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          chatId,
+          s.version,
+          now.form,
+          now.key,
+          checks.every((c) => c.ok),
+          JSON.stringify(checks.map((c, k) => ({ ...c, id: proofMark(proofs[k] as Proof) }))),
+          botId,
+        ],
+      );
+      return { version: s.version, checks };
+    });
   }
 
   /** The newest version the person approved. */
@@ -669,7 +798,8 @@ export class SketchBoard {
       if (!row) throw new Error('The sketch was not kept.');
       const back = status === 'approved' ? await this.settle(chatId) : [];
       await this.paint(chatId, 'drawn');
-      return { sketch: ofRow(row), big, back, ...affected(before, data) };
+      const proven = data.proofs?.length ? { proven: await this.holds(chatId, data) } : {};
+      return { sketch: { ...ofRow(row), ...proven }, big, back, ...affected(before, data) };
     } finally {
       if (!kept) await rm(dir, { recursive: true, force: true });
     }
@@ -705,6 +835,7 @@ export class SketchBoard {
         return {
           error: `Version ${s.version} of the sketch is not approved: ${STATUS[s.status]}.`,
         };
+      if (s.proven === false) return { error: `${UNPROVEN} No part goes in before that.` };
       const slot = builtSlots(s.data).find((x) => x.id === slotId);
       if (!slot) return { error: `"${slotId}" is not a slot somebody builds.` };
       const owner = typeof slot.builder === 'string' ? slot.builder : '';
@@ -825,6 +956,11 @@ export class SketchBoard {
         } else open.push(nameOf(s.data, slot.id));
       }
       if (open.length) return { error: `Not all of it is real yet: ${open.join(', ')}.` };
+      if (!(await this.holds(chatId, s.data, true)))
+        return {
+          error:
+            'Every part is real and weighed now, so what the whole has to prove is reckoned once more with their true masses: provebench with sketch: true, then prove_sketch.',
+        };
       const dir = join(this.deps.dir, chatId, 'package');
       await rm(dir, { recursive: true, force: true });
       await mkdir(dir, { recursive: true });
@@ -1064,6 +1200,26 @@ const RING = {
   description: 'n copies turned about the assembly’s Z axis: {n, start? (degrees), center? [x, y]}',
 };
 
+const PROOFS = {
+  type: 'array',
+  items: {
+    type: 'object',
+    properties: {
+      id: { type: 'string' },
+      what: { type: 'string', description: 'In the person’s words' },
+      field: { type: 'string', description: 'The value the run reports, e.g. burst_margin' },
+      min: { type: 'number' },
+      max: { type: 'number' },
+      target: { type: 'number' },
+      tolerance: { type: 'number' },
+      tolerancePercent: { type: 'number' },
+      equals: { type: 'string' },
+    },
+    required: ['id', 'what', 'field'],
+    additionalProperties: false,
+  },
+};
+
 const WRITE: ToolSpec = {
   name: 'write_sketch',
   description:
@@ -1078,6 +1234,16 @@ const WRITE: ToolSpec = {
         description: 'What the whole may not exceed',
         properties: { mass_g: { type: 'number' }, size_mm: VEC },
         additionalProperties: false,
+      },
+      proofs: {
+        ...PROOFS,
+        description:
+          'What the whole has to prove before anybody builds a part, because no single part can: that it flies straight, does not tip, floats, stays cool, has enough thrust, flies long enough. Each with the goal a professional would set, margin included. It is reckoned on the sketch itself (provebench with sketch: true, two methods) and handed in with prove_sketch, again after every change',
+      },
+      no_proofs: {
+        type: 'string',
+        description:
+          'Instead of proofs, only when nothing depends on the whole (a shelf bracket, a case): why each part’s own checklist is enough',
       },
       slots: item(
         'Slots to add or change',
@@ -1109,28 +1275,9 @@ const WRITE: ToolSpec = {
             description: 'For a mix or a bought part (a battery, a filled board): its mean density',
           },
           proofs: {
-            type: 'array',
+            ...PROOFS,
             description:
               'The checklist: everything the finished part has to prove in the lab before it goes in, chosen for this very part (a tank: holds its pressure with margin, buckling; an injector: flow, heat, pressure; a board: rules met, temperature, timing). Put the margin into the number. The person sees and approves it. Each is one value that a checked lab run made on the finished part reports: a field of structural_fem (safety_factor, max_displacement_mm …), of the task that made it (a board’s), or for anything else a name of your own, which the builder computes two ways on the bench from the part itself.',
-            items: {
-              type: 'object',
-              properties: {
-                id: { type: 'string' },
-                what: { type: 'string', description: 'In the person’s words' },
-                field: {
-                  type: 'string',
-                  description: 'The value the run reports, e.g. burst_margin',
-                },
-                min: { type: 'number' },
-                max: { type: 'number' },
-                target: { type: 'number' },
-                tolerance: { type: 'number' },
-                tolerancePercent: { type: 'number' },
-                equals: { type: 'string' },
-              },
-              required: ['id', 'what', 'field'],
-              additionalProperties: false,
-            },
           },
           fit_only: {
             type: 'string',
@@ -1269,6 +1416,31 @@ const SUBMIT: ToolSpec = {
   },
 };
 
+const PROVE: ToolSpec = {
+  name: 'prove_sketch',
+  description:
+    'Proves what the sketch as a whole has to prove, before anybody builds: names the lab run for each point of its checklist. A run counts when it was made on this very version of the sketch: provebench with sketch: true, where both methods take shapes, places and masses from SKETCH (bench.twice("stability_cal", …, min=1.3) then reports stability_cal). Reality reads its own checked results and changes the sketch a little to see the number move. After a change of the sketch it has to be run again.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      proofs: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: 'Id on the checklist of the whole' },
+            task: { type: 'string', description: 'Id of the lab task that reports it' },
+          },
+          required: ['id', 'task'],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ['proofs'],
+    additionalProperties: false,
+  },
+};
+
 const PACKAGE: ToolSpec = {
   name: 'build_package',
   description:
@@ -1278,10 +1450,15 @@ const PACKAGE: ToolSpec = {
 
 /** The lead writes, everybody reads, and whoever builds asks and hands in. */
 export const sketchTools = (lead: boolean, has: boolean): ToolSpec[] =>
-  lead ? [WRITE, ...(has ? [PROPOSE, READ, SUBMIT, PACKAGE] : [])] : has ? [READ, ASK, SUBMIT] : [];
+  lead
+    ? [WRITE, ...(has ? [PROVE, PROPOSE, READ, SUBMIT, PACKAGE] : [])]
+    : has
+      ? [READ, ASK, PROVE, SUBMIT]
+      : [];
 
 export const SKETCH_PRESENCE: Record<string, ['working' | 'reading', string]> = {
   write_sketch: ['working', 'draws the sketch'],
+  prove_sketch: ['working', 'proves the sketch as a whole'],
   propose_sketch: ['working', 'shows you the sketch'],
   read_sketch: ['reading', 'reads the sketch'],
   ask_sketch_change: ['working', 'asks for a change to the sketch'],
@@ -1332,6 +1509,10 @@ function standing(p: SlotPart | undefined): string {
 const line = (d: SketchData, s: SketchItem) =>
   `- ${s.id}: ${nameOf(d, s.id)}${s.in ? `, in ${String(s.in)}` : ''}${typeof s.max_mass_g === 'number' ? `, at most ${kg(s.max_mass_g)}` : ''}, built by ${typeof s.builder === 'string' && s.builder ? s.builder : 'nobody yet'}`;
 
+/** What the whole has to prove, and whether it does as it stands. */
+const wholeLine = (s: SketchVersion): string =>
+  `The whole has to prove: ${(s.data.proofs ?? []).map((p) => `${p.what} (${p.id}: ${p.field} ${goalOf(p)})`).join('; ')}. ${s.proven ? 'Proven for this version.' : UNPROVEN}`;
+
 /** The sketch in a teammate's prompt: where it stands, and the profile of what it builds. */
 export function sketchPrompt(
   s: SketchVersion,
@@ -1351,7 +1532,7 @@ ${s.summary.slots} slots, ${s.summary.interfaces} interfaces, at most ${kg(s.sum
           .map((f) => `${f.title} (${f.detail})`)
           .join('; ')}`
       : ''
-  }${
+  }${s.data.proofs?.length ? `\n${wholeLine(s)}` : ''}${
     bot.isMain
       ? '\nYou alone change it (write_sketch). When a teammate asks for a change, judge it by what it does to the neighbours.'
       : `\nYour parts go into slots of this sketch. Stay inside your slot's space and mass and keep its interfaces exactly; what you cannot keep, ask for with ask_sketch_change. A part goes in only when it is finished: every proof on its checklist passed in the lab for this very shape, and it fits. Then submit_part.${
@@ -1404,6 +1585,23 @@ export const sentBackText = (back: SentBack[]): string =>
 const strings = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
 
+/** {proof id: run id} as the model named them. */
+const claimsOf = (v: unknown): Record<string, string> =>
+  Object.fromEntries(
+    (Array.isArray(v) ? (v as Json[]) : []).map((p) => [
+      String(p?.id ?? ''),
+      String(p?.task ?? ''),
+    ]),
+  );
+
+/** What is still open about the whole of a sketch before anybody may build to it; else ''. */
+const wholeOpen = (s: SketchVersion): string =>
+  !hasList({ proofs: s.data.proofs, fit_only: s.data.no_proofs })
+    ? 'Say what the whole has to prove (proofs of the sketch itself: flies straight, does not tip, thrust, flight time …), or no_proofs with the reason. It cannot be proposed without.'
+    : s.data.proofs?.length && !s.proven
+      ? UNPROVEN
+      : '';
+
 /** Items as the model sent them; the reason when one has no usable id. */
 function items(v: unknown, what: string): SketchItem[] | string {
   if (v === undefined || v === null) return [];
@@ -1443,6 +1641,8 @@ export async function sketchTool(
         if (typeof p === 'string') return no(`The checklist of ${x.id}: ${p}`);
       }
       if (typeof joints === 'string') return no(joints);
+      const whole = proofsOf({ proofs: input.proofs ?? undefined });
+      if (typeof whole === 'string') return no(`What the whole has to prove: ${whole}`);
       const got = await board.write(
         chatId,
         bot.id,
@@ -1453,6 +1653,10 @@ export async function sketchTool(
             : {}),
           ...(input.limits && typeof input.limits === 'object'
             ? { limits: input.limits as SketchData['limits'] }
+            : {}),
+          ...(whole.length ? { proofs: whole } : {}),
+          ...(typeof input.no_proofs === 'string'
+            ? { noProofs: input.no_proofs.slice(0, 400) }
             : {}),
           slots,
           interfaces: joints,
@@ -1494,6 +1698,7 @@ export async function sketchTool(
               ]
             : []),
           ...(got.back.length ? [sentBackText(got.back)] : []),
+          ...(sum.checks_failed ? [] : [wholeOpen(s)].filter(Boolean)),
           sum.checks_failed
             ? 'Correct what fails, then propose it.'
             : s.status === 'approved'
@@ -1502,6 +1707,25 @@ export async function sketchTool(
         ].join('\n'),
         ...(told.length && s.status === 'approved' ? { handoff: told.map((b) => b.id) } : {}),
       };
+    }
+
+    case 'prove_sketch': {
+      const claims = claimsOf(input.proofs);
+      const got = await board.prove(
+        chatId,
+        bot.id,
+        claims,
+        await ctx.evidence(Object.values(claims)),
+      );
+      if ('error' in got) return no(got.error);
+      const ok = got.checks.every((c) => c.ok);
+      return ok
+        ? {
+            text: `Proven for version ${got.version}: ${got.checks.map((c) => `${c.title}: ${c.detail}`).join(' ')}`,
+          }
+        : no(
+            `Not proven, nobody builds to it yet.\n${reportText(got.checks)}\nWhere the number misses its goal, change the sketch (${bot.isMain ? 'write_sketch' : 'ask_sketch_change'}), not the goal, and run it again.`,
+          );
     }
 
     case 'propose_sketch': {
@@ -1518,6 +1742,8 @@ export async function sketchTool(
         return no(
           `Say first what each part has to prove before it goes in (proofs, or fit_only with the reason): ${open.map((x) => x.id).join(', ')}.`,
         );
+      const missing = wholeOpen(s);
+      if (missing) return no(missing);
       if (ctx.away) {
         await board.decide(chatId, s.version, true, true);
         const back = await board.settle(chatId);
@@ -1527,7 +1753,16 @@ export async function sketchTool(
         };
       }
       await board.propose(chatId, s.version);
-      await ctx.show(s, typeof input.note === 'string' ? input.note.slice(0, 800) : '');
+      const proven = (s.data.proofs ?? []).map((p) => `${p.what} (${goalOf(p)})`).join('; ');
+      await ctx.show(
+        s,
+        [
+          typeof input.note === 'string' ? input.note.slice(0, 800) : '',
+          proven ? `✓ ${proven}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+      );
       return {
         text: 'Shown. Wait for the person: they approve it or say what to change.',
         waiting: true,
@@ -1583,12 +1818,7 @@ export async function sketchTool(
           `The part could not be fetched: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
-      const claims = Object.fromEntries(
-        (Array.isArray(input.proofs) ? (input.proofs as Json[]) : []).map((p) => [
-          String(p?.id ?? ''),
-          String(p?.task ?? ''),
-        ]),
-      );
+      const claims = claimsOf(input.proofs);
       const slot = String(input.slot ?? '');
       const place = input.place == null ? null : PlaceShape.safeParse(input.place);
       if (place && !place.success)

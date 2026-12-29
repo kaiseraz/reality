@@ -5,11 +5,14 @@ PDF but gives no text of it, so a bot that opened one read an empty page.
   fetch <url> <name>            keeps the file in ~/library/pages, and the text of a PDF beside it
   look <path> <page> <region>   makes one picture of a page, a picture or a part of either
 
+  drawings <path> ...           the pages that give dimensions of something they do not show
+
 Each prints one line of JSON. What a document says is never run.
 """
 
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -131,8 +134,55 @@ def look(path, page, region):
     return {"picture": LOOK, "pages": pages, "width": im.width, "height": im.height}
 
 
+# What only stands on a drawing: a diameter, a scale. A page of text says neither beside its lines.
+DRAWN = re.compile(r"[Ø⌀∅]\s?\d|\b\d+\s?:\s?\d+\b")
+SMALL = 12  # points: an arrow head or a tick is no outline
+
+
+def shown(sheet):
+    """Whether a page shows a shape: one visible path with a width and a height, or lines that meet."""
+    ends = []
+    for d in sheet.get_drawings():
+        light = lambda c: c is None or min(c) > 0.97
+        if light(d.get("color") if "s" in d["type"] else None) and light(d.get("fill") if "f" in d["type"] else None):
+            continue
+        r = d["rect"]
+        if r.width > SMALL and r.height > SMALL:
+            return True
+        if max(r.width, r.height) > SMALL and "s" in d["type"]:
+            flat = r.width > r.height
+            for p in ((r.x0, r.y0), (r.x1, r.y1)):
+                if any(f != flat and abs(p[0] - x) + abs(p[1] - y) < 1.5 for x, y, f in ends):
+                    return True
+            ends += [(r.x0, r.y0, flat), (r.x1, r.y1, flat)]
+    return False
+
+
+def drawings(paths):
+    import fitz
+
+    out = {}
+    for path in paths:
+        path = os.path.expanduser(path)
+        if not os.path.exists(path):
+            continue
+        with fitz.open(path) as doc:
+            out[path] = [
+                i + 1
+                for i, sheet in enumerate(doc)
+                if i < 60
+                and DRAWN.search(sheet.get_text())
+                and len(sheet.get_drawings()) > 1
+                and not sheet.get_images()
+                and not shown(sheet)
+            ]
+    return {"empty": out}
+
+
 def main(argv):
     try:
+        if argv[0] == "drawings":
+            return drawings(argv[1:])
         if argv[0] == "fetch":
             return fetch(argv[1], argv[2])
         region = [float(x) for x in argv[3].split(",")] if argv[3] else None

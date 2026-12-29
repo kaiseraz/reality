@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  emptyDrawings,
   fetchCommand,
   fetchedText,
   lookCommand,
@@ -43,6 +44,20 @@ describe('documents a bot opens', () => {
     expect(t).toContain('The beginning only; the rest is in /p.txt');
     expect(stepResult<Looked>('a warning\n{"why":"no"}\n')).toEqual({ why: 'no' });
     expect(stepResult('Traceback')).toBeUndefined();
+  });
+
+  it('says which sheet has dimensions round nothing, and is silent when it cannot tell', async () => {
+    const ran: string[] = [];
+    const pc = (output: string) => ({
+      exec: async (_: string, command: string) => (ran.push(command), { output }),
+    });
+    const sheets = pc('{"empty": {"/p/plan.pdf": [2, 3], "/p/ok.pdf": []}}');
+    const said = await emptyDrawings(sheets, 'b', ['/p/plan.pdf', '/p/ok.pdf', '/p/parts.csv']);
+    expect(said).toContain('plan.pdf, page 2, 3: dimensions are there, but no outline');
+    expect(ran[0]).toMatch(/'drawings' '\/p\/plan\.pdf' '\/p\/ok\.pdf'$/);
+    expect(await emptyDrawings(pc('Traceback'), 'b', ['/p/plan.pdf'])).toBe('');
+    expect(await emptyDrawings(sheets, 'b', ['/p/parts.csv'])).toBe('');
+    expect(ran).toHaveLength(2);
   });
 
   /** A computer whose browser shows this and whose document step answers that. */

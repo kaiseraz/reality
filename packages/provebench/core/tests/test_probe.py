@@ -1,5 +1,6 @@
 """A number computed from a part moves with it; a typed one does not."""
 
+import json
 import os
 
 import pytest
@@ -74,3 +75,33 @@ def test_holes_get_wider_and_pins_and_rounded_corners_stay():
     assert radii == [1.515, 2.02, 3.0, 4.0]
     with pytest.raises(ValueError):
         _bored(Box(1, 1, 1))
+
+
+SKETCH = {"title": "Dart", "slots": [
+    {"id": "body", "shape": {"type": "cylinder", "d": 50, "h": 800, "bore": 48}, "max_mass_g": 400},
+    {"id": "tip", "shape": {"type": "cone", "d1": 50, "d2": 0, "h": 200}, "at": [0, 0, 800], "max_mass_g": 100},
+    {"id": "fin", "shape": {"type": "box", "size": [60, 3, 100]}, "at": [55, 0, 50], "ring": {"n": 3}, "max_mass_g": 20},
+], "interfaces": []}
+
+
+def test_a_sketch_in_numbers_and_what_is_reckoned_from_it(tmp_path):
+    from provebench.probe import probe_sketch, sketch_in
+
+    (tmp_path / "sketch.json").write_text(json.dumps(SKETCH), encoding="utf-8")
+    got = sketch_in(str(tmp_path))
+    assert got["mass_g"] == 560 and got["slots"]["fin"]["count"] == 3
+    z = (400 * 400 + 100 * 850 + 60 * got["slots"]["fin"]["centers"][0][2]) / 560
+    assert got["center"][2] == pytest.approx(z) and abs(got["center"][0]) < 1e-9
+    assert got["slots"]["tip"]["boxes"][0][1][2] == pytest.approx(1000)
+    s = tmp_path / "s.py"
+    s.write_text("""
+c = SKETCH["center"][2]
+bench.twice("cg", "Centre of mass", c, c, method_a="a", method_b="b")
+bench.twice("typed", "Stability", 1.45, 1.45, method_a="a", method_b="b")
+r = SKETCH["slots"]["body"]["shape"]["d"] / SKETCH["slots"]["fin"]["at"][0]
+bench.twice("ratio", "No unit", r, r, method_a="a", method_b="b")
+""", encoding="utf-8")
+    was = {"cg": {"a": got["center"][2], "b": got["center"][2]}, "typed": {"a": 1.45, "b": 1.45}, "ratio": {"a": 50 / 55, "b": 50 / 55}}
+    out = probe_sketch(str(s), str(tmp_path), was)
+    assert out["moved"] == ["cg", "ratio"] and out["still"] == ["typed"]
+    assert json.loads((tmp_path / "sketch.json").read_text(encoding="utf-8")) == SKETCH

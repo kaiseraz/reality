@@ -23,6 +23,20 @@ describe('a conversation kept warm while a tool runs', () => {
     expect(asked).toBe(1);
   });
 
+  it('does not ask after the computer slept: nothing is kept any more', async () => {
+    let asked = 0;
+    const cool = keepWarm(
+      async () => {
+        asked++;
+        return true;
+      },
+      Date.now() - 11 * 60_000,
+    );
+    await wait(50);
+    expect(asked).toBe(0);
+    cool();
+  });
+
   it('ends when it does not help, when it fails, and after a number of times', async () => {
     for (const [answer, times] of [
       [async () => false, 1],

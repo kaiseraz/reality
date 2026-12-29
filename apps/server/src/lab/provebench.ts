@@ -49,6 +49,17 @@ const PARAMS = z
       )
       .max(40)
       .optional(),
+    /** The room's sketch lies on the bench as numbers, for what is reckoned about the whole. */
+    sketch: z.boolean().default(false),
+    /** Filled in by run_simulation when `sketch` is true: the version as it stands now. */
+    _sketch: z
+      .object({
+        version: z.number().int(),
+        form: z.string(),
+        key: z.string(),
+        data: z.record(z.string(), z.unknown()),
+      })
+      .optional(),
     /** Who works at the bench, for the live feed: filled in with the bot's name. */
     who: z.string().max(80).optional(),
   })
@@ -63,6 +74,10 @@ os.makedirs(INPUTS, exist_ok=True)
 for f in P.get("_files") or []:
     with open(os.path.join(INPUTS, f["name"]), "w", encoding="utf-8") as out:
         out.write(f["text"])
+if P.get("_sketch"):
+    import json as _json
+    with open(os.path.join(INPUTS, "sketch.json"), "w", encoding="utf-8") as out:
+        _json.dump(P["_sketch"]["data"], out)
 
 bench = Bench(P["title"], P.get("description") or "")
 # The numbers the team computed, as the team sheet holds them: a dimension drawn with
@@ -79,12 +94,16 @@ def from_sheet(key, label, kind, refs, **kw):
     a = bench.annotate(label, kind, refs, claim=value, note=("from the team sheet: %s" % key), **kw)
     DRAWN.setdefault(key, []).append(a)
     return a
+SKETCH = None
+if P.get("_sketch"):
+    from provebench.probe import sketch_in
+    SKETCH = sketch_in(INPUTS)
 live = bench.live("/output", who=P.get("who") or "Bot")
 script = "/tmp/bench_script.py"
 with open(script, "w", encoding="utf-8") as f:
     f.write(P["script"])
 try:
-    runpy.run_path(script, init_globals={"bench": bench, "live": live, "INPUTS": INPUTS, "SHEET": SHEET, "from_sheet": from_sheet}, run_name="__provebench__")
+    runpy.run_path(script, init_globals={"bench": bench, "live": live, "INPUTS": INPUTS, "SHEET": SHEET, "from_sheet": from_sheet, "SKETCH": SKETCH}, run_name="__provebench__")
 except BaseException as e:
     live.fail("Stopped: %s" % e)
     raise
@@ -141,8 +160,10 @@ def probed(files, twice):
             put_back("/tmp/probe.json.keep", "/output")
         return failed
 LYING = lying(scene)
-TWICE = {n["id"]: n["values"] for n in bench.notes if n["ok"] and "values" in n}
-PROBED = probed(LYING, TWICE)
+# A number that missed its goal is still that number: whoever asks for it is told how far off it is.
+TWICE = {n["id"]: n["values"] for n in bench.notes if "values" in n and (n["ok"] or n["values"].get("sound"))}
+PROBED = probed(LYING + (["sketch.json"] if P.get("_sketch") else []), TWICE)
+GOALS = [n for n in bench.notes if n.get("values", {}).get("sound") is not None]
 rows_out = [[i.get("title", i["id"]), "passed" if i["ok"] else "failed", i.get("method", ""), i.get("detail", "")] for i in items]
 for r in sheet:
     rows_out.append(["Sheet: %s = %g %s" % (r["key"], r["value"], r["unit"]), "passed" if r["status"] == "matches" else "failed",
@@ -167,11 +188,15 @@ summary({
     "on_bench": LYING,
     "twice": {k: v["a"] for k, v in TWICE.items()},
     "from_file": PROBED,
+    "goals": len(GOALS),
+    "goals_missed": [n["title"] for n in GOALS if not n["ok"]][:20],
     "sheet": sheet,
     "sheet_matched": sum(r["status"] == "matches" for r in sheet),
     "sheet_off": [r["key"] for r in sheet if r["status"] != "matches"],
 })
 print("%s: %d parts, %d labels; checks %d passed, %d failed" % (bench.title, len(scene["parts"]), len(labels), s["passed"], s["failed"]))
+if TWICE and not GOALS:
+    print("  no goal was set: passed means computed right, not good enough. Give bench.twice min= or max=, what the number has to reach.")
 for r in sheet:
     if r["status"] != "matches":
         print("  sheet: %s = %g %s is %s in the drawing%s" % (r["key"], r["value"], r["unit"], r["status"], "" if r["measured"] is None else " (measured %g)" % r["measured"]))
@@ -185,7 +210,7 @@ export const PROVEBENCH_ENGINE: LabEngine = {
   domain: 'cad',
   title: 'Lab bench: build it and measure every number twice',
   description:
-    'The lab bench: write Python that fills `bench` (build123d on OpenCascade for solids) and write onto it the numbers you claim; the bench measures each one twice (on the exact B-rep, and again on the mesh by fitting, sharing no code) and shows the work live in 3D: with your computer on, in Provebench on your desktop (its icon opens it again), the bundle files landing in ~/workspace/lab/<bench>/ where FreeCAD can open the STEP; otherwise in a lab window beside the computers. A claim is green only when both measurements agree with it. Script globals: bench, live (live.say("what you do now"), live.preview("step done")), INPUTS (folder with the files you named), SHEET and from_sheet: name the team-sheet values the part is built to in sheet: ["body_diameter_mm", ...] and draw each with from_sheet(key, label, kind, refs) (bench.annotate with the sheet value as its claim, e.g. from_sheet("body_diameter_mm", "Body OD", "diameter", [face])); the check measures every one again on the mesh, so a drawing that is not the calculation, or a value never drawn, fails. Solids: from build123d import *; bench.add("name", solid, group="…", material="aluminium"); equal parts: make the solid once and add it again at every place, bench.add(f"rivet_{i}", Pos(x, y, z) * rivet, …), so a real product with thousands of screws and rivets stays quick, and every one is still checked in its place; bench.annotate("Bore", "diameter", [face], claim=18.0) with a face from bench.face("name", type="cylinder", near=[x,y,z], radius=9) (bench.faces("name") lists them); kinds: "diameter", "radius", "distance", "angle", "length" (with axis="x"), "volume", "mass", "count". Other numbers: bench.twice("id", "title", value_a, value_b, method_a="…", method_b="…", claim=0.925) with two methods that share no code; both must give the claim to the digits it is written with (within 0.5 %), so claim what you know (1.71, not 1.71183), or set rel=… yourself. material= takes any name (steel, aluminium, pla, petg, abs, …); one the table lacks needs density=<g/cm³> to have a mass. Parts must not overlap: put a left and a right version side by side with at=Pos(…). Ready kinds: from provebench.drawing import Drawing (production drawing from the 3D model, every dimension measured), from provebench.buildplan import BuildPlan (the build plan of an assembly as one PDF: cover, parts list, assembly steps in the order of bench.explode with item balloons, and a production drawing of every kind of part: BuildPlan(bench, title="…", number="RK-100").build(), after giving each part an explode direction and order; a part built step by step with from provebench.history import History (h.extrude(Plane.XY * Circle(r), 6, label="Blank"), h.extrude(sketch, -6, cut=True, label="Bore"), h.revolve(profile_face), h.add/cut/keep(solid); bench.add("id", h, ...)) gets sheets showing how it is made, each step checked; sub-assemblies nest with bench.group("engine", name="Engine", parent="aft", explode=(0, 0, -1), distance=200), and the plan then builds the deepest first and lists the product structure), from provebench import standard as S (ISO screws, nuts, washers, O-rings, flanges, bent tubes, valves, regulators, standoffs, eyebolts as named Histories; S.fasten(bench, "prefix", points, size="M5", length=16, grip=8, axes=[...]) bolts a whole pattern, every screw needing a real hole), from provebench.pcb import Board, qfn, passive, connector, crystal (multilayer board, placed, routed, checked twice, KiCad file), from provebench.flex import Flex, Stackup (flex circuit with bend zones, IPC-2223 radii, flat pattern, IDF and KiCad), and molecules, simulations, circuits (ngspice), optics, data, quantum circuits, orbits, assemblies and missions (provebench.molecule, sim, circuit, optics, data, quantum, orbit, assembly, mission). Experiments: from provebench.experiment import Experiment — a question, a guess, and the variants that answer it: exp = Experiment(bench, "id", question="…", hypothesis="…", expect="<the variant the guess names>", measures="bulk modulus", unit="GPa", best="max", field="materials", recipe="<this script>"); v = exp.variant("name", {params}); v.twice(a, b, method_a="…", method_b="…", model_a="<what the first number rests on: the theory, the dataset, the instrument>", model_b="…", err=<the error you can account for>) measures it two ways and widens the error range by how far the methods differ — two searches of one model are one method, and the bench says so; v.literature(value, err=…, source=provebench.evidence.source("<author, work>", year=2019, doi=/isbn=/url=/page=/table="…")) and v.measured([points], source=source("<the rig>", kind="measurement", instrument="…", when="2026-11-02")) hold it against what is published and what was measured — a source without a year and without something to look it up by is refused, and so is a measurement that does not say what measured it and when. Whole tables of references come out of real files: from provebench.evidence import table; exp.references_from(table("refs.csv")) reads one row per variant (variant,value,err,kind,source,year,page), digests the file onto the bench and refuses a row whose citation is prose; provebench.refs.shipped("fcc_metals_xray.csv") opens the cited tables that ship with the bench. exp.conclude() ranks them, judges the guess, and says of every variant whether it is known, disagrees with what is known, or is a candidate — a candidate only when it leads by more than the error ranges, both methods agree and rest on two different things, nothing was there to hold it against, and other variants of the same run did match their references. Nothing is ever called a discovery. A number out of another program is held apart from a number out of the world: v.computed_elsewhere(value, err=…, source={"cite": "…", "kind": "computation", "program": "…", "version": "…", "settings": "…"}) is refused without the program, its version and its settings, and a run held up only by another program is never called known. Ready-made experiments a person can start from the lab page live in provebench.recipes (SPECS declares each form, run_recipe runs values, never code); a recipe that declares solver: "gpaw" has the physics solved before the bench sees it — the lab runs the density-functional solver in its own image, offline, and hands over the lattice constant it computed on two grids, so the grid itself becomes the error range. libraries: ids from get_library, importable in the script. files: STEP, BREP or other text files on your computer (e.g. a part you drew in FreeCAD), copied into INPUTS: from build123d import import_step; part = import_step(INPUTS + "/part.step"). Reports parts, labels, checks passed and failed, and names every failed check. Not covered: whether the part is a good design or the board works on a bench; the bench checks that every number written is what the model has.',
+    'The lab bench: write Python that fills `bench` (build123d on OpenCascade for solids) and write onto it the numbers you claim; the bench measures each one twice (on the exact B-rep, and again on the mesh by fitting, sharing no code) and shows the work live in 3D: with your computer on, in Provebench on your desktop (its icon opens it again), the bundle files landing in ~/workspace/lab/<bench>/ where FreeCAD can open the STEP; otherwise in a lab window beside the computers. A claim is green only when both measurements agree with it. Script globals: bench, live (live.say("what you do now"), live.preview("step done")), INPUTS (folder with the files you named), SHEET and from_sheet: name the team-sheet values the part is built to in sheet: ["body_diameter_mm", ...] and draw each with from_sheet(key, label, kind, refs) (bench.annotate with the sheet value as its claim, e.g. from_sheet("body_diameter_mm", "Body OD", "diameter", [face])); the check measures every one again on the mesh, so a drawing that is not the calculation, or a value never drawn, fails. What is reckoned about the whole of the room’s sketch (does it fly straight, does it tip, does it float, does it heat up): sketch: true, and SKETCH holds it in numbers, SKETCH["slots"][id] with shape, at, count, mass_g, centers and boxes (one per copy), and SKETCH["mass_g"] and SKETCH["center"] of all of it, in mm and g; take every dimension and mass from there, because Reality runs the script again on the sketch a little changed, then hand it in with prove_sketch. Solids: from build123d import *; bench.add("name", solid, group="…", material="aluminium"); equal parts: make the solid once and add it again at every place, bench.add(f"rivet_{i}", Pos(x, y, z) * rivet, …), so a real product with thousands of screws and rivets stays quick, and every one is still checked in its place; bench.annotate("Bore", "diameter", [face], claim=18.0) with a face from bench.face("name", type="cylinder", near=[x,y,z], radius=9) (bench.faces("name") lists them); kinds: "diameter", "radius", "distance", "angle", "length" (with axis="x"), "volume", "mass", "count". Other numbers: bench.twice("id", "title", value_a, value_b, method_a="…", method_b="…", claim=0.925, min=0.9) with two methods that share no code; min= and max= are the goal the number has to reach, and without one a green check only says it was computed right; both must give the claim to the digits it is written with (within 0.5 %), so claim what you know (1.71, not 1.71183), or set rel=… yourself. material= takes any name (steel, aluminium, pla, petg, abs, …); one the table lacks needs density=<g/cm³> to have a mass. Parts must not overlap: put a left and a right version side by side with at=Pos(…). Ready kinds: from provebench.drawing import Drawing (production drawing from the 3D model, every dimension measured), from provebench.buildplan import BuildPlan (the build plan of an assembly as one PDF: cover, parts list, assembly steps in the order of bench.explode with item balloons, and a production drawing of every kind of part: BuildPlan(bench, title="…", number="RK-100").build(), after giving each part an explode direction and order; a part built step by step with from provebench.history import History (h.extrude(Plane.XY * Circle(r), 6, label="Blank"), h.extrude(sketch, -6, cut=True, label="Bore"), h.revolve(profile_face), h.add/cut/keep(solid); bench.add("id", h, ...)) gets sheets showing how it is made, each step checked; sub-assemblies nest with bench.group("engine", name="Engine", parent="aft", explode=(0, 0, -1), distance=200), and the plan then builds the deepest first and lists the product structure), from provebench import standard as S (ISO screws, nuts, washers, O-rings, flanges, bent tubes, valves, regulators, standoffs, eyebolts as named Histories; S.fasten(bench, "prefix", points, size="M5", length=16, grip=8, axes=[...]) bolts a whole pattern, every screw needing a real hole), from provebench.pcb import Board, qfn, passive, connector, crystal (multilayer board, placed, routed, checked twice, KiCad file), from provebench.flex import Flex, Stackup (flex circuit with bend zones, IPC-2223 radii, flat pattern, IDF and KiCad), and molecules, simulations, circuits (ngspice), optics, data, quantum circuits, orbits, assemblies and missions (provebench.molecule, sim, circuit, optics, data, quantum, orbit, assembly, mission). Experiments: from provebench.experiment import Experiment — a question, a guess, and the variants that answer it: exp = Experiment(bench, "id", question="…", hypothesis="…", expect="<the variant the guess names>", measures="bulk modulus", unit="GPa", best="max", field="materials", recipe="<this script>"); v = exp.variant("name", {params}); v.twice(a, b, method_a="…", method_b="…", model_a="<what the first number rests on: the theory, the dataset, the instrument>", model_b="…", err=<the error you can account for>) measures it two ways and widens the error range by how far the methods differ — two searches of one model are one method, and the bench says so; v.literature(value, err=…, source=provebench.evidence.source("<author, work>", year=2019, doi=/isbn=/url=/page=/table="…")) and v.measured([points], source=source("<the rig>", kind="measurement", instrument="…", when="2026-11-02")) hold it against what is published and what was measured — a source without a year and without something to look it up by is refused, and so is a measurement that does not say what measured it and when. Whole tables of references come out of real files: from provebench.evidence import table; exp.references_from(table("refs.csv")) reads one row per variant (variant,value,err,kind,source,year,page), digests the file onto the bench and refuses a row whose citation is prose; provebench.refs.shipped("fcc_metals_xray.csv") opens the cited tables that ship with the bench. exp.conclude() ranks them, judges the guess, and says of every variant whether it is known, disagrees with what is known, or is a candidate — a candidate only when it leads by more than the error ranges, both methods agree and rest on two different things, nothing was there to hold it against, and other variants of the same run did match their references. Nothing is ever called a discovery. A number out of another program is held apart from a number out of the world: v.computed_elsewhere(value, err=…, source={"cite": "…", "kind": "computation", "program": "…", "version": "…", "settings": "…"}) is refused without the program, its version and its settings, and a run held up only by another program is never called known. Ready-made experiments a person can start from the lab page live in provebench.recipes (SPECS declares each form, run_recipe runs values, never code); a recipe that declares solver: "gpaw" has the physics solved before the bench sees it — the lab runs the density-functional solver in its own image, offline, and hands over the lattice constant it computed on two grids, so the grid itself becomes the error range. libraries: ids from get_library, importable in the script. files: STEP, BREP or other text files on your computer (e.g. a part you drew in FreeCAD), copied into INPUTS: from build123d import import_step; part = import_step(INPUTS + "/part.step"). Reports parts, labels, checks passed and failed, and names every failed check. Not covered: whether the part is a good design or the board works on a bench; the bench checks that every number written is what the model has.',
   params: PARAMS as unknown as z.ZodType<Record<string, unknown>>,
   requires: [],
   check: 'provebench_verified',
@@ -263,8 +288,18 @@ else:
     items = {i["id"]: i for i in scene["checks"]["items"]}
     for key, value in (claim.get("twice") or {}).items():
         v = (items.get(key) or {}).get("values")
-        if not v or not items[key]["ok"] or v.get("a") != value:
+        if not v or not (items[key]["ok"] or v.get("sound")) or v.get("a") != value:
             mismatches.append({"problem": "a number computed twice", "key": key, "reported": value, "recomputed": (v or {}).get("a")})
+    # Computed right and still not good enough: a run that misses its own goal is no passed run.
+    for i in scene["checks"]["items"]:
+        v = i.get("values") or {}
+        if v.get("min") is None and v.get("max") is None:
+            continue
+        low = v.get("min") is not None and any(x < v["min"] - 1e-6 * (1 + abs(v["min"])) for x in (v["a"], v["b"]))
+        high = v.get("max") is not None and any(x > v["max"] + 1e-6 * (1 + abs(v["max"])) for x in (v["a"], v["b"]))
+        if low or high:
+            mismatches.append({"problem": "goal missed", "key": "%s is %.4g, needed %s" % (i.get("title", i["id"]), v["a"], " and ".join(
+                (["at least %.4g" % v["min"]] if v.get("min") is not None else []) + (["at most %.4g" % v["max"]] if v.get("max") is not None else [])))})
     failed = [i.get("title", i["id"]) for i in scene["checks"]["items"] if not i["ok"]]
     verdict(not mismatches, s["passed"] + s["failed"], 0.0, mismatches + [{"failed_check": f} for f in failed[:5]],
             "Bundle measured again from its files: %d checks passed, %d failed%s%s%s" % (

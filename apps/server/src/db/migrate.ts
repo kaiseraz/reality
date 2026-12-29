@@ -1050,6 +1050,25 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
       ALTER TABLE chats ADD COLUMN free_since_usd numeric NOT NULL DEFAULT 0;
     `,
   },
+  {
+    // What was proven about a sketch as a whole (it flies straight, it does not tip). form: the
+    // sketch it was reckoned on; key: the same with the masses of the real parts in it by then.
+    id: '0049_sketch_proofs',
+    sql: `
+      CREATE TABLE sketch_proofs (
+        id         bigserial PRIMARY KEY,
+        chat_id    text NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+        version    integer NOT NULL,
+        form       text NOT NULL,
+        key        text NOT NULL,
+        ok         boolean NOT NULL,
+        checks     jsonb NOT NULL,
+        bot_id     text,
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX sketch_proofs_chat_idx ON sketch_proofs (chat_id, id);
+    `,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {

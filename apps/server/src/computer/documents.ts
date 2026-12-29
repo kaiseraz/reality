@@ -38,6 +38,27 @@ export function lookCommand(input: Record<string, unknown>): string {
   return run('look', path, String(page), part);
 }
 
+/**
+ * Drawings with dimensions and no shape: a plotting library that leaves an unfilled shape without
+ * its line writes a sheet of arrows and numbers round nothing, and says it went well. What is wrong
+ * with the PDFs among `paths`, in words for the bot; '' when nothing is, or it cannot be told.
+ */
+export async function emptyDrawings(
+  pc: {
+    exec: (botId: string, command: string, timeout: number) => Promise<{ output: string }>;
+  },
+  botId: string,
+  paths: string[],
+): Promise<string> {
+  const pdfs = paths.filter((p) => /\.pdf$/i.test(p)).slice(0, 10);
+  if (!pdfs.length) return '';
+  const out = await pc.exec(botId, run('drawings', ...pdfs), 60).catch(() => null);
+  const empty = stepResult<{ empty?: Record<string, number[]> }>(out?.output ?? '')?.empty ?? {};
+  const bad = Object.entries(empty).filter(([, pages]) => pages.length);
+  if (!bad.length) return '';
+  return `${bad.map(([p, pages]) => `${p.split('/').pop()}, page ${pages.join(', ')}`).join('; ')}: dimensions are there, but no outline of the part, so nobody can build from it. In matplotlib an unfilled patch (fc="none") has no line unless you give it one: ec="k". Draw it again and see every page with look_at before you hand it on.`;
+}
+
 /** A file name for an address, the same each time, so a page opened twice is kept once. */
 export function pageName(url: string): string {
   const u = new URL(url);

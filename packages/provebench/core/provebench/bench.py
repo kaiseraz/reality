@@ -136,7 +136,8 @@ class Bench:
         self.notes.append({"id": id, "title": title, "ok": bool(ok), "method": method, "detail": detail, "refs": refs or []})
 
     def twice(self, id: str, title: str, a: float, b: float, *, method_a: str, method_b: str, unit: str = "",
-              claim: float | str | None = None, rel: float | None = None, abs_tol: float = 1e-9, refs=None) -> float:
+              claim: float | str | None = None, rel: float | None = None, abs_tol: float = 1e-9, refs=None,
+              min: float | None = None, max: float | None = None) -> float:
         """
         A number computed twice, by two independent methods. It counts only when the two agree
         (within rel × the value, or abs_tol) and, if a claim is given, when the claim matches to
@@ -144,12 +145,20 @@ class Bench:
         Without a `rel` of its own the two must agree to 1e-6, or, when a claim is given, both must
         round to the claim as it is written and lie within 0.5 % of each other: 1.71183 and 1.71209
         both are the 1.712 that was claimed.
+        `min` and `max` are the goal: what the number has to be for the thing to work. Two methods
+        that agree only say that it was computed right; with a goal the check fails when it is missed.
         """
+        for bound in (min, max):
+            if bound is not None and (isinstance(bound, bool) or not isinstance(bound, (int, float)) or bound != bound):
+                raise ValueError(f'"{id}": min and max are numbers.')
+        if min is not None and max is not None and min > max:
+            raise ValueError(f'"{id}": min is greater than max.')
         if any(n["id"] == id for n in self.notes):
             raise ValueError(f'There is already a check "{id}".')
         a, b = float(a), float(b)
-        off, size = abs(a - b), max(abs(a), abs(b))
-        agree = off <= max(abs_tol, (1e-6 if rel is None else rel) * size)
+        off, size = abs(a - b), abs(a) if abs(a) > abs(b) else abs(b)
+        near = (1e-6 if rel is None else rel) * size
+        agree = off <= (near if near > abs_tol else abs_tol)
         if not agree and rel is None and claim is not None:
             tol = _claim_tolerance(claim)
             agree = off <= CLAIMED_REL * size and all(abs(float(claim) - x) <= tol for x in (a, b))
@@ -165,9 +174,21 @@ class Bench:
                 detail = f"Claimed {claim} {unit}, computed {_g(a)} {unit}. " + detail
             else:
                 detail = f"claim {claim} {unit} · " + detail
+        values = {"a": a, "b": b, "claim": None if claim is None else float(claim), "unit": unit}
+        if min is not None or max is not None:
+            # Up to the last digits of a float: 1.3 out of a sum is 1.3.
+            low = min is not None and any(x < min - 1e-6 * (1 + abs(min)) for x in (a, b))
+            high = max is not None and any(x > max + 1e-6 * (1 + abs(max)) for x in (a, b))
+            goal = " and ".join([*([f"at least {_g(min)}"] if min is not None else []), *([f"at most {_g(max)}"] if max is not None else [])])
+            goal = f"{goal} {unit}".strip()
+            values |= {"min": min, "max": max, "sound": bool(ok)}
+            if low or high:
+                ok = False
+                detail = f"Goal missed: {_g(a)} {unit}, needed {goal}. ".replace(" ,", ",") + detail
+            else:
+                detail = f"goal {goal} · " + detail
         self.notes.append({"id": id, "title": title, "ok": bool(ok), "method": f"{method_a}, and independently {method_b}",
-                           "detail": detail, "refs": refs or [],
-                           "values": {"a": a, "b": b, "claim": None if claim is None else float(claim), "unit": unit}})
+                           "detail": detail, "refs": refs or [], "values": values})
         return a
 
     def live(self, out_dir: str, who: str = "Bot"):

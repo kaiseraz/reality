@@ -193,16 +193,27 @@ const KEPT_FOR_QUICK = 2;
  * they share the cpus until each of them is out of time. So as many run as there are cpus for,
  * the rest wait their turn, and a run's time only counts from when it starts.
  */
+interface Place {
+  cpus: number;
+  mb: number;
+  quick: boolean;
+  go: () => void;
+}
+
 export class RunLine {
   private used = 0;
-  private readonly waiting: { cpus: number; quick: boolean; go: () => void }[] = [];
+  private usedMb = 0;
+  private readonly waiting: Place[] = [];
 
-  constructor(private cpus: number) {}
+  constructor(
+    private cpus: number,
+    private memoryMb = Infinity,
+  ) {}
 
-  /** The machine has another number of cpus than was thought. */
-  resize(cpus: number): void {
-    if (!(cpus > 0)) return;
-    this.cpus = cpus;
+  /** The machine has another number of cpus, or less memory for runs, than was thought. */
+  resize(cpus: number, memoryMb?: number): void {
+    if (cpus > 0) this.cpus = cpus;
+    if (memoryMb && memoryMb > 0) this.memoryMb = memoryMb;
     this.next();
   }
 
@@ -214,21 +225,27 @@ export class RunLine {
   }
 
   /** Waits for a place and returns how to give it back. `now`: it runs already, only count it. */
-  async take(cpus: number, opts: { quick?: boolean; now?: boolean } = {}): Promise<() => void> {
+  async take(
+    cpus: number,
+    opts: { quick?: boolean; now?: boolean; memoryMb?: number } = {},
+  ): Promise<() => void> {
     const quick = opts.quick ?? false;
-    if (!opts.now && (this.inLineBefore(quick) || !this.fits(cpus, quick))) {
+    const mb = opts.memoryMb ?? 0;
+    if (!opts.now && (this.inLineBefore(quick) || !this.fits(cpus, mb, quick))) {
       await new Promise<void>((go) => {
         const at = quick ? this.waiting.findIndex((w) => !w.quick) : -1;
-        this.waiting.splice(at < 0 ? this.waiting.length : at, 0, { cpus, quick, go });
+        this.waiting.splice(at < 0 ? this.waiting.length : at, 0, { cpus, mb, quick, go });
       });
     } else {
       this.used += cpus;
+      this.usedMb += mb;
     }
     let given = false;
     return () => {
       if (given) return;
       given = true;
       this.used -= cpus;
+      this.usedMb -= mb;
       this.next();
     };
   }
@@ -237,15 +254,18 @@ export class RunLine {
     return this.waiting.some((w) => w.quick || !quick);
   }
 
-  private fits(cpus: number, quick: boolean): boolean {
+  private fits(cpus: number, mb: number, quick: boolean): boolean {
     // Alone, anything may run: a run bigger than the machine would wait forever.
-    return this.used === 0 || this.used + cpus <= this.cpus - (quick ? 0 : KEPT_FOR_QUICK);
+    if (this.used === 0) return true;
+    if (!quick && this.usedMb + mb > this.memoryMb) return false;
+    return this.used + cpus <= this.cpus - (quick ? 0 : KEPT_FOR_QUICK);
   }
 
   private next(): void {
-    for (let w = this.waiting[0]; w && this.fits(w.cpus, w.quick); w = this.waiting[0]) {
+    for (let w = this.waiting[0]; w && this.fits(w.cpus, w.mb, w.quick); w = this.waiting[0]) {
       this.waiting.shift();
       this.used += w.cpus;
+      this.usedMb += w.mb;
       w.go();
     }
   }
@@ -428,8 +448,14 @@ export class DockerRunner {
     // This machine's own count to begin with: Docker may take seconds to answer, or have fewer.
     const line = new RunLine(cpus().length);
     this.line = line;
-    void exec(this.bin, ['info', '--format', '{{.NCPU}}'], { timeoutMs: 20_000 }).then(
-      (r) => line.resize(Number.parseInt(r.stdout, 10)),
+    void exec(this.bin, ['info', '--format', '{{.NCPU}} {{.MemTotal}}'], {
+      timeoutMs: 20_000,
+    }).then(
+      (r) => {
+        const [n, bytes] = r.stdout.trim().split(' ').map(Number);
+        // The bots' computers live in the same memory: this much of it is for runs.
+        line.resize(n ?? 0, ((bytes ?? 0) / 1024 ** 2) * 0.4);
+      },
       () => undefined,
     );
     return line;
@@ -473,7 +499,10 @@ export class DockerRunner {
     this.sweepNow();
     if (req.durable) return this.runDurable(req, req.durable);
     const limits = { ...DEFAULT_LIMITS, ...req.limits };
-    const leave = await this.runLine().take(limits.cpus, { quick: true });
+    const leave = await this.runLine().take(limits.cpus, {
+      quick: true,
+      memoryMb: limits.memoryMb / 2,
+    });
     try {
       const {
         runId,
@@ -562,7 +591,11 @@ export class DockerRunner {
       await exec(this.bin, ['rm', '-f', name]).catch(() => undefined);
       resumed = false;
     }
-    const leave = await this.runLine().take(limits.cpus, { now: resumed });
+    // Few runs use all they may: half of it is what one is counted with.
+    const leave = await this.runLine().take(limits.cpus, {
+      now: resumed,
+      memoryMb: limits.memoryMb / 2,
+    });
     try {
       if (!resumed) {
         // It waited its turn: the same run may have been started by another process meanwhile.

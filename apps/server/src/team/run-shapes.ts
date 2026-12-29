@@ -32,7 +32,7 @@ export interface RunFacts {
    * What the bench computed twice with a given part on it, for each part: values that moved when
    * the part was made a little different, and those that stayed, so were never computed from it.
    */
-  measured: { shape: string; values: Record<string, number>; typed: Record<string, string> }[];
+  measured: { shapes: string[]; values: Record<string, number>; typed: Record<string, string> }[];
 }
 
 export async function runFacts(
@@ -61,12 +61,17 @@ export async function runFacts(
       from_file?: Record<string, { moved?: string[]; still?: string[]; why?: string }>;
     }[];
     const lay = new Set(said.flatMap((s) => (Array.isArray(s.on_bench) ? s.on_bench : [])));
-    for (const f of (params._files ?? []) as { name: string; text: string }[]) {
-      if (!lay.has(f.name) || !isStepText(f.text)) continue;
+    const sketch = params._sketch as { form: string; key: string } | undefined;
+    const given = ((params._files ?? []) as { name: string; text: string }[]).flatMap((f) => {
+      if (!lay.has(f.name) || !isStepText(f.text)) return [];
       const shape = shapeKey(f.text);
       shapes.add(shape);
+      return [{ name: f.name, shapes: [shape] }];
+    });
+    if (sketch) given.push({ name: 'sketch.json', shapes: [sketch.form, sketch.key] });
+    for (const f of given) {
       const m = {
-        shape,
+        shapes: f.shapes,
         values: {} as Record<string, number>,
         typed: {} as Record<string, string>,
       };

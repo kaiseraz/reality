@@ -7,6 +7,8 @@
 
 /** Before the five minutes are over; they count from the start of a request. */
 const EVERY_MS = 4 * 60_000;
+/** So long the provider keeps it. */
+const KEPT_MS = 5 * 60_000;
 /** After about 50 minutes: by then the asking comes near to what it saves. */
 const MOST = 12;
 
@@ -26,6 +28,8 @@ export function keepWarm(
     timer = setTimeout(
       () => {
         const at = Date.now();
+        // The computer slept: what was kept is gone, and asking would pay for all of it anew.
+        if (at - from > Math.max(KEPT_MS, everyMs)) return;
         void ask()
           .catch(() => false)
           .then((helps) => {

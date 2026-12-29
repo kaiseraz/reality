@@ -15,6 +15,8 @@ describe('computers on one machine', () => {
     expect(maxComputers(8 * 1024 ** 3)).toBe(2);
     expect(maxComputers(15.8 * 1024 ** 3)).toBe(6);
     expect(maxComputers(32 * 1024 ** 3)).toBe(16);
+    // Docker on Windows has only half of it.
+    expect(maxComputers(15.8 * 1024 ** 3, 7.67 * 1024 ** 3)).toBe(4);
   });
 });
 

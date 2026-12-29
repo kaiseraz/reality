@@ -138,3 +138,21 @@ def test_bundles_follow_the_published_schema(tmp_path):
     b.annotate("Width", "length", "plate", axis="x")
     b.rule("Hole at least 6", "diameter", b.face("plate", "cylinder", near=(4, 0, 2)), min=6)
     jsonschema.validate(b.save(str(tmp_path)), schema)
+
+
+def test_a_number_computed_right_still_fails_when_it_misses_its_goal():
+    from provebench.bench import Bench
+
+    b = Bench("goals")
+    say = {"method_a": "a", "method_b": "b"}
+    b.twice("low", "Stability", 0.018, 0.018, min=1.3, unit="cal", **say)
+    b.twice("good", "Stability", 1.62, 1.62, min=1.3, max=2.5, **say)
+    b.twice("edge", "Edge", 0.1 + 0.2, 0.3, max=0.3, **say)
+    b.twice("none", "No goal", 0.018, 0.018, **say)
+    b.twice("apart", "Two answers", 1.0, 2.0, min=0, **say)
+    ok = {n["id"]: n["ok"] for n in b.notes}
+    assert ok == {"low": False, "good": True, "edge": True, "none": True, "apart": False}
+    assert b.notes[0]["detail"].startswith("Goal missed: 0.018 cal, needed at least 1.3 cal.")
+    assert [n["values"].get("sound") for n in b.notes] == [True, True, True, None, False]
+    with pytest.raises(ValueError):
+        b.twice("x", "x", 1, 1, min=3, max=2, **say)

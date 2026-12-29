@@ -78,7 +78,9 @@ import {
   stepResult,
   type Fetched,
   type Looked,
+  emptyDrawings,
 } from '../computer/documents.ts';
+import type { SketchBoard } from '../team/sketch.ts';
 import type { TeamSheet } from '../team/sheet.ts';
 import type { ToolSpec } from './model.ts';
 import type { Chat, ChatStore } from './store.ts';
@@ -1227,6 +1229,8 @@ export interface ToolDeps extends AttachDeps {
   teamMemory?: TeamMemory;
   /** The room's team sheet: the numbers a bench run draws to. */
   sheet?: TeamSheet;
+  /** The room's sketch: what a bench run reckons about the whole. */
+  sketches?: Pick<SketchBoard, 'numbers'>;
   /** Where a bot's lessons are kept across its jobs. */
   bots?: BotService;
   /** Chip rule packs bots write from datasheets for the electrical check. */
@@ -2302,6 +2306,8 @@ ${ending(out.output) || '(no output)'}${blocked}`,
         if (name === 'share_file') {
           if (!deps.files) return { text: 'Files cannot be stored here.', isError: true };
           const path = str(input.path, 500);
+          const empty = await emptyDrawings(pc, bot.id, [path]);
+          if (empty) return { text: `Not shared. ${empty}`, isError: true };
           const data = await pc.readBytes(bot.id, path, 25 * 1024 * 1024);
           const fileName = (path.split('/').pop() ?? 'file').replace(/[^\w.() -]+/g, '_') || 'file';
           const tmp = await mkdtemp(join(tmpdir(), 'reality-share-'));
@@ -3051,6 +3057,12 @@ export async function benchInputs(
   const p: Record<string, unknown> = { ...(raw as Record<string, unknown>), who: bot.name };
   delete p._files;
   delete p._sheet;
+  delete p._sketch;
+  if (p.sketch === true || p.sketch === 'true') {
+    const now = chatId ? await deps.sketches?.numbers(chatId) : null;
+    if (!now) return 'There is no sketch in this chat: leave sketch out.';
+    p._sketch = now;
+  }
   const keys = Array.isArray(p.sheet) ? p.sheet.map(String) : [];
   if (keys.length > 0) {
     if (!deps.sheet || !chatId) return 'There is no team sheet in this chat: leave sheet out.';
@@ -3081,6 +3093,8 @@ export async function benchInputs(
         .replace(/[^A-Za-z0-9._+-]/g, '_')
         .replace(/^[._+-]+/, '');
       if (!name) return `${path} is not a file name.`;
+      if (name === 'sketch.json' && p._sketch)
+        return 'sketch.json is the room’s sketch on this bench: rename your file.';
       if (files.some((f) => f.name === name)) return `Two files are named ${name}: rename one.`;
       const text = await deps.computers
         .readFile(bot.id, path.replace(/^~\//, '/home/gem/'))

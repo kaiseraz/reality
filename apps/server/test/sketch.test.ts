@@ -59,6 +59,7 @@ const DATA: SketchData = {
   title: 'Rocket',
   description: '',
   limits: {},
+  no_proofs: 'nothing about the whole matters here',
   slots: [
     { id: 'tank', name: 'Tank', h: 500, max_mass_g: 2000, builder: 'Ada', proofs: [BURST] },
     { id: 'engine', name: 'Engine', h: 200, max_mass_g: 1500, builder: 'Ben', ...FIT },
@@ -308,6 +309,7 @@ describe('a sketch and its changes (pure)', () => {
     expect(sketchTools(false, true).map((t) => t.name)).toEqual([
       'read_sketch',
       'ask_sketch_change',
+      'prove_sketch',
       'submit_part',
     ]);
     expect(sketchTools(false, false)).toEqual([]);
@@ -793,5 +795,84 @@ describe('the sketch of a room (database)', () => {
     const out = await sketchTool(board, lead, 'propose_sketch', { note: 'x' });
     expect(out?.isError).toBe(true);
     expect(out?.text).toContain('eye');
+  });
+
+  it('is not built to before the whole is proven, on this version and with the real masses', async () => {
+    const lead = { ...ctx('Reality'), away: true };
+    const flies = { id: 'flies', what: 'flies straight', field: 'stability_cal', min: 1.3 };
+    const drawn = await sketchTool(board, lead, 'write_sketch', {
+      slots: [{ id: 'eye', fit_only: 'carries nothing at all' }],
+      proofs: [flies],
+      why: 'has to fly straight',
+    });
+    expect(drawn?.text).toContain('not proven as a whole');
+    expect((await sketchTool(board, lead, 'propose_sketch', { note: 'x' }))?.isError).toBe(true);
+
+    let run: { form: string; key: string };
+    let cal = 0.018;
+    const prove = async (bot = 'Reality') =>
+      sketchTool(
+        board,
+        {
+          ...ctx(bot),
+          evidence: async () => [
+            {
+              id: 'P1',
+              stepId: 'ffffffff/part',
+              values: { stability_cal: cal },
+              shapes: [run.form, run.key],
+            },
+          ],
+        },
+        'prove_sketch',
+        { proofs: [{ id: 'flies', task: 'ffffffff' }] },
+      );
+    run = (await board.numbers(chatId))!;
+    // Reckoned right, and still an unstable rocket.
+    expect((await prove())?.text).toContain('stability_cal is 0.018, needed ≥ 1.3');
+    expect((await sketchTool(board, lead, 'propose_sketch', { note: 'x' }))?.isError).toBe(true);
+    cal = 1.6;
+    expect((await prove())?.isError).toBeUndefined();
+    expect((await sketchTool(board, lead, 'propose_sketch', { note: 'x' }))?.isError).toBe(
+      undefined,
+    );
+    expect((await state()).status).toBe('approved');
+
+    // Another word for a part changes nothing; another fin does, whatever the old run said.
+    await sketchTool(board, lead, 'write_sketch', {
+      slots: [{ id: 'eye', name: 'Line eye' }],
+      why: 'name',
+    });
+    expect((await board.latest(chatId))?.proven).toBe(true);
+    await sketchTool(board, lead, 'write_sketch', {
+      slots: [{ id: 'fin', max_mass_g: 441 }],
+      why: 'heavier fin',
+    });
+    expect((await state()).status).toBe('approved');
+    const eye = () =>
+      sketchTool(board, ctx('Reality'), 'submit_part', { slot: 'eye', file: 'eye v1', proofs: [] });
+    expect((await eye())?.text).toContain('not proven as a whole');
+    expect((await prove())?.text).toContain('another version of the sketch');
+    run = (await board.numbers(chatId))!;
+    expect((await prove('Ada'))?.isError).toBeUndefined();
+    expect((await eye())?.isError).toBeUndefined();
+
+    // All real: the true masses count before the plan is handed over.
+    expect(((await board.package(chatId)) as { error: string }).error).toContain('true masses');
+    run = (await board.numbers(chatId))!;
+    await prove();
+    expect(await board.package(chatId)).toMatchObject({ sheets: 9 });
+  });
+
+  it('takes a part out whose slot has another shape now, though it would still lie inside', async () => {
+    const lead = { ...ctx('Reality'), away: true };
+    const told: string[] = [];
+    await sketchTool(board, { ...lead, tell: async (t) => void told.push(t) }, 'write_sketch', {
+      slots: [{ id: 'fin', shape: { type: 'box', size: [90, 5, 140] } }],
+      why: 'wider fins',
+    });
+    expect(told[0]).toContain(
+      'The real Fin came out of the sketch again: its slot has another shape',
+    );
   });
 });

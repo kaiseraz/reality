@@ -66,4 +66,21 @@ describe('the line in front of the lab', () => {
     found();
     expect(line.running).toBe(0);
   });
+
+  it('starts no more strength runs than the memory holds', async () => {
+    const line = new RunLine(8);
+    line.resize(8, 3100);
+    const got: number[] = [];
+    const leave: (() => void)[] = [];
+    for (let i = 0; i < 4; i++)
+      void line.take(1, { memoryMb: 1536 }).then((l) => {
+        got.push(i);
+        leave.push(l);
+      });
+    await settle();
+    expect(got).toEqual([0, 1]);
+    leave[0]?.();
+    await settle();
+    expect(got).toEqual([0, 1, 2]);
+  });
 });

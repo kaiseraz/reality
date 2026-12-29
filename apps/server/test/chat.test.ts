@@ -318,6 +318,42 @@ describe('chats with bots', () => {
     expect(await ask('Build it.')).toBe('Built: one more study found.');
   });
 
+  it('goes on only when everything a bot asked at once is answered', async () => {
+    const ida = await newBot(app, 'Ida', 'lead');
+    model.script('Ida', [
+      tool('ask_user', { question: 'How high?' }),
+      tool('ask_user', { question: 'How wide?' }),
+      say('Two questions.'),
+      say('Now I know both.'),
+    ]);
+    const chat = (await app.inject({ url: `/api/bots/${ida.id}/chat` })).json<ChatState>();
+    await app.inject({
+      method: 'POST',
+      url: `/api/chats/${chat.id}/messages`,
+      payload: { text: 'Build me a shelf' },
+    });
+    await settle(runtime, chat.id);
+    const read = async () =>
+      (await app.inject({ url: `/api/chats/${chat.id}` })).json<ChatState>().messages;
+    const asked = (await read()).filter((m) => m.card?.kind === 'question');
+    expect(asked).toHaveLength(2);
+    const calls = () => model.calls.filter((c) => c.bot === 'Ida').length;
+    const before = calls();
+    const answer = async (id?: number) => {
+      await app.inject({
+        method: 'POST',
+        url: `/api/chats/${chat.id}/answers/${id}`,
+        payload: { answer: '80 cm' },
+      });
+      await settle(runtime, chat.id);
+    };
+    await answer(asked[0]?.id);
+    expect(calls()).toBe(before);
+    await answer(asked[1]?.id);
+    expect(calls()).toBe(before + 1);
+    expect((await read()).at(-1)?.text).toBe('Now I know both.');
+  });
+
   it('data questions run as verified Reality tasks and the bot reports the result', async () => {
     const ada = await newBot(app, 'Ada');
     model.script('Ada', [

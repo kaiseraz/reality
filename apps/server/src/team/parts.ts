@@ -34,6 +34,12 @@ const criterionOf = (p: Proof) =>
     Object.fromEntries(['field', ...FIELDS].flatMap((k) => (k in p ? [[k, p[k as 'field']]] : []))),
   );
 
+/** The goal of a proof as it is written: "≥ 1.3". */
+export const goalOf = (p: Proof): string => {
+  const c = criterionOf(p);
+  return c.success ? expectedText(c.data) : '';
+};
+
 /** The checklist of a slot, or what is wrong with it. */
 export function proofsOf(slot: Record<string, unknown>): Proof[] | string {
   if (slot.proofs === undefined) return [];
@@ -87,7 +93,10 @@ export function judgeProofs(
   claims: Record<string, string>,
   evidence: PartEvidence[],
   shape: string,
+  /** What was handed in: a part's file, or the sketch of the whole as it stands. */
+  of: 'part' | 'sketch' = 'part',
 ): PartCheck[] {
+  const whole = of === 'sketch';
   return proofs.map((p) => {
     const c = criterionOf(p);
     const base = { id: `proof_${p.id}`, title: p.what, ok: false };
@@ -111,9 +120,13 @@ export function judgeProofs(
       return {
         ...base,
         task,
-        detail: on.length
-          ? `Run ${task} was made on another shape than the one handed in. Run it on this file.`
-          : `Run ${task} never had a part in it, only numbers. Give the run this very file.`,
+        detail: whole
+          ? on.length
+            ? `Run ${task} was made on another version of the sketch. Run it again on this one.`
+            : `Run ${task} never had the sketch in it, only numbers. Run provebench with sketch: true and take them from SKETCH.`
+          : on.length
+            ? `Run ${task} was made on another shape than the one handed in. Run it on this file.`
+            : `Run ${task} never had a part in it, only numbers. Give the run this very file.`,
       };
     const own = runs.filter((e) => e.shapes.includes(shape));
     const got = checkCriterion(c.data, p.id, own);
@@ -123,8 +136,8 @@ export function judgeProofs(
         ...base,
         task,
         detail: typed
-          ? `Reality ran ${task} again with the part a little changed, to see ${p.field} move, and the script stopped (${typed}). Let it take every dimension from the file.`
-          : `Reality changed the part a little and ${p.field} in run ${task} stayed the same: it, or its second method, was typed in. Compute both from the file.`,
+          ? `Reality ran ${task} again with the ${of} a little changed, to see ${p.field} move, and the script stopped (${typed}). Let it take every dimension from ${whole ? 'SKETCH' : 'the file'}.`
+          : `Reality changed the ${of} a little and ${p.field} in run ${task} stayed the same: it, or its second method, was typed in. Compute both from ${whole ? 'SKETCH' : 'the file'}.`,
       };
     return {
       ...base,

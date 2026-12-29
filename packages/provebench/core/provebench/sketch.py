@@ -782,6 +782,39 @@ def build(sketch: dict, real: dict | None = None) -> Bench:
     return b
 
 
+def facts(sketch: dict) -> dict:
+    """
+    The sketch in numbers, for what is reckoned about the whole of it (does it fly straight, does it
+    tip, does it float): every slot that is built with its count, its mass (of the real part once
+    that is in, else the most it may weigh), where each copy has its centre of mass and its box, in
+    the frame of the whole, and the mass and centre of all of it. A slot's own mass is taken as
+    spread evenly over its space.
+    """
+    slots = sketch.get("slots") or []
+    divided = {s["in"] for s in slots if s.get("in")}
+    out, total, moment = {}, 0.0, np.zeros(3)
+    for s in slots:
+        if s["id"] in divided or s.get("shape") is None:
+            continue
+        where = f'Slot "{s["id"]}"'
+        solid, _ = _solid(s["shape"], where)
+        own = placement(s, where)
+        c = np.array([*solid.center(), 1.0])
+        places = [m @ own for m in _copies(s, where)]
+        centers = [(m @ c)[:3] for m in places]
+        boxes = [solid.moved(_location(m)).bounding_box() for m in places]
+        mass = float(s.get("mass_g") or s.get("max_mass_g") or 0.0)
+        for at in centers:
+            total += mass
+            moment += mass * at
+        out[s["id"]] = {**s, "count": len(places), "mass_g": mass, "volume_mm3": float(solid.volume),
+                        "centers": [[float(x) for x in at] for at in centers],
+                        "boxes": [[[*map(float, tuple(b.min))], [*map(float, tuple(b.max))]] for b in boxes]}
+    return {"title": sketch.get("title") or "", "limits": sketch.get("limits") or {}, "slots": out,
+            "interfaces": sketch.get("interfaces") or [], "mass_g": total,
+            "center": [float(x) for x in (moment / total if total else moment)]}
+
+
 def density_of(slot: dict) -> float | None:
     """g/cm³ of what a slot is made of: its own figure (a mix, a bought part), or its material's."""
     d = slot.get("density_g_cm3")

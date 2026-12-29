@@ -308,7 +308,7 @@ from_sheet("bore_mm", "Bore", "diameter", [bore])
     expect(on.checks[0]?.status, on.checks[0]?.detail).toBe('passed');
     expect(on.s).toMatchObject({ on_bench: ['p.step'], twice: { typed: 1.02 } });
     const [m] = (await facts(on)).measured;
-    expect(m).toMatchObject({ shape: shapeKey(text), typed: { typed: '' } });
+    expect(m).toMatchObject({ shapes: [shapeKey(text)], typed: { typed: '' } });
     const vol = 60 * 40 * 8 - Math.PI * 81 * 8;
     expect(m?.values).toEqual({ vol: expect.closeTo(vol, 1) });
     // The run on the changed part leaves nothing behind.
@@ -323,4 +323,43 @@ from_sheet("bore_mm", "Bore", "diameter", [bore])
     );
     expect((await facts(off)).shapes).not.toContain(shapeKey(text));
   }, 900_000);
+
+  it('reckons on the sketch of the whole, and is no passed run when the goal is missed', async () => {
+    const box = (id: string, at: number[], g: number) => ({
+      id,
+      shape: { type: 'box', size: [40, 40, 100] },
+      at,
+      max_mass_g: g,
+    });
+    const _sketch = {
+      version: 3,
+      form: 'sketch:a',
+      key: 'weighed:b',
+      data: { title: 'Mast', slots: [box('foot', [0, 0, 0], 900), box('top', [0, 0, 100], 300)] },
+    };
+    const run = (min: number) =>
+      build({
+        title: 'Does it tip',
+        sketch: true,
+        _sketch,
+        script:
+          'z = SKETCH["center"][2]\n' +
+          'z2 = sum(s["mass_g"] * s["centers"][0][2] for s in SKETCH["slots"].values()) / SKETCH["mass_g"]\n' +
+          `bench.twice("lean", "Lean before it tips", 2000 / z, 2000 / z2, method_a="a", method_b="b", min=${min})\n` +
+          'bench.twice("typed", "Typed", 9.0, 9.0, method_a="a", method_b="b")',
+      });
+    const facts = (b: { taskId: string; s: unknown }) =>
+      runFacts({ presets, files: runtime.files }, b.taskId, [b.s]);
+    const good = await run(20);
+    expect(good.checks[0]?.status, good.checks[0]?.detail).toBe('passed');
+    const [m] = (await facts(good)).measured;
+    expect(m?.shapes).toEqual(['sketch:a', 'weighed:b']);
+    expect(m?.values).toEqual({ lean: expect.closeTo(2000 / 75, 6) });
+    expect(Object.keys(m?.typed ?? {})).toEqual(['typed']);
+
+    const bad = await run(30);
+    expect(bad.s).toMatchObject({ goals: 1, goals_missed: ['Lean before it tips'] });
+    expect(bad.checks[0]?.status).toBe('failed');
+    expect(bad.checks[0]?.detail).toContain('Lean before it tips is 26.67, needed at least 30');
+  }, 600_000);
 });

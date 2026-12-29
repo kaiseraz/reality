@@ -2725,3 +2725,13 @@
 .pb-small.pb-sketch .pb-live:has(.pb-live-done) ol {
   display: none;
 }
+
+/* Without a graphics card a dot that pulses draws the whole window anew 40 times a second: two
+   processor cores for nothing, taken from the calculations beside it. There it only shines. */
+.pb-lite .pb-live-head i,
+.pb-lite .pb-live-head s,
+.pb-lite .pb-running,
+.pb-lite .pb-mis-dot,
+.pb-lite .pb-badge.pb-pending::before {
+  animation: none;
+}
