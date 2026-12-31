@@ -1,3 +1,5 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import type { ModelConfig } from './llm/structured.ts';
@@ -8,8 +10,12 @@ const DEFAULT_ARTIFACT_DIR = fileURLToPath(new URL('../../../.data/artifacts', i
 const DEFAULT_CAPABILITY_DIR = fileURLToPath(
   new URL('../../../.data/capabilities', import.meta.url),
 );
-/** <repo>/.data/local-hand — the little model that operates desktops, 3.4 GB once fetched. */
-const DEFAULT_LOCAL_HAND_DIR = fileURLToPath(new URL('../../../.data/local-hand', import.meta.url));
+/**
+ * ~/.reality/local-hand: the little model that operates desktops, 3.4 GB once fetched. Not beside
+ * the other data: a project folder is often synchronised with a cloud, and an installed app's own
+ * folder cannot be written to.
+ */
+const DEFAULT_LOCAL_HAND_DIR = join(homedir(), '.reality', 'local-hand');
 
 /** <repo>/samples — example datasets offered on the start screen. */
 const DEFAULT_SAMPLES_DIR = fileURLToPath(new URL('../../../samples', import.meta.url));
