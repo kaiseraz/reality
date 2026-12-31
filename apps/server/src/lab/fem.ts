@@ -340,6 +340,8 @@ def whole_load(path, an):
 # it: eight screw holes in a small plate, each drawn round by twelve elements, took a mesh of
 # 5 mm past 120 000 nodes, and the solver ended without a word.
 MOST_NODES = 70000
+# Where a mesh that came out past it is brought to: solved in under a minute, and as good to a per cent.
+AIM_NODES = 45000
 
 def solve(size, around=12, grow=1.0, straight=False):
     doc = FreeCAD.newDocument("lab%d" % int(size * 1000))
@@ -348,17 +350,32 @@ def solve(size, around=12, grow=1.0, straight=False):
     solver.AnalysisType = "static"; solver.GeometricalNonlinearity = "linear"
     an.addObject(solver)
     mesh = ObjectsFem.makeMeshGmsh(doc, "Mesh"); mesh.Part = part
-    mesh.CharacteristicLengthMax = size * grow; mesh.ElementOrder = "2nd"
+    mesh.ElementOrder = "2nd"
+    def sized():
+        mesh.CharacteristicLengthMax = size * grow
+        if S == "part":
+            mesh.MeshSizeFromCurvature = max(5, int(round(around / grow)))
+            if straight:
+                # Straight elements cannot turn inside out; twice as many draw a round wall as well.
+                mesh.SecondOrderLinear = True
+                mesh.MeshSizeFromCurvature = max(16, int(round(24 / grow)))
+    sized()
+    an.addObject(mesh)
     if S == "part":
+        # How fine it may be is found on rough meshes. Straightening the elements takes most of the
+        # time, and a turntable with six screw holes had it done three times over, for two meshes
+        # that were thrown away: two and a half minutes before the solver had started.
+        mesh.HighOrderOptimize = "None"
+        for _ in range(4):
+            doc.recompute()
+            GmshTools(mesh).create_mesh()
+            if mesh.FemMesh.NodeCount <= MOST_NODES or grow >= 3:
+                break
+            grow = min(3.0, grow * max(1.1, (mesh.FemMesh.NodeCount / AIM_NODES) ** 0.4))
+            sized()
         # Bent to a small radius in a thin wall, a second-order tetrahedron turns inside out, and
         # CalculiX stops at the first one: the bent elements are straightened out again.
         mesh.HighOrderOptimize = "Elastic+Optimization"
-        mesh.MeshSizeFromCurvature = max(5, int(round(around / grow)))
-        if straight:
-            # Straight elements cannot turn inside out; twice as many draw a round wall as well.
-            mesh.SecondOrderLinear = True
-            mesh.MeshSizeFromCurvature = max(16, int(round(24 / grow)))
-    an.addObject(mesh)
     if S == "plate_hole":
         reg = ObjectsFem.makeMeshRegion(doc, mesh, size / 4, "Hole")
         reg.References = [(part, "Face%d" % (i + 1)) for i, f in enumerate(shape.Faces) if f.Surface.__class__.__name__ == "Cylinder"]

@@ -670,18 +670,17 @@ export class Look {
     this.pass(this.show, null);
   }
 
-  /** Draw the stage. `plain`: nothing solid on it, or things that never rest: a single pass. */
+  /** Draw the stage. `plain`: nothing solid on it: a single pass, without the fine picture. */
   render(camera: THREE.PerspectiveCamera, plain: boolean): void {
     if (this.lite || plain) {
-      if (!plain) {
-        // Without a graphics card every frame costs whole processor cores: draw only what changed.
-        camera.updateMatrixWorld();
-        const sign = this.signature(camera);
-        if (sign === this.sign) return this.rest(camera);
-        this.sign = sign;
-        this.n = 0;
-        this.restFrom = performance.now();
-      }
+      // Without a graphics card every frame costs whole processor cores: draw only what changed.
+      // That holds for an empty stage above all: one left open kept a core and a half busy for hours.
+      camera.updateMatrixWorld();
+      const sign = this.signature(camera) + (plain ? 0.5 : 0);
+      if (sign === this.sign) return plain ? undefined : this.rest(camera);
+      this.sign = sign;
+      this.n = 0;
+      this.restFrom = performance.now();
       this.lightsStill();
       if (plain || this.stage !== this.shadowStage) this.renderer.shadowMap.needsUpdate = true;
       this.shadowStage = plain ? -1 : this.stage;
