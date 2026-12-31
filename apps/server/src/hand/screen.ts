@@ -15,7 +15,9 @@ export interface Element {
   /** How something drawn as a button is styled: it changes when it is chosen. */
   look?: string | undefined;
   disabled?: boolean | undefined;
-  /** What stands beside the only button of its name; the others carry it in their names. */
+  /** A list of which several may be chosen. */
+  many?: boolean | undefined;
+  /** What stands beside a button that is there more than once, or alone in a small box. */
   row?: string | undefined;
   /** It stands in the part of the page that shows. */
   in?: boolean | undefined;
@@ -34,6 +36,8 @@ export interface Done {
   error?: string;
   /** What the field holds after it was filled. */
   value?: string;
+  /** What the page asked in a box of its own, answered as the plan says. */
+  answered?: string;
 }
 
 /** The hands inside the bot's computer. */

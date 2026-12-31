@@ -475,12 +475,14 @@ export class ProgramHand {
 
   /** The bot says itself what goes into the window this step opens, up to the button. */
   private spelledOut(task: Task): boolean {
-    for (const t of this.queue.slice(this.queue.indexOf(task) + 1)) {
+    const more = this.queue.slice(this.queue.indexOf(task) + 1);
+    for (const t of more) {
       const all = clauses(t.text).map(readDirect);
       if (all.some((d) => d === null || d.do === 'type')) return false;
       if (all.some((d) => d?.do === 'press')) return true;
     }
-    return false;
+    // Only opened, and then something in it chosen or set: it stays open for that.
+    return more.length > 0 && OPENS.test(task.text) && !pathsIn(task.text).length;
   }
 
   /** Every value of this step went into a window with an earlier one. */
@@ -606,7 +608,8 @@ export class ProgramHand {
     full: (path: string) => string[] | null,
   ): string {
     const own = full(path);
-    if (!own) return path;
+    // "Close the symbol editor" names what is closed, not a second command.
+    if (!own || /^(close|quit|exit|leave|schließe|beende)\b/i.test(task.text)) return path;
     const other = cand
       .map((c) => ({ path: c.path, score: c.score, words: full(c.path) }))
       .find(
@@ -817,7 +820,8 @@ export class ProgramHand {
   }
 
   private isTheWindow(text: string, title: string): boolean {
-    const have = keywords(title);
+    // "About FreeCAD" may come up as "About".
+    const have = [...keywords(title), ...(title.trim() ? keywords(this.program) : [])];
     return keywords(lastOf(text))
       .filter((w) => !/^(open|show|window|dialog|the)$/.test(w))
       .every((w) => have.some((t) => alike(w, t)));

@@ -65,8 +65,11 @@
     }
     if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))
       return txt(el.placeholder || el.title || el.name || '');
+    // A sign alone ("⧉") says less than the words that come up over it.
+    const own = txt(el.innerText || el.textContent);
+    if (own && !/[\p{L}\p{N}]/u.test(own) && txt(el.title)) return txt(el.title);
     return (
-      txt(el.innerText || el.textContent) ||
+      own ||
       txt(el.title) ||
       txt(
         el.querySelector('img[alt],svg[aria-label]')?.getAttribute('alt') ||
@@ -203,8 +206,10 @@
           const x = {};
           if (/^(INPUT|TEXTAREA)$/.test(n.tagName) && !/button|check|radio/.test(role))
             x.value = role === 'secure_text_field' ? undefined : n.value;
+          else if (n.isContentEditable && role === 'text_area') x.value = txt(n.innerText);
           if (n.tagName === 'SELECT') {
-            x.value = n.selectedOptions[0]?.text ?? '';
+            x.value = [...n.selectedOptions].map((o) => txt(o.text)).join(', ');
+            if (n.multiple) x.many = true;
             x.opts = [...n.options].map((o) => txt(o.text)).slice(0, 40);
           }
           if (role === 'check_box' || role === 'radio_button')
@@ -241,6 +246,12 @@
       const fixedOut = getComputedStyle(n).display === 'none';
       if (fixedOut) continue;
       if (n.shadowRoot) walk(n.shadowRoot, within);
+      // A page inside the page, if it is of the same site; another site's cannot be read from here.
+      if (n.tagName === 'IFRAME') {
+        const inner = vis(n) && n.contentDocument?.body;
+        if (inner) walk(inner, false);
+        continue;
+      }
       walk(n, within);
     }
   };
@@ -253,10 +264,10 @@
     }
   });
   for (const g of same.values())
-    if (g.length > 1 && g.length < 60) {
+    if (g.length > 1 && g.length < 1500) {
       const t = g.map((i) => {
         let b = els[i].closest('li,tr,article,[role=row],[role=listitem]');
-        if (!b) {
+        if (!b && g.length < 60) {
           /* no row by name: the largest box that holds only this one of them */ const mates = g
             .map((k) => els[k])
             .filter((x) => x !== els[i]);
@@ -270,7 +281,9 @@
         const c = b.cloneNode(true);
         c.querySelectorAll('[title],button,script,style,select').forEach((x) => x.remove());
         c.querySelectorAll('td,th,div,p,li').forEach((x) => x.append(' '));
-        return txt(c.textContent).replace(out[i].name, '').trim().slice(0, 40);
+        const t = txt(c.textContent).replace(out[i].name, '').trim();
+        out[i].row = t.slice(0, 200);
+        return t.slice(0, 40);
       });
       if (t.every(Boolean) && new Set(t).size === t.length)
         g.forEach((i, k) => {

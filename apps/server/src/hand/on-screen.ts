@@ -48,6 +48,9 @@ const CHOOSE =
 /** 'In "Country" choose "Austria"'. */
 const CHOOSE_IN =
   /^(?:in|for|under|from|bei|unter|für)\b[^"]*"([^"]+)"[^"]*\b(?:select|choose|pick|wähle)\b[^"]*"([^"]+)"$/i;
+/** 'Wähle bei "Land" "Österreich"'. */
+const CHOOSE_AT =
+  /^(?:select|choose|pick|wähle)\s+(?:in|for|under|from|at|bei|unter|für|im|aus)\b[^"]*"([^"]+)"[^"]*"([^"]+)"$/i;
 const TYPE =
   /^(?:type|write|enter|schreibe|tippe)\s+(?:the text\s+)?"([^"]+)"(?:\s+(?:in|into|in das|in den)\b[^"]*\b(?:document|editor|text|page|window|sheet|cell|dokument|fenster|zelle))?$/i;
 
@@ -67,12 +70,18 @@ export function clauses(step: string): string[] {
   const tab = ON_TAB.exec(step);
   if (tab) return [`Choose ${tab[1]}`, ...clauses(step.slice(tab[0].length))];
   const cut = step.replace(/"[^"]*"/g, (q) => `§${held.push(q) - 1}§`);
-  return cut
+  const parts = cut
     .split(
       /\s*[,;]\s*(?:(?:and|then|und|dann)\s+)*|\s+(?:and|then|und|dann)\s+(?:then\s+|dann\s+)?/i,
     )
     .map((c) => c.replace(/§(\d+)§/g, (_m, i: string) => held[Number(i)] ?? '').trim())
     .filter(Boolean);
+  // 'Tick "A", "B" and "C"': the same is done with each of them.
+  return parts.reduce<string[]>((all, c) => {
+    const same = /^"[^"]*"$/.test(c) ? all.at(-1) : undefined;
+    all.push(same?.includes('"') ? same.replace(/"[^"]*"(?=[^"]*$)/, () => c) : c);
+    return all;
+  }, []);
 }
 
 /** Words that make a step more than one plain act: a condition, a repetition. */
@@ -121,6 +130,8 @@ export function readDirect(clause: string): Direct | null {
   if (typed?.[1]) return { do: 'type', text: typed[1] };
   const inside = CHOOSE_IN.exec(c);
   if (inside?.[1] && inside[2]) return { do: 'choose', name: inside[2], from: inside[1] };
+  const at = CHOOSE_AT.exec(c);
+  if (at?.[1] && at[2]) return { do: 'choose', name: at[2], from: at[1] };
   const choose = CHOOSE.exec(c);
   if (choose?.[1])
     return { do: 'choose', name: choose[1], ...(choose[2] ? { from: choose[2] } : {}) };
@@ -165,11 +176,19 @@ export function place(
       return into < 0 ? null : act(into, { do: 'type', text: d.text });
     }
     case 'set': {
-      const n = only(els, d.name, isField);
+      // A list to choose from is set too, but only to what it offers.
+      const n = only(els, d.name, (e) => isField(e) || Boolean(menus && e.opts?.length));
       const entry = els[n]?.opts?.find((o) => low(o) === low(d.text));
+      if (els[n]?.role === 'pop_up_button' && !entry) return null;
       return act(n, { do: 'set', text: entry ?? d.text });
     }
-    case 'tick':
+    case 'tick': {
+      // A button that stays down is a switch too: pressed only if it is not as wanted yet.
+      const down = only(els, d.name, (e) => /\|(true|false)/.test(e.look ?? ''));
+      if (down >= 0 && els[down]?.role === 'button') {
+        if (/\|true/.test(els[down]?.look ?? '') === d.on) return null;
+        return act(down, { do: 'press' });
+      }
       return act(
         only(els, d.name, (e) => /check_box|radio/.test(e.role)),
         {
@@ -177,6 +196,7 @@ export function place(
           text: d.on ? 'on' : 'off',
         },
       );
+    }
     case 'choose': {
       const from = d.from ? only(els, d.from, (e) => Boolean(e.opts)) : -1;
       const lists = els.flatMap((e, i) =>
@@ -190,7 +210,14 @@ export function place(
           ? [i]
           : [],
       );
-      return same.length === 1 ? act(same[0] ?? -1, { do: 'press' }) : null;
+      if (same.length) return same.length === 1 ? act(same[0] ?? -1, { do: 'press' }) : null;
+      // 'Open the section "Heating"', 'choose the day "17"': drawn as a button, by its whole name.
+      const button = menus
+        ? els.flatMap((e, i) =>
+            e.role === 'button' && !e.disabled && low(e.name) === low(d.name) ? [i] : [],
+          )
+        : [];
+      return button.length === 1 ? act(button[0] ?? -1, { do: 'press' }) : null;
     }
     default: {
       const is = (e: Element) =>

@@ -1,5 +1,5 @@
 import type { LittleModel } from './local-model.ts';
-import { clauses, place, readDirect } from './on-screen.ts';
+import { clauses, type Direct, place, readDirect } from './on-screen.ts';
 import {
   type Done,
   type Element,
@@ -82,7 +82,7 @@ const NEXT_PAGE =
 const THROWS_AWAY = /^(cancel|abbrechen|discard)$/i;
 /** What a page says when it does not take what was sent. */
 const OBJECTS =
-  /\b(is|are) required\b|\btoo (short|long|small|large)\b|\b(invalid|not valid|incorrect|not allowed)\b|\bmust (be|have|contain|not)\b|\bplease (enter|fill|select|choose|provide|check)\b|\b(error|failed)\b|ungültig|erforderlich|bitte .*(eingeben|ausfüllen|wählen)/i;
+  /\b(is|are) required\b|\btoo (short|long|small|large)\b|\b(invalid|not valid|incorrect|not allowed)\b|\bmust (be|have|contain|not)\b|\bplease (enter|fill|select|choose|provide|check|accept|agree|confirm|tick)\b|\b(error|failed)\b|ungültig|erforderlich|bitte .*(eingeben|ausfüllen|wählen|akzeptieren|bestätigen|zustimmen)/i;
 /** The two sides of a counter. */
 const LESS = /^(less|fewer|minus|decrease|decrement|weniger|[-−–])$/i;
 const MORE = /^(more|plus|increase|increment|add|mehr|\+)$/i;
@@ -93,7 +93,26 @@ const ADD_SOME =
 const LOOK_FOR = /(?:find|open|edit|delete|remove|change|existing|look for)[^".]*"([^"]+)"/i;
 const BUSY =
   /^(loading|please wait|wait for it|working|processing|wird geladen|lädt|bitte warten)\b|^(running|calculating|starting|sending|saving|connecting|searching|checking|läuft|startet|sendet|speichert|berechne|suche)\b[^.…]{0,30}(\.{2,}|…)$/i;
+/** The plan's answer to a question the page puts in a box of its own. */
+const SAYS_YES =
+  /^(?:confirm|accept|agree|answer|say|bestätige|antworte)\b(?!.*\b(?:no|nein|not|nicht)\b)/i;
+const GIVES_TEXT = /^(?:enter|type|write|give|answer|set|gib|trage|schreibe|setze)\b/i;
+const MONTHS =
+  'jan(?:uary|uar)?|feb(?:ruary|ruar)?|mar(?:ch)?|märz|apr(?:il)?|may|mai|june?|juni|july?|juli|aug(?:ust)?|sep(?:tember)?|o[ck]t(?:ober)?|nov(?:ember)?|de[cz](?:ember)?';
+const MONTH = new RegExp(`(?<!\\p{L})(${MONTHS})\\.?\\s+(\\d{4})\\b`, 'iu');
+const GO_TO_MONTH = new RegExp(
+  `^(?:go|turn|switch|page|gehe|blättere|wechsle)\\b.*(?<!\\p{L})(?:${MONTHS})\\.?\\s+\\d{4}$`,
+  'iu',
+);
+const NEXT_MONTH = /^(next|next month|nächster monat|weiter|[>›»→])$/i;
+const LAST_MONTH = /^(prev|previous|previous month|voriger monat|zurück|[<‹«←])$/i;
 const TICK_OFF = /\b(untick|uncheck|off|disable|deselect|no|not|without|aus|abwählen)\b/i;
+/** 'Set the text field to "ready"': a page with one field needs no name for it. */
+const THE_FIELD =
+  /^(?:set|fill|setze)\s+(?:the\s+|das\s+)?(?:only\s+)?(?:text\s*|eingabe)?(?:field|box|feld)\s+(?:to|with|auf)\s+"([^"]+)"$/i;
+/** 'The entry "Lunch" is no longer listed': these words are not to stand there. */
+const IS_GONE =
+  /\b(not|no longer|no more|gone|without|disappear\w*|vanish\w*|removed|deleted|nicht|kein\w*|weg|verschwunden|entfernt|gelöscht)\b|n't\b/i;
 const WAIT_FOR = /\bwait (until|for|till)|warten? (bis|auf)/i;
 const ON = /^(1|true|on|yes)$/i;
 /** What cannot be taken back: pressed only when the plan itself speaks of it. */
@@ -145,6 +164,14 @@ export function unwanted(plan: string, name: string): boolean {
 }
 
 const EMPTY: Screen = { title: '', url: '', els: [] };
+/** A button that does something for good: pressed twice, it is done twice. */
+const FOR_GOOD =
+  /^(place|pay|buy|purchase|check ?out|reserve|transfer|publish|upload|reply|sign up|subscribe|bestell|kauf|zahl|bezahl|reservier|überweis|veröffentlich|hochladen)/i;
+const countsTwice = (name: string) =>
+  FOR_GOOD.test(name) ||
+  COMMIT.test(name) ||
+  TAKES_AWAY.test(name) ||
+  THROWS_AWAY.test(bare(name).split(' ')[0] ?? '');
 const failed = (line: string) => / -> (failed|nothing)/.test(line);
 const holds = (e: Element) => low(e.value ?? '');
 
@@ -217,16 +244,68 @@ export function rightRow(plan: string, screen: Screen, n: number, named?: string
   return one[0] ? screen.els.indexOf(one[0]) : n;
 }
 
+/** Months since the year 0, of "March 2027" or "17. März 2027" in a text; NaN without one. */
+export function monthOf(text: string): number {
+  const m = MONTH.exec(text);
+  const names = 'jan feb mar apr may jun jul aug sep oct nov dec'.split(' ');
+  const word = (m?.[1] ?? '').toLowerCase().slice(0, 3);
+  const at = names.indexOf(
+    ({ mär: 'mar', mai: 'may', okt: 'oct', dez: 'dec' } as Record<string, string>)[word] ?? word,
+  );
+  return at < 0 ? NaN : Number(m?.[2]) * 12 + at;
+}
+
+/** What the plan answers after the press of this button: 'Confirm it', 'Enter "Base" and confirm'. */
+export function answerTo(steps: string[], name: string): { yes?: boolean; text?: string } | null {
+  const all = steps.flatMap((s) => clauses(s));
+  const own = low(bare(name));
+  const at = all.findIndex(
+    (c) => /^(press|click|drücke|klicke)/i.test(c) && low(quoted(c)[0]) === own,
+  );
+  if (at < 0) return null;
+  const out: { yes?: boolean; text?: string } = {};
+  for (const c of all.slice(at + 1, at + 3)) {
+    const d = readDirect(c);
+    const values = quoted(c);
+    if (SAYS_YES.test(c)) out.yes = true;
+    else if (out.text === undefined && !out.yes && GIVES_TEXT.test(c) && values[0] !== undefined)
+      // 'Enter "Base v3" as the new name' gives the value first; 'Set "Name" to "Base v3"' last.
+      out.text = d?.do === 'set' && values.length > 1 ? d.text : values[0];
+    else break;
+    if (out.yes && values[0] !== undefined && out.text === undefined && !/^confirm|^best/i.test(c))
+      out.text = values[0];
+  }
+  return out.yes || out.text !== undefined ? out : null;
+}
+
+const beside = (e?: Element) => low(e?.row ?? e?.name.slice(bare(e.name).length));
+
 /** 'Press "Edit" at the ticket "Door"': that button, if there is one of it and it stands there. */
 export function inRow(screen: Screen, part: string): number {
-  const [name, row, more] = quoted(part);
-  if (!name || !row || more !== undefined) return -1;
+  const hit = allInRow(screen, part);
+  return hit.length === 1 ? (hit[0] ?? -1) : -1;
+}
+
+/** Every button of that name beside everything else the step names: two of them are one too many. */
+function allInRow(screen: Screen, part: string): number[] {
+  const [name, ...rows] = quoted(part);
+  if (!name || !rows.length) return [];
   const all = screen.els.flatMap((e, i) =>
     /button|link/.test(e.role) && !e.disabled && low(bare(e.name)) === low(name) ? [i] : [],
   );
-  const beside = (e?: Element) => low(e?.row ?? e?.name.slice(bare(e.name).length));
-  const hit = all.filter((i) => beside(screen.els[i]).includes(low(row)));
-  return hit.length === 1 ? (hit[0] ?? -1) : -1;
+  const hit = all.filter((i) => rows.every((row) => beside(screen.els[i]).includes(low(row))));
+  if (hit.length < 2) return hit;
+  // "Bracket" is not "Bracket v2", if both stand there by their whole names.
+  const texts = screen.els
+    .filter((e) => /text|cell|link|heading/.test(e.role))
+    .map((e) => low(e.name));
+  const itself = (i: number, row: string) =>
+    texts
+      .filter((t) => t !== low(row) && t.includes(low(row)))
+      .reduce((left, t) => left.replaceAll(t, ''), beside(screen.els[i]))
+      .includes(low(row));
+  const exact = hit.filter((i) => rows.every((row) => !texts.includes(low(row)) || itself(i, row)));
+  return exact.length ? exact : hit;
 }
 
 export class WebHand {
@@ -248,6 +327,10 @@ export class WebHand {
   /** What the page said against the last press. */
   private objection = '';
   private passedOver = '';
+  /** A question of the page that the plan does not answer, or an entry that is nowhere. */
+  private noWay = '';
+  /** Whether the page asked and got the plan's answer: those steps are done with it. */
+  private hadAnswer = false;
 
   constructor(private readonly job: Job) {
     this.plan = job.steps.map((s) => s.trim().replace(/([^.!?])$/, '$1.')).join(' ');
@@ -287,11 +370,36 @@ export class WebHand {
   }
 
   async run(): Promise<Result> {
+    const r = await this.work();
+    if (r.end !== 'done') return r;
+    // Words the plan waits for have to have stood there; some come a moment later.
+    const words = IS_GONE.test(this.job.doneWhen.replace(/"[^"]*"/g, '""'))
+      ? []
+      : quoted(this.job.doneWhen);
+    const lack = () =>
+      words.filter(
+        (v) => !shows(this.screen, v) && !this.came.some((t) => low(t).includes(low(v))),
+      );
+    for (let i = 0; i < 5 && lack().length; i++) {
+      await sleep(400);
+      this.screen = await this.look();
+    }
+    return lack().length
+      ? {
+          ...r,
+          end: 'stuck',
+          says: `every step was tried, but ${lack().map(quote).join(' and ')} does not stand there.`,
+        }
+      : r;
+  }
+
+  private async work(): Promise<Result> {
     const until = Date.now() + TIME_MS;
     const seen = new Map<string, number>();
     this.screen = await this.look();
     if (!this.screen.error && (await this.wordForWord()))
       return this.end('done', 'every step was carried out.');
+    if (this.noWay) return this.end('stuck', this.noWay);
     for (let turn = 0; turn < TURNS; turn++) {
       if (this.screen.error) return this.end('stuck', this.screen.error);
       if (this.screen.url.startsWith('chrome-error:')) return this.end('stuck', this.notOpened());
@@ -311,6 +419,7 @@ export class WebHand {
         // Steps written for the old screen hold only while that is still the screen.
         if (this.screen.url !== at.url || this.screen.els.length !== at.els.length) break;
       }
+      if (this.noWay) return this.end('stuck', this.noWay);
       if (this.stuck >= 4) return this.end('stuck', 'nothing worked four times in a row.');
       const print = JSON.stringify([
         this.screen.url,
@@ -331,6 +440,23 @@ export class WebHand {
   private async wordForWord(): Promise<boolean> {
     const all = this.job.steps.flatMap((s) => clauses(s));
     for (const part of all) {
+      if (this.hadAnswer && (SAYS_YES.test(part) || GIVES_TEXT.test(part))) continue;
+      this.hadAnswer = false;
+      if (GO_TO_MONTH.test(part) && !quoted(part).length && (await this.turnCalendar())) {
+        if (this.noWay) return false;
+        continue;
+      }
+      const words = quoted(part);
+      if (/^(wait|warte)\b/i.test(part) && WAIT_FOR.test(part) && words.length === 1) {
+        // Only looked at: nothing is pressed to make it come.
+        for (let i = 0; i < 50 && !shows(this.screen, words[0] ?? ''); i++) {
+          await sleep(400);
+          this.screen = await this.look();
+        }
+        if (!shows(this.screen, words[0] ?? '')) return false;
+        this.did.push(`waited until ${quote(words[0] ?? '')} stood there`);
+        continue;
+      }
       const some = ADD_SOME.exec(part);
       if (some) {
         if (!(await this.addSome(Number(some[1]), some[2] ?? ''))) return false;
@@ -353,22 +479,63 @@ export class WebHand {
         }
         continue;
       }
-      const d = readDirect(part);
+      const unnamed = THE_FIELD.exec(part)?.[1];
+      const d: Direct | null = unnamed ? { do: 'set', name: '', text: unnamed } : readDirect(part);
       if (!d || d.do === 'key' || d.do === 'type') return false;
       // 'Press "Edit" in the row "Door"': which of them is meant takes a look at the page.
       const inOne = d.do !== 'set' && d.do !== 'choose' && quoted(part).length > 1;
       if (inOne && d.do !== 'press') return false;
       const find = () => {
+        if (unnamed) {
+          const fields = this.screen.els.flatMap((e, n) => (/field|area/.test(e.role) ? [n] : []));
+          const n = fields[0] ?? -1;
+          const e = this.screen.els[n];
+          return e && fields.length === 1 && !e.disabled
+            ? { step: { do: 'set', n, text: unnamed }, e }
+            : null;
+        }
         if (!inOne) return place(d, this.screen.els, true);
         const n = inRow(this.screen, part);
         const e = this.screen.els[n];
         return e ? { step: { do: 'press', n }, e } : null;
       };
       let at = find();
-      for (let i = 0; i < 4 && !at; i++) {
+      /** It is there and switched off: it may only be a matter of time. */
+      const isOff = () =>
+        this.screen.els.some(
+          (e) =>
+            e.disabled &&
+            (unnamed
+              ? /field|area/.test(e.role)
+              : 'name' in d && low(bare(e.name)) === low(d.name)),
+        );
+      for (let i = 0; i < (isOff() ? 20 : 4) && !at; i++) {
         await sleep(400);
         this.screen = await this.look();
         at = find();
+      }
+      if (!at && !inOne && isOff()) {
+        this.noWay =
+          `${quote('name' in d && d.name ? d.name : 'the field')} is switched off: ` +
+          'something may have to be filled in or ticked before.';
+        return false;
+      }
+      if (!at && inOne) {
+        const [name = '', row = ''] = quoted(part);
+        await this.pageThrough(row);
+        at = find();
+        if (!at && allInRow(this.screen, part).length > 1) {
+          this.noWay = `${quote(row)} is there more than once with ${quote(name)}: say which one is meant.`;
+          return false;
+        }
+        // The button is there, but beside other entries only: no other one is taken for it.
+        const any = this.screen.els.some(
+          (e) => /button|link/.test(e.role) && low(bare(e.name)) === low(name),
+        );
+        if (!at && any && !shows(this.screen, row)) {
+          this.noWay = `there is no ${quote(row)} beside any ${quote(name)}.`;
+          return false;
+        }
       }
       if (!at?.e) return false;
       const n = Number(at.step.n);
@@ -388,10 +555,12 @@ export class WebHand {
           line: '',
         });
       if (this.did.length === lines || this.did.slice(lines).some(failed)) return false;
+      if (this.did.at(-1)?.startsWith('turned the calendar')) return false;
       // Its entry may be gone after a "Delete": it was used all the same.
       if (inOne) this.did.push(`note ${quote(quoted(part)[1])}`);
       const now = d.do === 'set' ? this.screen.els.find((e) => e.name === label) : undefined;
-      if (now?.value !== undefined && d.do === 'set' && !this.holdsIt(now, d.text)) return false;
+      if (now?.value !== undefined && d.do === 'set' && !this.holdsIt(now, d.text) && !now.many)
+        return false;
     }
     this.screen = await this.look();
     return missingValues(this.plan, this.did, this.screen).length === 0;
@@ -446,9 +615,47 @@ export class WebHand {
     );
   }
 
+  /**
+   * Whether this button was pressed for what is filled in now. A second press would order, send
+   * or delete a second time, also if the page has not shown anything yet.
+   */
+  private pressedForThis(name: string): boolean {
+    const line = low(`press ${quote(short(name))}`);
+    const at = this.did.findLastIndex((d) => low(d).startsWith(line) && !d.includes('-> failed'));
+    if (at < 0 || this.objection) return false;
+    // A button that showed no effect is not tried again either: it may have had one.
+    if (!countsTwice(name) && !this.did[at]?.includes('-> nothing')) return false;
+    const filled = (did: string[]) =>
+      JSON.stringify(
+        [
+          ...new Map(
+            did
+              .filter((d) => d.startsWith('set ') && !d.includes('-> failed'))
+              .map((d) => d.split('" = ', 2) as [string, string]),
+          ),
+        ].sort(),
+      );
+    return (
+      filled(this.did) === filled(this.did.slice(0, at)) &&
+      this.did
+        .slice(at + 1)
+        .every((d) => /^(note|wait|done|set)/.test(d) || d.includes('-> failed'))
+    );
+  }
+
+  /** The next page may come a moment after the press. */
+  private async otherNames(than: string): Promise<boolean> {
+    for (let i = 0; i < 8; i++) {
+      if (JSON.stringify(this.screen.els.map((x) => x.name)) !== than) return true;
+      await sleep(400);
+      this.screen = await this.look();
+    }
+    return false;
+  }
+
   /** What the plan names may stand on a later page of a list: the hands turn the pages. */
-  private async pageThrough(): Promise<void> {
-    const want = LOOK_FOR.exec(this.plan)?.[1];
+  private async pageThrough(entry?: string): Promise<void> {
+    const want = entry ?? LOOK_FOR.exec(this.plan)?.[1];
     const next = () => this.screen.els.findIndex((e) => NEXT_PAGE.test(low(e.name)) && !e.disabled);
     if (!want || this.lookedFor || next() < 0) return;
     if (shows(this.screen, want) || this.did.some((d) => d.includes(want))) return;
@@ -462,10 +669,11 @@ export class WebHand {
       const out = await this.do({ do: 'press', n }, `presses ${quote(e.name)}`);
       if (out.error) break;
       this.screen = await this.look();
+      const other = await this.otherNames(names);
       found = shows(this.screen, want);
-      if (JSON.stringify(this.screen.els.map((x) => x.name)) === names) break;
+      if (!other) break;
     }
-    this.onNoPage = !found;
+    this.onNoPage = !found && entry === undefined;
     this.did.push(
       found
         ? `looked through the pages: ${quote(want)} is on this one`
@@ -690,6 +898,19 @@ export class WebHand {
     }
     const row = rowNamed(this.job.steps, e.name);
     n = this.moreNotLess(rightRow(this.plan, this.screen, n, row));
+    // Of many equal buttons, the one beside the entry that is named.
+    if (row) {
+      const step = this.job.steps.flatMap((s) => clauses(s)).find((c) => quoted(c).includes(row));
+      const values = quoted(step ?? '').filter((v) => low(v) !== low(bare(e.name)));
+      const all = (of: string[]) =>
+        allInRow(this.screen, [bare(e.name), ...of].map(quote).join(' '));
+      const right = all(values).length ? all(values) : all([row]);
+      if (right.length === 1) n = right[0] ?? n;
+      else if (right.length > 1) {
+        this.noWay = `${quote(row)} is there more than once with ${quote(bare(e.name))}: say which one is meant.`;
+        return 'again';
+      }
+    }
     // Never the button of another row than the one named: that is somebody else's entry.
     const now = this.screen.els[n];
     if (
@@ -706,6 +927,14 @@ export class WebHand {
       );
     const name = this.screen.els[n]?.name ?? e.name;
     const verb = { press: 'presses', double: 'double-clicks', menu: 'right-clicks' }[step.do];
+    if (
+      step.do === 'press' &&
+      this.pressedForThis(name) &&
+      !/\b(twice|times|again|two|three|zweimal|mal|nochmal)\b/i.test(this.plan)
+    )
+      return this.correct(
+        `${quote(short(name))} was pressed already. If everything is done, say done.`,
+      );
     // Another one than the model meant: the report says which it really was.
     const real = name === e.name ? line : `${step.do} ${quote(short(name))}`;
     return this.perform({ do: step.do, n }, real, `${verb} ${quote(name)}`);
@@ -731,6 +960,7 @@ export class WebHand {
       this.hint = 'That box is on already.';
       return 'on';
     }
+    if (/^\d{1,2}$/.test(e.name) && (await this.turnCalendar())) return 'again';
     if (THROWS_AWAY.test(e.name) && !/\b(cancel|abbrech|discard|close\b)/i.test(plan)) {
       const go = this.screen.els.find(
         (x) =>
@@ -793,6 +1023,12 @@ export class WebHand {
             (x) => /button|link|tab/.test(x.role) && low(bare(x.name)) === low(v),
           )),
     );
+    const left = missing.length ? undefined : this.pressLeftOut(e.name);
+    if (left)
+      return this.correct(
+        `First press ${quote(left)}, then ${quote(e.name)}.`,
+        `${line} -> failed: not yet, ${quote(left)} was not pressed`,
+      );
     // Never sent with a value missing: if it cannot be placed, the bot goes on.
     if (!missing.length) return null;
     // "Add" and "New" often open the very form the values belong into.
@@ -805,6 +1041,53 @@ export class WebHand {
       `First use ${missing.map(quote).join(' and ')}, then press ${quote(e.name)}.`,
       `${line} -> failed: not yet, ${missing.map(quote).join(', ')} is still missing`,
     );
+  }
+
+  /** A button the plan has pressed before this one, and that was not pressed so often. */
+  private pressLeftOut(name: string): string | undefined {
+    const all = this.job.steps.flatMap((s) => clauses(s));
+    const named = all.flatMap((c) => {
+      const d = readDirect(c);
+      return d?.do === 'press' && quoted(c).length === 1 ? [d.name] : [];
+    });
+    const times = (n: string) => {
+      const line = `press ${quote(short(n))}`;
+      return this.did.filter((d) => d.startsWith(line) && !d.includes('-> failed')).length;
+    };
+    const own = named.flatMap((n, i) => (low(n) === low(bare(name)) ? [i] : []));
+    const before = named.slice(0, own[times(bare(name))] ?? own.at(-1) ?? 0);
+    return before.find((n) => {
+      return (
+        times(n) < before.filter((x) => low(x) === low(n)).length &&
+        this.screen.els.some((e) => isPressable(e) && !e.disabled && low(bare(e.name)) === low(n))
+      );
+    });
+  }
+
+  /** A day is pressed in the month the plan names: the calendar is turned to it first. */
+  private async turnCalendar(): Promise<boolean> {
+    const want = monthOf(this.plan);
+    const shown = () => {
+      const all = this.screen.els.filter((e) => e.name.length < 30).map((e) => monthOf(e.name));
+      return all.find((m) => !Number.isNaN(m)) ?? NaN;
+    };
+    if (Number.isNaN(want) || Number.isNaN(shown()) || shown() === want) return false;
+    for (let i = 0; i < 36 && shown() !== want; i++) {
+      const now = shown();
+      const way = now < want ? NEXT_MONTH : LAST_MONTH;
+      const n = this.screen.els.findIndex((e) => isPressable(e) && !e.disabled && way.test(e.name));
+      const e = this.screen.els[n];
+      if (!e || Number.isNaN(now)) break;
+      const out = await this.do({ do: 'press', n }, `presses ${quote(e.name)}`);
+      this.screen = await this.look();
+      if (out.error || shown() === now) break;
+    }
+    const there = shown() === want;
+    this.did.push(
+      there ? 'turned the calendar to the month' : 'turn the calendar -> failed: it stays',
+    );
+    if (!there) this.noWay = 'the calendar could not be turned to the month that is named.';
+    return true;
   }
 
   /** The plan up to the step that names this button; what comes after it is not missing yet. */
@@ -885,8 +1168,18 @@ export class WebHand {
     says: string,
   ): Promise<'on' | 'again'> {
     const before = this.screen;
-    const out = await this.do(step, says);
+    const reply =
+      step.do === 'press' ? answerTo(this.job.steps, before.els[Number(step.n)]?.name ?? '') : null;
+    const out = await this.do(reply ? { ...step, reply } : step, says);
+    if (out.answered) {
+      this.hadAnswer = true;
+      const said = reply?.text === undefined ? 'yes' : quote(reply.text);
+      this.did.push(`${line}; the page asked ${quote(out.answered)}, answered ${said}`);
+    }
     if (out.error) {
+      // Asking again brings the same question: it is the bot's to answer.
+      if (/^the page asked/.test(out.error))
+        this.noWay = `${out.error}. The answer has to be in the steps, for example: Confirm the question.`;
       this.did.push(`${line} -> failed: ${out.error}`);
       this.stuck++;
       this.screen = await this.look();
@@ -896,15 +1189,22 @@ export class WebHand {
     let now = await this.look();
     if (step.do === 'press' && this.waitsAfter(before.els[Number(step.n)]?.name ?? ''))
       now = await this.waitForNews(before, now);
+    const print = (s: Screen) =>
+      JSON.stringify([s.url, s.scrollY, s.els.map((e) => [e.name, e.value, e.selected, e.look])]);
+    // A slow page has not answered yet: that is not "nothing changed".
+    const pressed = step.do === 'press' ? before.els[Number(step.n)] : undefined;
+    const wait = !pressed ? 0 : countsTwice(pressed.name) ? 14 : pressed.role === 'button' ? 5 : 0;
+    for (let i = 0; i < wait && print(now) === print(before); i++) {
+      await sleep(500);
+      now = await this.look();
+    }
     this.noteNews(before, now);
     if (step.do === 'press') {
       const said = this.objected(before, now);
       if (said || !shows(now, this.objection)) this.objection = said;
     }
-    const print = (s: Screen) =>
-      JSON.stringify([s.url, s.scrollY, s.els.map((e) => [e.name, e.value, e.selected, e.look])]);
     const same = print(now) === print(before);
-    this.did.push(same ? `${line} -> nothing changed` : line);
+    if (!out.answered) this.did.push(same ? `${line} -> nothing changed` : line);
     this.stuck = same ? this.stuck + 1 : 0;
     this.screen = now;
     return same ? 'again' : 'on';

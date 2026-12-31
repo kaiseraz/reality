@@ -18,6 +18,9 @@ let ws;
 let target;
 let calls = 0;
 let asked = ''; // What a dialog of the page asked; it was answered with no.
+let reply = null; // What the plan answers, if this step makes the page ask: { yes, text }.
+let answered = ''; // The question that got this answer.
+let round = 0; // Counts the pieces of work: what an earlier one chose in a list of many goes.
 const waiting = new Map();
 const known = new Set();
 
@@ -46,6 +49,7 @@ function leave() {
   target = undefined;
   known.clear();
   asked = '';
+  round = Date.now();
 }
 
 async function connect() {
@@ -79,9 +83,19 @@ async function connect() {
     }
     if (d.method === 'Page.javascriptDialogOpening') {
       // A plain message is read and closed. A question ("Really delete?") is the bot's to answer.
-      const told = d.params.type === 'alert';
-      if (!told) asked = String(d.params.message).slice(0, 300);
-      send('Page.handleJavaScriptDialog', { accept: told }).catch(() => undefined);
+      const { type } = d.params;
+      const message = String(d.params.message).slice(0, 300);
+      const known =
+        reply &&
+        ((type === 'prompt' && reply.text !== undefined) || (type === 'confirm' && reply.yes));
+      if (known) answered = message;
+      else if (type !== 'alert') asked = message;
+      send('Page.handleJavaScriptDialog', {
+        accept: type === 'alert' || Boolean(known),
+        ...(known && type === 'prompt' ? { promptText: reply.text } : {}),
+      }).catch(() => undefined);
+      // One answer for one question: a second one was not in the plan.
+      if (known) reply = null;
     }
   };
   await send('Page.enable');
@@ -170,12 +184,18 @@ const find = (n) =>
     const parts = [...e.getClientRects()].filter((b) => b.width > 3 && b.height > 3)
       .sort((a, b) => b.width * b.height - a.width * a.height);
     if (parts.length > 1) r = parts[0];
-    const x = r.left + r.width / 2, y = r.top + Math.min(r.height / 2, 200);
-    const top = document.elementFromPoint(x, y);
+    let x = r.left + r.width / 2, y = r.top + Math.min(r.height / 2, 200);
+    const top = e.ownerDocument.elementFromPoint(x, y);
+    // Inside a page of the page: the hand counts from the corner of the outer one.
+    for (let w = e.ownerDocument.defaultView; w.frameElement; w = w.parent) {
+      const f = w.frameElement, b = f.getBoundingClientRect();
+      x += b.left + f.clientLeft; y += b.top + f.clientTop;
+    }
     const free = !top || e.contains(top) || top.contains(e)
       || [...(e.labels || [])].some((l) => l.contains(top)) || e.getRootNode() !== document;
     return { x, y, tag: e.tagName, type: e.type || '', covered: !free, checked: e.checked,
-      off: !!e.disabled, opts: e.tagName === 'SELECT' ? [...e.options].map((o) => o.text.trim()) : null };
+      off: !!e.disabled, on: /checkbox|switch|radio/.test(e.getAttribute('role') ?? '')
+        ? e.getAttribute('aria-checked') === 'true' : null, opts: e.tagName === 'SELECT' ? [...e.options].map((o) => o.text.trim()) : null };
   })()`);
 
 async function click(at, count = 1, button = 'left') {
@@ -198,7 +218,11 @@ async function choose(n, at, text) {
   const i =
     same >= 0 ? same : like.length === 1 ? at.opts.findIndex((o) => low(o).includes(want)) : -1;
   if (i < 0) throw new Error('the list has no such entry');
-  await js(`(() => { const e = window.__els[${n}]; e.selectedIndex = ${i}; ${changed()} })()`);
+  await js(`(() => { const e = window.__els[${n}]; 
+    if (e.multiple) {
+      if (e.__round !== ${round}) for (const o of e.options) o.selected = false;
+      e.__round = ${round}; e.options[${i}].selected = true;
+    } else e.selectedIndex = ${i}; ${changed()} })()`);
   await calm();
 }
 
@@ -206,7 +230,7 @@ async function choose(n, at, text) {
 async function write(n, at, text) {
   await click(at);
   await js(`(() => { const e = window.__els[${n}]; e.focus(); e.select?.();
-    if (e.isContentEditable) getSelection().selectAllChildren(e); })()`);
+    if (e.isContentEditable) e.ownerDocument.getSelection().selectAllChildren(e); })()`);
   if (text === '') await key('Delete');
   else {
     const letters = [...text];
@@ -263,6 +287,11 @@ function plainDate(type, text, monthFirst) {
 async function set(n, at, text) {
   if (at.opts) return choose(n, at, text);
   if (at.type === 'password') throw new Error('a password is the person’s to type');
+  // A switch the page has drawn itself.
+  if (at.on !== null && !/checkbox|radio/.test(at.type)) {
+    if (at.on !== /^(1|true|on|yes|checked)$/i.test(text)) await click(at);
+    return calm();
+  }
   if (/checkbox|radio/.test(at.type)) {
     const on = /^(1|true|on|yes|checked)$/i.test(text);
     if (at.checked !== on) await click(at);
@@ -288,6 +317,8 @@ async function set(n, at, text) {
 
 async function act(s) {
   asked = '';
+  answered = '';
+  reply = s.reply ?? null;
   if (s.do === 'go') {
     await send('Page.navigate', { url: s.url });
     await sleep(60);
@@ -435,7 +466,11 @@ async function answer(url, body) {
     const value = await act(body);
     if (asked) throw new Error(`the page asked "${asked}" and got no for an answer`);
     await connect();
-    return { ok: true, ...(typeof value === 'string' ? { value } : {}) };
+    return {
+      ok: true,
+      ...(typeof value === 'string' ? { value } : {}),
+      ...(answered ? { answered } : {}),
+    };
   }
   return { error: 'unknown' };
 }

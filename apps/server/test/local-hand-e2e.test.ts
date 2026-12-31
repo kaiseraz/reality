@@ -18,7 +18,8 @@ const PAGE = `<!doctype html><title>Order</title><h1>Order</h1>
 <label>Name <input id=n></label> <label>Day <input type=date id=d></label> <label>Until <input type=date id=u></label> <label>At <input type=time id=t></label> <label><input type=checkbox id=x> Express</label>
 <button onclick="out.textContent = 'Sent: ' + [n.value, m.value, x.checked, d.value, u.value, t.value].join(', ')">Send</button>
 <div><b>Old order</b> <button onclick="old.textContent = 'Repeated'">Repeat</button></div>
-<p id=old></p><p id=out></p>`;
+<p id=old></p><iframe srcdoc="<label>Coupon <input id=c></label><button onclick='parent.old.textContent += String.fromCharCode(32) + c.value'>Use it</button>"></iframe>
+<button onclick="if (confirm('Clear the old order?')) old.textContent += ' cleared'">Clear</button><p id=out></p>`;
 
 /** The bot: opens the page, hands the clicking over, then only words. */
 class Bot implements AgentModel {
@@ -33,6 +34,11 @@ class Bot implements AgentModel {
           'Set "Name" to "Volta"',
           'Choose the material "PETG"',
           'Press "Repeat" at the entry "Old order"',
+          // Inside a page of the page, and a question in a box of the browser.
+          'Set "Coupon" to "K7"',
+          'Press "Use it"',
+          'Press "Clear"',
+          'Confirm the question',
           'Tick "Express"',
           // As people write them; the browser here shows the month first.
           'Set "Day" to "03/04/2027"',
@@ -40,7 +46,7 @@ class Bot implements AgentModel {
           'Set "At" to "2:30 PM"',
           'Press "Send"',
         ],
-        done_when: 'The page shows "Sent"',
+        done_when: 'The page shows "Sent" and "Repeated K7 cleared"',
       },
     ],
   ];
@@ -135,6 +141,7 @@ describe.skipIf(process.env.RUN_COMPUTER_TESTS !== '1')('the local hand on a rea
 
     const got = JSON.stringify(bot.seen[2]?.messages.at(-1));
     expect(got).toContain('The local helper says it is done');
+    expect(got).toContain('Repeated K7 cleared');
     expect(got).toContain('Sent: Volta, PETG, true, 2027-03-04, 2027-03-17, 14:30');
     expect(got.match(/"type":"image"/g)).toHaveLength(1);
     const { messages } = (await app.inject({ url: `/api/chats/${chat.id}` })).json<{

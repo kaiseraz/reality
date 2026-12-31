@@ -16,27 +16,33 @@ Kostenlos ist das Klicken. Der Bot plant und beurteilt weiter mit seinem Modell,
 
 ## Wie gut es ist
 
-Drei neue Schlusstests mit je 28 Aufgaben (20 Webseiten, 8 Programme): vorher versiegelt, Code eingefroren, ein Durchlauf. Nach jedem wurden die Fehler behoben.
+Fünf neue Schlusstests mit je 28 Aufgaben (20 Webseiten, 8 Programme): vorher versiegelt, Code eingefroren, ein Durchlauf. Nach jedem wurden die Fehler behoben.
 
 | Schlusstest | Webseiten | Programme | Zusammen |
 | ----------- | --------- | --------- | -------- |
 | A           | 16 von 20 | 5 von 8   | 21 / 28  |
 | B           | 15 von 20 | 7 von 8   | 22 / 28  |
 | C           | 18 von 20 | 5 von 8   | 23 / 28  |
+| D (schwer)  | 9 von 20  | 6 von 8   | 15 / 28  |
+| E (schwer)  | 15 von 20 | 7 von 8   | 22 / 28  |
 
-- **Die ehrliche Zahl für nie Gesehenes ist C: 23 von 28.** Alle 5 Fehler sind danach behoben und einzeln wiederholt, das ist aber kein neuer Schlusstest. Ein Fehler (w01) lag an der Prüfung, nicht am Helfer. Bei einer Aufgabe (w17) konnte die Prüfung nicht scheitern, sie ist also kein Beleg.
+D und E sind absichtlich schwerer: 400 Zeilen, Seite in der Seite, Kalender, Rückfragen des Browsers, Ordnerbäume, mehrdeutige Einträge, mehrere Fenster.
+
+- **Die ehrliche Zahl für nie Gesehenes ist 22 bis 23 von 28 (C und E).** In E war eine Aufgabe (y17) von der Testseite falsch gebaut, sie zählt trotzdem als Fehler. In D bestellte der Helfer einmal die falsche Zeile, in E stornierte er einmal eine von zwei gleichen Buchungen. Seitdem hält er an und fragt, welche gemeint ist.
+- Alle 5 Fehler aus C sind danach behoben und einzeln wiederholt, das ist aber kein neuer Schlusstest. Ein Fehler (w01) lag an der Prüfung, nicht am Helfer. Bei einer Aufgabe (w17) konnte die Prüfung nicht scheitern, sie ist also kein Beleg.
 - In A und B meldete der Helfer einige Male fälschlich „fertig“, und in B drückte er zweimal den Knopf der falschen Zeile. Seitdem gibt es eine Sperre: Ist der genannte Eintrag nicht zu sehen, wird in keiner anderen Zeile gedrückt. In C kam beides nicht vor.
-- Bekannte Aufgaben am Ende: Webseiten 76 von 77, 19 von 20 und 20 von 20; Programme 12 von 12, 8 von 8, 7 von 8 und 8 von 8.
+- Bekannte Aufgaben am Ende (B bis E noch einmal, mit dem Endstand): Webseiten 80 von 80, Programme 28 von 28. Das zeigt nur, dass nichts zurückgefallen ist.
+- **Nie doppelt drücken:** Antwortete eine Seite langsam, bestellte der Helfer im Test zweimal. Jetzt wartet er bis zu 7 s und drückt denselben Knopf nur wieder, wenn etwas Neues eingetragen ist. Geprüft mit 0,3 bis 9 s Verzögerung.
 - Tempo: Webseiten im Schnitt 7 bis 9 s, klare Schritte 1 bis 2 s, Programme 5 bis 38 s, dazu einmal das Laden.
 - Textstellen: Bei 25 von 28 Fragen war die Antwort dabei, mit rund 2.750 Zeichen statt 19.089 (dort 14 von 28).
 - In der App geprüft: einschalten, laden, Formular (4 s, ohne Modell), Zylinder in FreeCAD mit richtigen Maßen gespeichert, ausschalten beendet das Modell. Der Bot folgte dabei einem festen Drehbuch, um kein Guthaben zu verbrauchen.
 
 ## Noch offen
 
-- Mit einem echten Bot (Claude), der die Schritte selbst schreibt, noch nicht gemessen: Das kostet Guthaben.
+- Mit einem echten Bot (Claude, rund 0,40 $) nur vier Aufgaben: Urlaubsformular, deutsches Terminformular, Ticket und Schraube in FreeCAD, alle richtig. Der Helfer braucht für 7 Formularschritte etwa 2 s.
 - Nur auf diesem Laptop getestet (Windows, i5-1145G7, 16 GB). Mac, Linux und Windows auf ARM sind vorbereitet, aber nie gelaufen.
-- Nicht gemessen: Zeichnen in KiCad, eingebettete Seiten, Anmeldungen, sehr große Tabellen.
-- Rückfragen der Seite, die ein Eingabefenster des Browsers öffnen (`prompt`), kann der Helfer nicht ausfüllen.
+- Nicht gemessen: Zeichnen in KiCad, eingebettete Seiten von fremden Adressen, Anmeldungen.
+- Rückfragen des Browsers beantwortet der Helfer nur, wenn der Plan die Antwort nennt. Sonst wird abgelehnt und der Bot gefragt.
 
 ## Wie es dazu kam
 

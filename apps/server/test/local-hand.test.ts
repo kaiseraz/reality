@@ -16,7 +16,15 @@ import {
   type Screen,
   screenLines,
 } from '../src/hand/screen.ts';
-import { inRow, missingValues, rightRow, rowNamed, unwanted } from '../src/hand/web.ts';
+import {
+  answerTo,
+  inRow,
+  missingValues,
+  monthOf,
+  rightRow,
+  rowNamed,
+  unwanted,
+} from '../src/hand/web.ts';
 
 const screen = (els: Element[], more: Partial<Screen> = {}): Screen => ({
   title: 'Page',
@@ -83,9 +91,41 @@ describe('what is caught before a page is touched', () => {
     const step = 'Press "Edit" at the ticket "Door"';
     expect(inRow(screen([button('Edit (Fan)'), button('Edit (Door High)')]), step)).toBe(1);
     expect(inRow(screen([button('Edit (Door)'), button('Edit (Door 2)')]), step)).toBe(-1);
+    const day = [button('Cancel (Ada 11:00)'), button('Cancel (Ada 15:00)')];
+    expect(inRow(screen(day), 'Press "Cancel" for "Ada"')).toBe(-1);
+    expect(inRow(screen(day), 'Press "Cancel" for "Ada" at "15:00"')).toBe(1);
+    const jobs = [button('Stop (Bracket Ada)'), button('Stop (Bracket v2 Bo)')];
+    const cells = ['Bracket', 'Ada', 'Bracket v2', 'Bo'].map((name) => ({
+      role: 'static_text',
+      name,
+      disabled: false,
+    }));
+    expect(inRow(screen([...jobs, ...cells]), 'Press "Stop" for "Bracket"')).toBe(0);
+    expect(inRow(screen([...jobs, ...cells]), 'Press "Stop" for "Bracket v2"')).toBe(1);
     const alone = (row: string) => screen([{ role: 'button', name: 'Edit', row }]);
     expect(inRow(alone('Door High Edit'), step)).toBe(0);
     expect(inRow(alone('Fan Low Edit'), step)).toBe(-1);
+  });
+
+  it('answers a question of the page only as the plan says', () => {
+    const say = (...steps: string[]) => answerTo(steps, 'Remove (Lid v1)');
+    expect(say('Press "Remove" for "Lid v1"', 'Confirm the question')).toEqual({ yes: true });
+    expect(say('Press "Remove" for "Lid v1"')).toBeNull();
+    expect(say('Press "Remove" for "Lid v1"', 'Do not confirm')).toBeNull();
+    expect(say('Press "Remove"', 'Press "Next"', 'Confirm the question')).toBeNull();
+    expect(say('Press "Remove"', 'Enter "Base v3" as the new name and confirm')).toEqual({
+      text: 'Base v3',
+      yes: true,
+    });
+    expect(say('Press "Remove"', 'Set "Reason" to "old"')).toEqual({ text: 'old' });
+  });
+
+  it('knows which month a calendar shows', () => {
+    expect(monthOf('Go to March 2027')).toBe(2027 * 12 + 2);
+    expect(monthOf('17. März 2027')).toBe(2027 * 12 + 2);
+    expect(monthOf('Dezember 2026')).toBe(2026 * 12 + 11);
+    expect(monthOf('Mark 2027 parts')).toBeNaN();
+    expect(monthOf('17')).toBeNaN();
   });
 
   it('takes the button in the row the plan names', () => {
@@ -240,6 +280,145 @@ describe('the local hand at work', () => {
     expect(sent).toBe(true);
   });
 
+  it('says so when a page asks something the plan does not answer, and answers when it does', async () => {
+    const page = () => {
+      const replies: unknown[] = [];
+      const hands: Hands = {
+        call: async <T>(path: string, body: Record<string, unknown> = {}) => {
+          if (path === '/front') return { kind: 'web' } as T;
+          if (path !== '/act') return screen([button('Remove')]) as T;
+          replies.push(body.reply);
+          return (
+            body.reply
+              ? { ok: true, answered: 'Really?' }
+              : { error: 'the page asked "Really?" and got no for an answer' }
+          ) as T;
+        },
+      };
+      const run = (steps: string[]) =>
+        operateLocally(
+          {
+            hands,
+            model: async () => 'no model is needed here',
+            picture: async () => ({ text: '' }),
+            mayGoOn: async () => null,
+            tell: async () => {},
+          },
+          steps,
+          'It is gone',
+        );
+      return { replies, run };
+    };
+    const no = page();
+    const out = await no.run(['Press "Remove"']);
+    expect(out.gaveUp).toBe(true);
+    expect(out.text).toContain('the page asked "Really?"');
+    expect(no.replies).toEqual([undefined]);
+    const yes = page();
+    expect((await yes.run(['Press "Remove"', 'Confirm the question'])).gaveUp).toBe(false);
+    expect(yes.replies).toEqual([{ yes: true }]);
+  });
+
+  it('waits for words and for a field to be switched on, and stops at a button that stays off', async () => {
+    const run = async (steps: string[], at: (looks: number) => Element[], done = 'It is set') => {
+      let looks = 0;
+      const sent: unknown[] = [];
+      const hands: Hands = {
+        call: async <T>(path: string, body: Record<string, unknown> = {}) => {
+          if (path === '/front') return { kind: 'web' } as T;
+          if (path !== '/act') return screen(at(++looks)) as T;
+          sent.push([body.do, body.text]);
+          return { ok: true, value: body.text } as T;
+        },
+      };
+      const out = await operateLocally(
+        {
+          hands,
+          model: async () => {
+            throw new Error('no model is needed here');
+          },
+          picture: async () => ({ text: '' }),
+          mayGoOn: async () => null,
+          tell: async () => {},
+        },
+        steps,
+        done,
+      );
+      return { sent, out };
+    };
+    const text = (name: string): Element => ({ role: 'static_text', name, disabled: false });
+    const box = (disabled: boolean): Element => ({ role: 'text_field', name: 'It is', disabled });
+    const late = await run(['Wait until it says "Ready"', 'Set the text field to "x1"'], (n) => [
+      text(n > 2 ? 'Ready' : 'Loading'),
+      { ...box(n < 5), value: n > 5 ? 'x1' : '' },
+    ]);
+    expect(late.sent).toEqual([['set', 'x1']]);
+    expect(late.out.gaveUp).toBe(false);
+    const off = await run(['Press "Release"'], () => [
+      { ...button('Release'), disabled: true },
+      button('Cancel'),
+    ]);
+    expect(off.sent).toEqual([]);
+    expect(off.out.text).toContain('"Release" is switched off');
+  }, 20_000);
+
+  it('never sends a second time because the page is slow to answer', async () => {
+    const run = async (late: number, name = 'Save') => {
+      let since = -1;
+      let presses = 0;
+      const hands: Hands = {
+        call: async <T>(path: string) => {
+          if (path === '/front') return { kind: 'web' } as T;
+          if (path === '/act') {
+            presses++;
+            since = 0;
+            return { ok: true } as T;
+          }
+          if (since >= 0) since++;
+          const sent = since > late;
+          return screen([
+            button('Help'),
+            button(name),
+            ...(sent ? [{ role: 'static_text', name: 'Saved.', disabled: false }] : []),
+          ]) as T;
+        },
+      };
+      const out = await operateLocally(
+        {
+          hands,
+          model: async () => ({
+            steps: async () => `press 1 "${name}"`,
+            judge: async () => ({}),
+            lines: async () => [],
+          }),
+          picture: async () => ({ text: '' }),
+          mayGoOn: async () => null,
+          tell: async () => {},
+        },
+        [`Press "${name}"`],
+        'It says "Saved."',
+      );
+      return { presses, out };
+    };
+    const slow = await run(4);
+    expect(slow.presses).toBe(1);
+    expect(slow.out.gaveUp).toBe(false);
+    expect((await run(4, 'Place order')).presses).toBe(1);
+    expect((await run(9, 'Go')).presses).toBe(1);
+    const never = await run(1000);
+    expect(never.presses).toBe(1);
+    expect(never.out.gaveUp).toBe(true);
+  }, 60_000);
+
+  it('is not done while the words waited for do not stand there', async () => {
+    const b = bench([]);
+    const out = await b.run(['Set "Name" to "Volta"', 'Press "Send"'], 'It says "Paid"');
+    expect(out.gaveUp).toBe(true);
+    expect(out.text).toContain('"Paid" does not stand there');
+    const gone = await bench([]).run(['Set "Name" to "Volta"', 'Press "Send"'], '"Paid" is gone');
+    expect(gone.gaveUp).toBe(false);
+  });
+
   it('does not call done what the page objects to', async () => {
     let sent = false;
     const hands: Hands = {
@@ -377,6 +556,11 @@ describe('the local hand at work', () => {
       name: 'Austria',
       from: 'Country',
     });
+    expect(clauses('Tick "A", "B" and "C"')).toEqual(['Tick "A"', 'Tick "B"', 'Tick "C"']);
+    expect(clauses('In "Sensors" select "Left" and "Top"')).toEqual([
+      'In "Sensors" select "Left"',
+      'In "Sensors" select "Top"',
+    ]);
     expect(clauses('On the tab "Fans" tick "A" and untick "B"')).toEqual([
       'Choose "Fans"',
       'tick "A"',
