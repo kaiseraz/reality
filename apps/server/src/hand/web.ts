@@ -217,12 +217,26 @@ export function rightRow(plan: string, screen: Screen, n: number, named?: string
   return one[0] ? screen.els.indexOf(one[0]) : n;
 }
 
+/** 'Press "Edit" at the ticket "Door"': that button, if there is one of it and it stands there. */
+export function inRow(screen: Screen, part: string): number {
+  const [name, row, more] = quoted(part);
+  if (!name || !row || more !== undefined) return -1;
+  const all = screen.els.flatMap((e, i) =>
+    /button|link/.test(e.role) && !e.disabled && low(bare(e.name)) === low(name) ? [i] : [],
+  );
+  const beside = (e?: Element) => low(e?.row ?? e?.name.slice(bare(e.name).length));
+  const hit = all.filter((i) => beside(screen.els[i]).includes(low(row)));
+  return hit.length === 1 ? (hit[0] ?? -1) : -1;
+}
+
 export class WebHand {
   private readonly did: string[] = [];
   private readonly plan: string;
   private screen: Screen = EMPTY;
   private came: string[] = [];
   private readonly ever = new Set<string>();
+  /** What a field made of a text: "03/15/2027" stands there as "2027-03-15". */
+  private readonly became = new Map<string, string>();
   private hint = '';
   private acts = 0;
   private corrections = 0;
@@ -342,12 +356,19 @@ export class WebHand {
       const d = readDirect(part);
       if (!d || d.do === 'key' || d.do === 'type') return false;
       // 'Press "Edit" in the row "Door"': which of them is meant takes a look at the page.
-      if (d.do !== 'set' && d.do !== 'choose' && quoted(part).length > 1) return false;
-      let at = place(d, this.screen.els, true);
+      const inOne = d.do !== 'set' && d.do !== 'choose' && quoted(part).length > 1;
+      if (inOne && d.do !== 'press') return false;
+      const find = () => {
+        if (!inOne) return place(d, this.screen.els, true);
+        const n = inRow(this.screen, part);
+        const e = this.screen.els[n];
+        return e ? { step: { do: 'press', n }, e } : null;
+      };
+      let at = find();
       for (let i = 0; i < 4 && !at; i++) {
         await sleep(400);
         this.screen = await this.look();
-        at = place(d, this.screen.els, true);
+        at = find();
       }
       if (!at?.e) return false;
       const n = Number(at.step.n);
@@ -367,11 +388,17 @@ export class WebHand {
           line: '',
         });
       if (this.did.length === lines || this.did.slice(lines).some(failed)) return false;
+      // Its entry may be gone after a "Delete": it was used all the same.
+      if (inOne) this.did.push(`note ${quote(quoted(part)[1])}`);
       const now = d.do === 'set' ? this.screen.els.find((e) => e.name === label) : undefined;
-      if (now?.value !== undefined && d.do === 'set' && holds(now) !== low(d.text)) return false;
+      if (now?.value !== undefined && d.do === 'set' && !this.holdsIt(now, d.text)) return false;
     }
     this.screen = await this.look();
     return missingValues(this.plan, this.did, this.screen).length === 0;
+  }
+
+  private holdsIt(e: Element, text: string): boolean {
+    return holds(e) === low(text) || holds(e) === this.became.get(low(text));
   }
 
   /** 'Add "2" of the "Caliper"' with a counter in its row: so many presses, no more. */
@@ -704,7 +731,7 @@ export class WebHand {
       this.hint = 'That box is on already.';
       return 'on';
     }
-    if (THROWS_AWAY.test(e.name) && !/cancel|abbrech|discard|close/i.test(plan)) {
+    if (THROWS_AWAY.test(e.name) && !/\b(cancel|abbrech|discard|close\b)/i.test(plan)) {
       const go = this.screen.els.find(
         (x) =>
           /button/.test(x.role) && /^(ok|save|open|create|next|yes|apply|speichern)$/i.test(x.name),
@@ -865,6 +892,7 @@ export class WebHand {
       this.screen = await this.look();
       return 'again';
     }
+    if (step.do === 'set' && out.value) this.became.set(low(step.text), low(out.value));
     let now = await this.look();
     if (step.do === 'press' && this.waitsAfter(before.els[Number(step.n)]?.name ?? ''))
       now = await this.waitForNews(before, now);

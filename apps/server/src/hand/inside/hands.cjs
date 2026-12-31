@@ -226,6 +226,40 @@ async function write(n, at, text) {
     throw new Error(`the field holds "${String(holds).slice(0, 60)}" now`);
 }
 
+const MONTHS = 'jan feb mar apr may jun jul aug sep oct nov dec'.split(' ');
+const GERMAN = { mär: 'mar', mrz: 'mar', mai: 'may', okt: 'oct', dez: 'dec' };
+
+/**
+ * A day or a time as people write it, in the form such a field takes. "03/04/2027" is read in the
+ * order the browser itself shows dates in. Anything else stays as it is, never guessed.
+ */
+function plainDate(type, text, monthFirst) {
+  const two = (x) => String(x).padStart(2, '0');
+  const t = text.trim();
+  if (type === 'time') {
+    const m = /^(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?$/i.exec(t);
+    if (!m) return /^\d:\d{2}$/.test(t) ? `0${t}` : text;
+    return `${two((m[1] % 12) + (/p/i.test(m[3]) ? 12 : 0))}:${m[2] ?? '00'}`;
+  }
+  if (type !== 'date') return text;
+  let y, m, d;
+  const n = /^(\d{1,2})([./-])\s?(\d{1,2})\2\s?(\d{4})$/.exec(t);
+  const w =
+    /^(\d{1,2})(?:st|nd|rd|th)?\.?\s+(\p{L}{3})\p{L}*\.?,?\s+(\d{4})$/u.exec(t) ??
+    /^(\p{L}{3})\p{L}*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$/u.exec(t);
+  if (n) {
+    const [a, b] = [Number(n[1]), Number(n[3])];
+    y = n[4];
+    [m, d] = b > 12 || (a <= 12 && n[2] !== '.' && monthFirst) ? [a, b] : [b, a];
+  } else if (w) {
+    const word = (/\d/.test(w[1]) ? w[2] : w[1]).toLowerCase();
+    y = w[3];
+    m = MONTHS.indexOf(GERMAN[word] ?? word) + 1;
+    d = Number(/\d/.test(w[1]) ? w[1] : w[2]);
+  }
+  return m >= 1 && m <= 12 && d >= 1 && d <= 31 ? `${y}-${two(m)}-${two(d)}` : text;
+}
+
 async function set(n, at, text) {
   if (at.opts) return choose(n, at, text);
   if (at.type === 'password') throw new Error('a password is the person’s to type');
@@ -235,14 +269,19 @@ async function set(n, at, text) {
     return calm();
   }
   if (/^(date|time|month|color|range|week|datetime-local)$/.test(at.type)) {
+    const monthFirst = await js(
+      `new Intl.DateTimeFormat().formatToParts(0).find((p) => /day|month/.test(p.type)).type === 'month'`,
+    );
+    const value = plainDate(at.type, text, monthFirst);
     const held = await js(`(() => { const e = window.__els[${n}];
       const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-      d.call(e, ${JSON.stringify(text)}); ${changed('return e.value;')} })()`);
+      d.call(e, ${JSON.stringify(value)}); ${changed('return e.value;')} })()`);
     if (!held)
       throw new Error(
         `it takes ${at.type === 'date' ? 'YYYY-MM-DD' : `another form of ${at.type}`}`,
       );
-    return calm();
+    await calm();
+    return held;
   }
   return write(n, at, text);
 }
@@ -393,10 +432,10 @@ async function answer(url, body) {
   }
   if (url === '/act') {
     await connect();
-    await act(body);
+    const value = await act(body);
     if (asked) throw new Error(`the page asked "${asked}" and got no for an answer`);
     await connect();
-    return { ok: true };
+    return { ok: true, ...(typeof value === 'string' ? { value } : {}) };
   }
   return { error: 'unknown' };
 }

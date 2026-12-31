@@ -15,6 +15,8 @@ export interface Element {
   /** How something drawn as a button is styled: it changes when it is chosen. */
   look?: string | undefined;
   disabled?: boolean | undefined;
+  /** What stands beside the only button of its name; the others carry it in their names. */
+  row?: string | undefined;
   /** It stands in the part of the page that shows. */
   in?: boolean | undefined;
 }

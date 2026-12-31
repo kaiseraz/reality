@@ -217,6 +217,15 @@ const BACKGROUND =
   /(^|\.)(google\.com|googleapis\.com|gstatic\.com|gvt1\.com|gvt2\.com|googleusercontent\.com|doubleclick\.net)$/;
 export const isBackgroundHost = (host: string) => BACKGROUND.test(host.toLowerCase());
 
+/** Whether a page with little text shows words of its own already, not only that it is loading. */
+export const saysSomething = (text: string): boolean => {
+  const t = text.replace(/\s+/g, ' ').trim();
+  return (
+    t.length >= 20 &&
+    !/\bloading\b|please wait|just a moment|javascript|lädt|wird geladen|bitte warten/i.test(t)
+  );
+};
+
 /**
  * A page that asks whether a person is there, instead of what was asked for. A bot does not answer
  * that for a person: it says so, and works with another source until the person did.
@@ -1667,9 +1676,13 @@ export class BotComputers {
     let person = asksForPerson(String(data.title ?? ''), data.text);
     const file = /\.(pdf|png|jpe?g|gif|webp|svg|step|stp|stl|zip)([?#]|$)/i.test(url);
     const early = () => !own && !failed && !file && data.text.trim().length < 200;
-    for (let i = 0; i < 8 && (person || early()); i++) {
+    // A short page that says something and stays as it is has nothing more to come.
+    let same = 0;
+    for (let i = 0; i < 8 && (person || (early() && same < 2)); i++) {
       await new Promise((r) => setTimeout(r, 1000));
+      const before = data.text;
       data = await look();
+      same = data.text === before && saysSomething(data.text) ? same + 1 : 0;
       person = asksForPerson(String(data.title ?? ''), data.text);
     }
     const { text } = data;

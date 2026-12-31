@@ -15,9 +15,10 @@ import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
 
 const PAGE = `<!doctype html><title>Order</title><h1>Order</h1>
 <label>Material <select id=m><option>PLA</option><option>PETG</option></select></label>
-<label>Name <input id=n></label> <label><input type=checkbox id=x> Express</label>
-<button onclick="out.textContent = 'Sent: ' + [n.value, m.value, x.checked].join(', ')">Send</button>
-<p id=out></p>`;
+<label>Name <input id=n></label> <label>Day <input type=date id=d></label> <label>Until <input type=date id=u></label> <label>At <input type=time id=t></label> <label><input type=checkbox id=x> Express</label>
+<button onclick="out.textContent = 'Sent: ' + [n.value, m.value, x.checked, d.value, u.value, t.value].join(', ')">Send</button>
+<div><b>Old order</b> <button onclick="old.textContent = 'Repeated'">Repeat</button></div>
+<p id=old></p><p id=out></p>`;
 
 /** The bot: opens the page, hands the clicking over, then only words. */
 class Bot implements AgentModel {
@@ -31,7 +32,12 @@ class Bot implements AgentModel {
         steps: [
           'Set "Name" to "Volta"',
           'Choose the material "PETG"',
+          'Press "Repeat" at the entry "Old order"',
           'Tick "Express"',
+          // As people write them; the browser here shows the month first.
+          'Set "Day" to "03/04/2027"',
+          'Set "Until" to "17. März 2027"',
+          'Set "At" to "2:30 PM"',
           'Press "Send"',
         ],
         done_when: 'The page shows "Sent"',
@@ -63,6 +69,9 @@ const little: LittleModel = {
           `set ${n('Name')} "Name" = "Volta"`,
           `set ${n('Material')} "Material" = "PETG"`,
           `press ${n('Express')} "Express"`,
+          `set ${n('Day')} "Day" = "03/04/2027"`,
+          `set ${n('Until')} "Until" = "17. März 2027"`,
+          `set ${n('At')} "At" = "2:30 PM"`,
           `press ${n('Send')} "Send"`,
         ].join('\n');
   },
@@ -126,13 +135,14 @@ describe.skipIf(process.env.RUN_COMPUTER_TESTS !== '1')('the local hand on a rea
 
     const got = JSON.stringify(bot.seen[2]?.messages.at(-1));
     expect(got).toContain('The local helper says it is done');
-    expect(got).toContain('Sent: Volta, PETG, true');
+    expect(got).toContain('Sent: Volta, PETG, true, 2027-03-04, 2027-03-17, 14:30');
     expect(got.match(/"type":"image"/g)).toHaveLength(1);
     const { messages } = (await app.inject({ url: `/api/chats/${chat.id}` })).json<{
       messages: { role: string; text: string }[];
     }>();
     const did = messages.filter((m) => m.role === 'action').map((m) => m.text);
     expect(did).toContain('on its desktop: sets "Name" to "Volta"');
+    expect(did).toContain('on its desktop: presses "Repeat"');
     expect(did).toContain('on its desktop: presses "Send"');
     await app.close();
   }, 300_000);

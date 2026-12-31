@@ -277,6 +277,18 @@
           out[i].name = `${out[i].name} (${t[k]})`.slice(0, 120);
         });
     }
+  // A button that is alone of its name: what stands beside it says which entry it belongs to.
+  out.forEach((e, i) => {
+    if (!/button|link/.test(e.role) || !e.name || same.get(`${e.role}|${e.name}`)?.length !== 1)
+      return;
+    let b = els[i].parentElement;
+    for (let k = 0; k < 5 && b && b !== document.body; k++, b = b.parentElement) {
+      const t = txt(b.innerText);
+      if (t.length <= e.name.length) continue;
+      if (t.length < 200) e.row = t;
+      return;
+    }
+  });
   window.__els = els;
   return {
     title: document.title,

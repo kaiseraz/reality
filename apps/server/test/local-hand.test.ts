@@ -16,7 +16,7 @@ import {
   type Screen,
   screenLines,
 } from '../src/hand/screen.ts';
-import { missingValues, rightRow, rowNamed, unwanted } from '../src/hand/web.ts';
+import { inRow, missingValues, rightRow, rowNamed, unwanted } from '../src/hand/web.ts';
 
 const screen = (els: Element[], more: Partial<Screen> = {}): Screen => ({
   title: 'Page',
@@ -77,6 +77,15 @@ describe('what is caught before a page is touched', () => {
     expect(missingValues(plan, ['set "Material" = "PETG"'], now)).toEqual([]);
     expect(missingValues('Choose "PETG" or, if there is none, any other.', [], now)).toEqual([]);
     expect(missingValues(plan, ['set "Material" = "PETG" -> failed: gone'], now)).toEqual(['PETG']);
+  });
+
+  it('finds the button beside what the step names, and no other', () => {
+    const step = 'Press "Edit" at the ticket "Door"';
+    expect(inRow(screen([button('Edit (Fan)'), button('Edit (Door High)')]), step)).toBe(1);
+    expect(inRow(screen([button('Edit (Door)'), button('Edit (Door 2)')]), step)).toBe(-1);
+    const alone = (row: string) => screen([{ role: 'button', name: 'Edit', row }]);
+    expect(inRow(alone('Door High Edit'), step)).toBe(0);
+    expect(inRow(alone('Fan Low Edit'), step)).toBe(-1);
   });
 
   it('takes the button in the row the plan names', () => {
@@ -197,6 +206,38 @@ describe('the local hand at work', () => {
     const out = await b.run(['Set "Name" to "Volta" and press "Send"']);
     expect(out).toMatchObject({ gaveUp: false });
     expect(b.calls.filter((c) => /^(set|press)/.test(c))).toEqual(['set 0', 'press 1']);
+  });
+
+  it('takes a day the field writes in its own way for filled in', async () => {
+    let day = '';
+    let sent = false;
+    const hands: Hands = {
+      call: async <T>(path: string, body: Record<string, unknown> = {}) => {
+        if (path === '/front') return { kind: 'web' } as T;
+        const set = path === '/act' && body.do === 'set';
+        if (set) day = body.text === '03/15/2027' ? '2027-03-15' : '';
+        if (path === '/act' && body.do === 'press') sent = day === '2027-03-15';
+        const page = screen([
+          { role: 'text_field', name: 'First day', value: day },
+          button('Send'),
+          ...(sent ? [{ role: 'static_text', name: 'Sent' }] : []),
+        ]);
+        return (path === '/see' ? page : { ok: true, ...(set ? { value: day } : {}) }) as T;
+      },
+    };
+    const out = await operateLocally(
+      {
+        hands,
+        model: async () => 'no model is needed here',
+        picture: async () => ({ text: '' }),
+        mayGoOn: async () => null,
+        tell: async () => {},
+      },
+      ['Set "First day" to "03/15/2027"', 'Press "Send"'],
+      'The page shows "Sent"',
+    );
+    expect(out.gaveUp).toBe(false);
+    expect(sent).toBe(true);
   });
 
   it('does not call done what the page objects to', async () => {

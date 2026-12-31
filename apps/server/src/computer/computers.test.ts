@@ -7,9 +7,20 @@ import {
   computerPath,
   isBackgroundHost,
   normalizeDomain,
+  saysSomething,
   siteOf,
 } from './computers.ts';
 import { viewerFor } from '../chat/tools.ts';
+
+describe('a page with little text', () => {
+  it('is waited for only while it says nothing of its own', () => {
+    expect(saysSomething('# Tickets Show Open Closed')).toBe(true);
+    expect(saysSomething('')).toBe(false);
+    expect(saysSomething('Shop')).toBe(false);
+    expect(saysSomething('Loading the catalogue, one moment')).toBe(false);
+    expect(saysSomething('You need to enable JavaScript to run this app.')).toBe(false);
+  });
+});
 
 describe('paths and programs on a bot computer', () => {
   it('reads ~ as the home of the bot shell, and a bare name as the workspace', () => {
