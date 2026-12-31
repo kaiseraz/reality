@@ -655,10 +655,11 @@ export async function createRuntime(
         screen: computers,
         dir: join(config.ARTIFACT_DIR, 'sketches', 'desk'),
         busy: (botId) => chatEngine.busy(botId),
+        rooms: (botId) => chatEngine.roomsOf(botId),
       })
     : null;
   if (computers && sketchDesk) {
-    sketches.onChange = (chatId, news) => void sketchDesk.changed(chatId, news);
+    sketches.onChange = (chatId, news, by) => void sketchDesk.changed(chatId, news, by);
     computers.onStarted = (botId) => void sketchDesk.started(botId).catch(() => undefined);
   }
   return {

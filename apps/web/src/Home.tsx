@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import type { BotView } from '@reality/schemas';
 import { api, type Health } from './api.ts';
-import { BotAvatar } from './bots/BotAvatar.tsx';
-import { BotFigure } from './bots/BotFigure.tsx';
 import { CommandMenu, matchingCommands, parseCommand, startMission } from './chat/commands.tsx';
 import { ProjectPicker, rememberedProject } from './ProjectPicker.tsx';
 import { BrandMark, Icon } from './ui/Icon.tsx';
@@ -156,11 +154,7 @@ export function Home({
     <div className="home">
       <div className="home-inner">
         <div className="home-hero">
-          {lead ? (
-            <BotFigure name={lead.name} main size={88} state="idle" />
-          ) : (
-            <BrandMark className="home-logo" />
-          )}
+          <BrandMark className="home-logo" />
           <span className="home-word">Reality</span>
         </div>
         <p className="home-sub">{greeting()} How can I help?</p>
@@ -249,15 +243,6 @@ export function Home({
               !foldersOn && <span className="hint">Attach a CSV or drop it here</span>
             )}
             <span className="grow" />{' '}
-            {lead && (
-              <span
-                className="hero-chip"
-                title="Your lead: it decides what this needs and who works on it"
-              >
-                <BotAvatar bot={lead} size={18} showStatus={false} />
-                {lead.name}
-              </span>
-            )}
             {health && (
               <span className="hero-chip">
                 {health.planner === 'kimi'

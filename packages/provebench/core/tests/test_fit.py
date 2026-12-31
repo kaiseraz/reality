@@ -9,7 +9,7 @@ import jsonschema
 import pytest
 from build123d import Box, Compound, Cylinder, Pos, export_step
 
-from provebench.fit import fit, placed, read_part
+from provebench.fit import fit, meets, placed, read_part
 from provebench.sketch import SketchError, build, summary_of
 from provebench.standard import circle_points
 
@@ -220,3 +220,43 @@ def test_a_board_goes_in_as_its_program_drew_it():
     assert after["checks_failed"] == 0, after["failed"]
     with pytest.raises(SketchError):
         placed(board(), {"by": 3})
+
+
+SERVO = {"title": "Servo", "slots": [
+    {"id": "servo", "name": "Servo", "shape": {"type": "box", "size": [40, 20, 40]}, "material": "steel", "max_mass_g": 400},
+    {"id": "horn", "name": "Horn", "shape": {"type": "cylinder", "d": 24, "h": 5}, "at": [10, 0, 40], "material": "aluminium", "max_mass_g": 10},
+    {"id": "board", "name": "Board", "shape": {"type": "box", "size": [30, 30, 20]}, "at": [0, 60, 0], "material": "fr4", "max_mass_g": 40}],
+    "interfaces": [
+        {"id": "axle", "kind": "thread", "between": ["servo", "horn"], "at": [10, 0, 40]},
+        {"id": "wire", "kind": "cable", "between": ["servo", "board"], "at": [0, 10, 10], "to": [0, 45, 15]}]}
+
+
+def test_parts_that_meet_round_a_hole_meet_at_its_rim():
+    horn = Pos(0, 0, 2.5) * (Cylinder(12, 5) - Cylinder(1.25, 5))
+    assert fit(SERVO, "horn", horn)["ok"], bad(fit(SERVO, "horn", horn))
+    assert fit(SERVO, "horn", Pos(0, 0, 2.5) * Cylinder(12, 5))["ok"]
+    servo = Pos(0, 0, 20) * Box(40, 20, 40)
+    assert fit(SERVO, "servo", servo - Pos(10, 0, 38) * Cylinder(1.25, 6))["ok"]
+    # Too low to reach it, with the hole or without; a pin that ends below it; a ring round nothing.
+    for body in (Pos(0, 0, 3.5) * (Cylinder(12, 3) - Cylinder(1.25, 3)),
+                 Pos(0, 0, 3.5) * Cylinder(12, 3),
+                 Pos(0, 0, 3.5) * Cylinder(3, 3),
+                 Pos(0, 0, 2.5) * (Cylinder(12, 5) - Cylinder(10, 5))):
+        assert "joint_axle" in bad(fit(SERVO, "horn", body))
+
+
+def test_a_cable_gives_a_little_and_no_more():
+    low = fit(SERVO, "board", Pos(0, 0, 4) * Box(30, 30, 8))
+    assert low["ok"], bad(low)
+    assert "7.0 mm from the part" in next(c["detail"] for c in low["checks"] if c["id"] == "joint_wire")
+    assert "joint_wire" in bad(fit(SERVO, "board", Pos(0, 0, 1) * Box(30, 30, 2)))
+
+
+def test_where_a_part_meets_its_neighbours_is_said_in_its_own_frame():
+    got = meets(SERVO)
+    assert got["horn"] == [{"id": "axle", "at": [[0, 0, 0]]}]
+    assert got["board"] == [{"id": "wire", "at": [[0, -15, 15]]}]
+    flange_ = meets(SKETCH)["flange"][0]
+    assert len(flange_["holes"]) == 12 and flange_["holes"][0] == [35, 0, 0] and flange_["along"] == [0, 0, 1]
+    # Of a slot with three copies, the one place each of them has.
+    assert meets(SKETCH)["foot"] == [{"id": "feet", "at": [[-10, 0, 15]]}]

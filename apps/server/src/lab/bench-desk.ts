@@ -1,4 +1,4 @@
-import { readdir, stat } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 /** Where a bench shows on a bot's computer: its files, and the Provebench window to open on it. */
@@ -21,6 +21,17 @@ export interface BenchSource {
 const SAFE_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
 /** Files still being written (the bench writes each to a .tmp and renames it). */
 const PARTIAL = /\.(tmp|part)$/;
+
+/** A bench that only reckons (a price, a torque) has no part to look at: its window stays empty. */
+async function showsNothing(scene: string | undefined): Promise<boolean> {
+  if (!scene) return false;
+  try {
+    const { parts } = JSON.parse(await readFile(scene, 'utf8')) as { parts?: unknown };
+    return Array.isArray(parts) && !parts.length;
+  } catch {
+    return false; // half written, or none: it is shown as before
+  }
+}
 
 /** The bench's folder name on the computer: what it is, and which task it came from. */
 export function benchFolder(title: string, taskId: string): string {
@@ -65,8 +76,8 @@ export async function followBench(
     seen.set(name, mark);
     copied++;
   };
-  const open = async () => {
-    if (shown || !seen.has('live.json')) return;
+  const open = async (scene: string | undefined) => {
+    if (shown || !seen.has('live.json') || (await showsNothing(scene))) return;
     shown = true;
     await screen.show(botId, 'provebench', folder).catch(() => undefined);
   };
@@ -79,13 +90,13 @@ export async function followBench(
       // live.json last: when the window reads it, the files it names are there.
       for (const n of names.filter((n) => n !== 'live.json')) await put(n, join(dir, n));
       if (names.includes('live.json')) await put('live.json', join(dir, 'live.json'));
-      await open();
+      await open(names.includes('scene.json') ? join(dir, 'scene.json') : undefined);
     } else if (over) {
       const files = await source.stored();
       for (const f of files.filter((f) => f.name !== 'live.json')) await put(f.name, f.path);
       const live = files.find((f) => f.name === 'live.json');
       if (live) await put(live.name, live.path);
-      await open();
+      await open(files.find((f) => f.name === 'scene.json')?.path);
       break;
     }
     await new Promise((r) => setTimeout(r, every));

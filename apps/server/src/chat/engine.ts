@@ -113,7 +113,7 @@ import {
   type SketchBoard,
   type SketchVersion,
 } from '../team/sketch.ts';
-import { researchTask } from '../team/research.ts';
+import { researchOf, researchTask } from '../team/research.ts';
 import { describeCheck, SELF_REVIEW_MIN, type Contract, type TeamService } from '../team/team.ts';
 import {
   LEAD_TOOLS,
@@ -296,6 +296,17 @@ const WRITTEN_FOR_THE_PERSON =
 const KEPT_FOR_REVIEW = 0.15;
 /** From this share of the limit on, the bots are told to come to an end. */
 const COME_TO_AN_END = 0.7;
+/**
+ * Of a chat's dollar limit, what all looking up before the building may cost together. Without it a
+ * researcher read thirty pages for a desk arm, a third of the money, and the building ran dry.
+ */
+const RESEARCH_SHARE = 0.25;
+/** Of that share: from here on the researcher is told to write, and from here nothing new is opened. */
+const WRITE_IT_UP = 0.6;
+const LOOKED_ENOUGH = 0.8;
+const LOOKS_UP = new Set(['search_web', 'computer_browse', 'look_at']);
+/** From this share of the limit on, a lead whose team still builds nothing hears so. */
+const TIME_TO_BUILD = 0.4;
 const dollars = (usd: number) => `$${usd.toFixed(2)}`;
 
 const SAMPLE_TAG = /\[sample:([a-z0-9_-]+)\]/;
@@ -345,6 +356,8 @@ interface Runner {
   held: Set<string>;
   /** Bots that know that the limit is near. */
   nearTold: Set<string>;
+  /** How far each bot was told about the share its work may cost: at the start, and near its end. */
+  shareTold: Map<string, number>;
   /** Bots that were answered at once and have done nothing since: they get another turn. */
   goOn: Set<string>;
 }
@@ -987,6 +1000,7 @@ export class ChatEngine {
     r.limitTold = false;
     r.keptTold = false;
     r.nearTold.clear();
+    r.shareTold.clear();
     await this.deps.store.add(chat.id, {
       role: 'system',
       text: `Everything is allowed in this chat, up to ${dollars(limitUsd)}. The bots no longer ask; keys and payments stay with you, and nothing with known security problems is installed.`,
@@ -1003,6 +1017,15 @@ export class ChatEngine {
       this.pump(fresh);
     }
     await this.settleFree(chat.id);
+  }
+
+  /**
+   * At its limit, which the person knows: a restart has nothing to wake there and nothing to say
+   * again. Raising the limit wakes whoever has work open.
+   */
+  private async spentUp(chatId: string): Promise<boolean> {
+    const free = await this.freeState(chatId);
+    return free !== null && free.spentUsd >= free.limitUsd;
   }
 
   /** False at the limit: the bots of this chat stop, and the person is told once. */
@@ -1071,6 +1094,54 @@ export class ChatEngine {
     if (!free || free.spentUsd < free.limitUsd * COME_TO_AN_END) return '';
     r.nearTold.add(bot.id);
     return `\n\nReality: ${dollars(free.spentUsd)} of the ${dollars(free.limitUsd)} for this chat are spent. Come to an end: start nothing new, leave out what is only nice to have, finish and check what was asked for, and hand it in.`;
+  }
+
+  /** What the looking up before the building cost in this chat and may cost; null for who does none. */
+  private async researchShare(
+    chat: Chat,
+    bot: BotView,
+  ): Promise<{ spentUsd: number; mayUsd: number } | null> {
+    if (bot.role !== 'researcher' || !this.deps.usage || !this.deps.team) return null;
+    const free = await this.freeState(chat.id);
+    if (!free) return null;
+    // Only the research before a building: somebody asked for a study alone gets the whole limit.
+    const all = await this.deps.team.forChat(chat.id);
+    if (!all.some((c) => c.botId === bot.id && c.status === 'active' && researchOf(c.deliverable)))
+      return null;
+    const team = await this.team((await this.deps.store.get(chat.id)) ?? chat);
+    const ids = team.filter((b) => b.role === 'researcher').map((b) => b.id);
+    return {
+      spentUsd: await this.deps.usage.dollarsOfBots(chat.id, ids),
+      mayUsd: free.limitUsd * RESEARCH_SHARE,
+    };
+  }
+
+  /** What a bot hears about the money of its part, with a result it reads anyway. */
+  private async shareNote(chat: Chat, bot: BotView): Promise<string> {
+    const r = this.runner(chat.id);
+    if (!r.free) return '';
+    const told = r.shareTold.get(bot.id) ?? 0;
+    if (bot.isMain) {
+      if (told) return '';
+      const free = await this.freeState(chat.id);
+      if (!free || free.spentUsd < free.limitUsd * TIME_TO_BUILD) return '';
+      const team = await this.team((await this.deps.store.get(chat.id)) ?? chat);
+      const all = (await this.deps.team?.forChat(chat.id)) ?? [];
+      // Only where something is being built after a research: a talk or a study has no such stage.
+      if (!all.some((c) => researchOf(c.deliverable)?.kind === 'dossier')) return '';
+      if (all.some((c) => team.some((b) => b.id === c.botId && b.role === 'engineer'))) return '';
+      r.shareTold.set(bot.id, 1);
+      return `\n\nReality: ${dollars(free.spentUsd)} of the ${dollars(free.limitUsd)} for this chat are spent and nobody builds yet. Decide what is still open with what is known, finish the sketch, and hire the smallest team that can build it.`;
+    }
+    if (told > 1) return '';
+    const share = await this.researchShare(chat, bot);
+    if (!share) return '';
+    const stage = share.spentUsd >= share.mayUsd * WRITE_IT_UP ? 2 : 1;
+    if (stage <= told) return '';
+    r.shareTold.set(bot.id, stage);
+    return stage === 1
+      ? `\n\nReality: all research before the building may cost ${dollars(share.mayUsd)} together, ${dollars(share.spentUsd)} are spent. Every page you open is read again with every further step, so open few, the ones with several of your numbers on them, and write early.`
+      : `\n\nReality: ${dollars(share.spentUsd)} of the ${dollars(share.mayUsd)} for research are spent. Write it down now from what you have, mark what has one source only as "single source", and hand it in. Soon nothing new can be opened.`;
   }
 
   /**
@@ -1161,6 +1232,14 @@ export class ChatEngine {
 
   /** In a chat that allows everything only the lead asks, a few things, before the work starts. */
   private async mayAsk(chat: Chat, bot: BotView, name: string): Promise<ToolOutcome | undefined> {
+    if (chat.free && LOOKS_UP.has(name)) {
+      const share = await this.researchShare(chat, bot);
+      if (share && share.spentUsd >= share.mayUsd * LOOKED_ENOUGH)
+        return {
+          text: `Nothing new is opened: ${dollars(share.spentUsd)} of the ${dollars(share.mayUsd)} for research are spent, the rest is for writing it down. Finish your file from what you have read, say plainly what stayed open, and hand it in.`,
+          isError: true,
+        };
+    }
     if (!chat.free || name !== 'ask_user') return undefined;
     const decide = {
       text: 'Not now: everything is allowed here and the person is not there to answer while the work runs. Decide it like a professional would, go on, and say in your final message what you assumed.',
@@ -1186,6 +1265,11 @@ export class ChatEngine {
   /** Whether a bot is at work, or the person has its desktop: nothing comes to the front there then. */
   busy(botId: string): boolean {
     return this.holds.has(botId) || (this.presence.get(botId)?.state ?? 'idle') !== 'idle';
+  }
+
+  /** The rooms a bot takes a turn in right now. */
+  roomsOf(botId: string): string[] {
+    return [...this.runners].filter(([, r]) => r.active.has(botId)).map(([id]) => id);
   }
 
   takeOver(chatId: string, botId: string): void {
@@ -1280,18 +1364,20 @@ export class ChatEngine {
       if (missions.has(c.chatId)) continue;
       byChat.set(c.chatId, [...(byChat.get(c.chatId) ?? []), c.botId]);
     }
+    let woken = 0;
     for (const [chatId, botIds] of byChat) {
       const chat = await this.deps.store.get(chatId);
-      if (!chat) continue;
+      if (!chat || (await this.spentUp(chat.id))) continue;
       await this.restartNote(chat.id, {
         role: 'system',
         text: 'Reality was restarted while you worked. Go on from where your work stands: your notebook, the board and the project folder say what is done.',
       });
       this.runner(chat.id).stopped = false;
       for (const botId of botIds) this.queue(chat.id, botId, true);
+      woken += botIds.length;
       this.pump(chat);
     }
-    return [...byChat.values()].reduce((n, b) => n + b.length, 0);
+    return woken;
   }
 
   /**
@@ -1304,7 +1390,7 @@ export class ChatEngine {
     let woken = 0;
     for (const { chatId, botId } of await this.deps.store.cutOffTurns(30)) {
       const chat = await this.deps.store.get(chatId);
-      if (!chat || !chat.botIds.includes(botId)) continue;
+      if (!chat || !chat.botIds.includes(botId) || (await this.spentUp(chat.id))) continue;
       // The note carries the bot, so a restart before it answers finds the turn cut off again.
       await this.restartNote(chat.id, {
         role: 'system',
@@ -1899,6 +1985,7 @@ export class ChatEngine {
         keptTold: false,
         held: new Set(),
         nearTold: new Set(),
+        shareTold: new Map(),
         goOn: new Set(),
       };
       this.runners.set(chatId, r);
@@ -2958,7 +3045,7 @@ export class ChatEngine {
         cool();
         const near = results.at(-1);
         if (near && typeof near.content === 'string')
-          near.content += await this.nearLimit(chat, bot);
+          near.content += (await this.nearLimit(chat, bot)) || (await this.shareNote(chat, bot));
         // Old screens are out of date, but taking one out makes the model read all that follows
         // it again at the full price: they go together, once there are enough of them.
         if (screensIn(convo) >= SCREENS_KEPT) forgetOldScreens(convo);

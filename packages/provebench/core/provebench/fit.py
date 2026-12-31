@@ -28,6 +28,7 @@ from .verify import _closed
 OFF_CENTRE = 0.25  # mm a hole may sit beside its place: a screw still goes through its clearance
 STRAIGHT = 0.9995  # cosine between a hole and its screw, within 1.8°
 MAX_SOLIDS = 400
+CABLE_GIVE = 10.0  # mm between a cable's end in the sketch and the plug on the part: a cable bends
 
 
 def read_part(path: str):
@@ -125,6 +126,27 @@ class _Part:
             f = kernel.face_feature(face)
             if kernel.face_type(face) == "cylinder":
                 self.round.append((face, f["point"], f["dir"] / np.linalg.norm(f["dir"]), f["radius"]))
+
+    def hole_at(self, p) -> float:
+        """
+        The radius of a hole of the part that p lies in the middle of, or 0. Two parts that meet round
+        a hole (a servo horn with the screw through it) meet at its rim: there is nothing to touch in
+        the middle, and a part without the hole would be the wrong one.
+        """
+        best = 0.0
+        size = np.sort(np.ptp(self.v, axis=0))
+        for face, at, d, radius in self.round:
+            if radius <= best or 4 * radius > size[1] or np.linalg.norm((p - at) - ((p - at) @ d) * d) > OFF_CENTRE:
+                continue
+            if _solid_distance(face, p) > radius + REACH:
+                continue  # in line with it, but elsewhere on the part
+            u = np.cross(d, np.eye(3)[int(np.argmin(np.abs(d)))])
+            u /= np.linalg.norm(u)
+            w = np.cross(d, u)
+            # A hole has material all round it; a pin has air there.
+            if all(_solid_distance(self.shape, p + (radius + 0.3) * s) <= REACH for s in (u, -u, w, -w)):
+                best = radius
+        return best
 
     def reaches(self, p, rim: float) -> float:
         """How far a point is from the part: the worse of the solid and its mesh."""
@@ -256,11 +278,46 @@ def fit(sketch: dict, slot_id: str, shape) -> dict:
                 for m in places:
                     q = m[:3, :3].T @ (p - m[:3, 3])
                     d = part.reaches(q, rim)
+                    if d > REACH:
+                        d = min(d, part.reaches(q, part.hole_at(q)))
                     if d < near:
                         near, q0 = d, q
                 if near > worst:
                     worst, at = near, q0
-            ok = worst <= REACH
-            detail = "They meet there." if ok else f"The part misses it by {worst:.1f} mm at {_spot(at)}."
+            ok = worst <= (CABLE_GIVE if i["kind"] == "cable" else REACH)
+            detail = ("They meet there." if worst <= REACH else f"The cable ends {worst:.1f} mm from the part, which it gives." if ok else
+                      f"The part misses it by {worst:.1f} mm at {_spot(at)}.")
         say(f'joint_{i["id"]}', f'{other.get("name") or pair[1 - side]}: {g["text"]}', ok, detail)
     return {"ok": all(c["ok"] for c in checks), "mass_g": round(mass, 3), "checks": checks}
+
+
+def meets(sketch: dict) -> dict:
+    """
+    Where every slot meets its neighbours, in the slot's own frame, as its part is drawn: {slot id:
+    [{id, holes: [[x, y, z], …], along} or {id, at: [[x, y, z], …]}]}. What fit() asks of the part,
+    said before it is built.
+    """
+    by_id = {s["id"]: s for s in sketch.get("slots") or []}
+    divided = {s.get("in") for s in by_id.values()}
+    out: dict[str, list] = {}
+    for i in sketch.get("interfaces") or []:
+        g = _interface(i, f'Interface "{i.get("id")}"')
+        for side, sid in enumerate(i.get("between") or []):
+            slot = by_id.get(sid)
+            if slot is None or sid in divided:
+                continue
+            m = _place(slot, f'Slot "{sid}"')[0]
+            space = _solid(slot["shape"], f'Slot "{sid}"')[0] if len(_copies(slot, "")) > 1 else None
+            own = lambda p: m[:3, :3].T @ (p - m[:3, 3])  # noqa: B023, E731
+            near = lambda q: space is None or _solid_distance(space, q) <= REACH  # noqa: B023, E731
+            say = lambda q: [round(float(x), 2) + 0.0 for x in q]  # noqa: E731
+            if g["bores"]:
+                bores = [(own(p), m[:3, :3].T @ a) for p, a in g["bores"]]
+                bores = [(q, a) for q, a in bores if near(q)]
+                row = {"id": i["id"], "holes": [say(q) for q, _ in bores]}
+                if bores and all(abs(a @ bores[0][1]) > STRAIGHT for _, a in bores):
+                    row["along"] = say(bores[0][1])
+            else:
+                row = {"id": i["id"], "at": [say(q) for q in map(own, g["ends"][side]) if near(q)]}
+            out.setdefault(sid, []).append(row)
+    return out

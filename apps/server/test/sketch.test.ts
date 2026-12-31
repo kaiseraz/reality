@@ -90,6 +90,8 @@ function summaryOf(d: SketchData): SketchSummary {
   };
 }
 
+/** The slots of every run in which parts were tried. */
+const benched: string[][] = [];
 /** The fake bench tries parts too: a file that says "big" sticks out, one that says "clash" hits another. */
 const runner = {
   async run(req: RunRequest): Promise<RunResult> {
@@ -101,7 +103,9 @@ const runner = {
       fit: string[];
       draw: string;
       place?: Record<string, object>;
+      hold?: string[];
     };
+    benched.push(job.fit);
     const fits = Object.fromEntries(
       job.fit.map((slot) => {
         const h = Number(data.slots.find((s) => s.id === slot)?.h);
@@ -114,7 +118,9 @@ const runner = {
       }),
     );
     const draw =
-      job.draw === 'always' || (job.draw === 'fitting' && Object.values(fits).every((x) => x.ok));
+      job.draw === 'always' ||
+      (job.draw === 'fitting' &&
+        Object.entries(fits).some(([slot, x]) => x.ok && !job.hold?.includes(slot)));
     const clash = Object.values(job.real).some((f) => read(f).includes('clash'));
     const summary = summaryOf(data);
     if (clash) summary.failed.push({ title: 'Nothing overlaps', detail: 'Two parts do.' });
@@ -122,7 +128,7 @@ const runner = {
     const refused = data.slots.find((s) => s.refuse);
     const names =
       refused || !draw ? [] : ['scene.json', 'checks.json', 'model.glb', 'model.step', 'x.txt'];
-    if (job.place) names.push('placed.step');
+    for (const slot of Object.keys(job.place ?? {})) names.push(`placed-${slot}.step`);
     if (job.draw === 'package')
       names.push('buildplan.pdf', 'parts-list.csv', 'parts.zip', 'model.step');
     const pack = {
@@ -137,7 +143,7 @@ const runner = {
     for (const n of names)
       await writeFile(
         join(dir, n),
-        n === 'placed.step'
+        n.startsWith('placed-')
           ? `moved by ${JSON.stringify(job.place)}`
           : n === 'scene.json'
             ? JSON.stringify({
@@ -297,6 +303,10 @@ describe('a sketch and its changes (pure)', () => {
   });
 
   it('gives a builder its slot with both ends of every interface', () => {
+    const said = profile(DATA, 'engine', {
+      engine: [{ id: 'thrust', holes: [[35, 0, 200]], along: [0, 0, 1] }],
+    });
+    expect(said).toContain("In your part's own frame: a hole for M5 at [35,0,200] along [0,0,1]");
     const text = profile(DATA, 'engine');
     expect(text).toContain('## Engine (engine)');
     expect(text).toContain('shares thrust with Tank (tank)');
@@ -646,6 +656,49 @@ describe('the sketch of a room (database)', () => {
     });
     expect(await state()).toMatchObject({ real: 1, toBuild: 3 });
     expect((await hand('Ada', 'tank', 'v2', 'aaaaaaaa'))?.text).toContain('already');
+  });
+
+  it('tries many parts in one run, and one that fails keeps no other out', async () => {
+    const told: string[] = [];
+    const own = { slots: ['engine', 'fin'].map((id) => ({ id, builder: 'Ben' })), why: 'both his' };
+    await sketchTool(board, ctx('Reality'), 'write_sketch', own);
+    benched.length = 0;
+    const all = (parts: object[]) => sketchTool(board, ctx('Ben', told), 'submit_part', { parts });
+    const out = await all([
+      { slot: 'engine', file: 'big engine' },
+      { slot: 'fin', file: 'fin v1' },
+      { slot: 'tank', file: 'v2' },
+      { slot: 'fin', file: 'fin v2' },
+      { slot: 'engine' },
+    ]);
+    expect(benched).toEqual([['engine', 'fin']]);
+    expect(out?.isError).toBeUndefined();
+    expect(out?.text).toContain('2 of 3 parts are real');
+    expect(out?.text).toContain('Engine is not built in');
+    expect(out?.text).toContain("Ada's");
+    expect(out?.text).toContain('named twice');
+    expect(out?.text).toContain('Name the STEP file');
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain('Ben built the real Fin');
+    expect((await slots()).fin?.state).toBe('real');
+    // Two that hit something: one after the other shows which, and the good one stays.
+    benched.length = 0;
+    const two = await all([
+      { slot: 'engine', file: 'clash' },
+      { slot: 'fin', file: 'fin v3' },
+    ]);
+    expect(benched).toEqual([['engine', 'fin'], ['engine'], ['fin']]);
+    expect(two?.text).toContain('Two parts do.');
+    expect(two?.text).toContain('It is in.');
+    const parts = await board.parts(chatId);
+    expect(parts.get('fin')).toMatchObject({ n: 2, status: 'fitted' });
+    expect(parts.get('engine')).toMatchObject({ n: 2, status: 'rejected' });
+    // As it was, for what comes next.
+    await pool.query("DELETE FROM sketch_parts WHERE chat_id = $1 AND slot <> 'tank'", [chatId]);
+    await sketchTool(board, ctx('Reality'), 'write_sketch', {
+      slots: [{ id: 'fin', builder: 'Cem' }],
+      why: 'back to Cem',
+    });
   });
 
   it('keeps the good part when a new one fails, and does not take an old run for a new shape', async () => {

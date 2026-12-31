@@ -15,6 +15,7 @@ describe('the sketch on the desktop of its lead', () => {
   let rev: number;
   let done: string[];
   let desk: SketchDesk;
+  let rooms: string[];
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'reality-desk-'));
@@ -24,6 +25,7 @@ describe('the sketch on the desktop of its lead', () => {
     busy = false;
     rev = 1;
     done = [];
+    rooms = [];
     desk = new SketchDesk({
       board: {
         bundle: async () => ({
@@ -33,6 +35,7 @@ describe('the sketch on the desktop of its lead', () => {
           live: { rev } as SketchLive,
         }),
         openOf: async (bot) => (bot === 'lead' ? [CHAT] : []),
+        buildsIn: async (bot) => (bot === 'timo' ? [CHAT] : []),
       },
       screen: {
         isOn: () => on,
@@ -41,10 +44,12 @@ describe('the sketch on the desktop of its lead', () => {
           const name = to.replace(`~/workspace/lab/${FOLDER}/`, '');
           done.push(name === 'live.json' ? `live ${await readFile(from, 'utf8')}` : name);
         },
-        show: async (_, app, bench) => void done.push(`${app} ${bench}`),
+        show: async (bot, app, bench) =>
+          void done.push(`${bot === 'lead' ? '' : `${bot}: `}${app} ${bench}`),
       },
       dir: join(dir, 'desk'),
       busy: () => busy,
+      rooms: () => rooms,
       everyMs: 5,
     });
   });
@@ -99,6 +104,27 @@ describe('the sketch on the desktop of its lead', () => {
     rev = 2;
     await desk.changed(CHAT, 'real');
     expect(done).toEqual([OPEN, 'live {"rev":2}']);
+  });
+
+  it('shows a builder where its part stands, at once and also when it came back', async () => {
+    busy = true;
+    await desk.started('timo');
+    expect(done.at(-1)).toBe(`timo: ${OPEN}`);
+    done = [];
+    rev = 2;
+    await desk.changed(CHAT, 'stands', 'timo');
+    expect(done).toContain(`timo: ${OPEN}`);
+    expect(done).not.toContain(OPEN);
+  });
+
+  it('does not open what a bot left unfinished elsewhere while it works on something new', async () => {
+    rooms = ['another room'];
+    await desk.started('lead');
+    expect(done.at(-1)).toContain('live');
+    expect(done).not.toContain(OPEN);
+    rooms = [CHAT];
+    await desk.started('lead');
+    expect(done.at(-1)).toBe(OPEN);
   });
 
   it('leaves the window where it is when a part only went back', async () => {

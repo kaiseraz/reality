@@ -3699,8 +3699,8 @@ details.chat-card.slim[open] > summary.chat-card-head {
   color: var(--muted);
 }
 .home-logo {
-  width: 56px;
-  height: 56px;
+  width: 60px;
+  height: 60px;
   color: var(--fg);
 }
 .home h1 {
@@ -3716,7 +3716,7 @@ details.chat-card.slim[open] > summary.chat-card-head {
   border-color: var(--border-strong);
 }
 
-/* Prototype start page: figure and wordmark in one line, one quiet question,
+/* Prototype start page: logo and wordmark in one line, one quiet question,
    one large composer, suggestion pills under it. */
 .home-hero {
   display: flex;
@@ -6604,4 +6604,25 @@ body.bench-max .app {
 .costs-note {
   margin-top: 16px;
   font-size: 12px;
+}
+
+/*
+ * A narrow window has no room for two columns: the workbench lies over the whole chat, and its
+ * close button leads back. Beside it the chat was squeezed to a strip and covered.
+ */
+@media (max-width: 900px) {
+  .chat-page {
+    position: relative;
+  }
+  .chat-side.workbench {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    width: auto !important;
+    border-left: 0;
+    background: var(--bg);
+  }
+  .workbench-resize {
+    display: none;
+  }
 }

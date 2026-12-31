@@ -147,8 +147,8 @@ describe('start screen', () => {
     const box = await screen.findByPlaceholderText('Ask Reality anything…');
     // The start page has the lead, not example boxes.
     expect(screen.queryByText('Bike sharing')).toBeNull();
-    expect((await screen.findAllByRole('img', { name: /^Reality/ })).length).toBeGreaterThan(0);
-    expect(document.querySelector('.home-hero .bot-figure')).toBeTruthy();
+    expect(document.querySelector('.home-hero .home-logo')).toBeTruthy();
+    expect(document.querySelector('.home .bot-figure')).toBeNull();
     // Like Claude Code: the project first, at the input.
     fireEvent.click(await screen.findByRole('button', { name: /new project/i }));
     fireEvent.click(screen.getByRole('menuitemradio', { name: /^proj/ }));

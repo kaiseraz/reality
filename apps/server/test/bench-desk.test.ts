@@ -40,6 +40,22 @@ describe('a bench on the bot computer', () => {
     expect(benchFolder('…', 'ff')).toBe('bench-ff');
   });
 
+  it('does not open a bench that only reckoned something: its window would be empty', async () => {
+    const stored = await folder();
+    await writeFile(join(stored, 'scene.json'), '{"parts":[]}');
+    await writeFile(join(stored, 'live.json'), '{"state":"done"}');
+    const { s, shown } = screen();
+    const files = ['scene.json', 'live.json'].map((name) => ({ name, path: join(stored, name) }));
+    const source = { liveDir: () => undefined, over: async () => true, stored: async () => files };
+    expect(await followBench(s, 'bot', 'cost-1', source)).toMatchObject({
+      copied: 2,
+      shown: false,
+    });
+    await writeFile(join(stored, 'scene.json'), '{"parts":[{"id":"a"}]}');
+    await followBench(s, 'bot', 'cost-1', source);
+    expect(shown).toEqual(['provebench:cost-1']);
+  });
+
   it('streams the live files, live.json last, opens Provebench once, then takes the stored ones', async () => {
     const live = await folder();
     const stored = await folder();

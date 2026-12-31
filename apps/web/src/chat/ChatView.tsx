@@ -195,7 +195,7 @@ export function ChatView({
   if (job !== null && job !== shownJob) {
     setShownJob(job);
     // Too narrow for both, and the chat would be squeezed to nothing.
-    if (window.innerWidth >= 800) {
+    if (window.innerWidth > 900) {
       setBoard(true);
       setFocusComputers({ job: String(job) });
     }

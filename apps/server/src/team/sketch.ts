@@ -52,6 +52,14 @@ export interface SketchData {
   interfaces: SketchItem[];
 }
 
+/** Where a slot's part meets a neighbour, in the frame the part is drawn in (provebench.fit). */
+export interface Meets {
+  id: string;
+  holes?: number[][];
+  along?: number[];
+  at?: number[][];
+}
+
 export interface SketchSummary {
   slots: number;
   solids: number;
@@ -61,6 +69,8 @@ export interface SketchSummary {
   checks_passed: number;
   checks_failed: number;
   failed: { title: string; detail: string }[];
+  /** By slot; missing for a sketch drawn before the bench said it. */
+  meets?: Record<string, Meets[]>;
 }
 
 /** The newest version of a part that was handed in for a slot, and what became of it. */
@@ -94,12 +104,16 @@ export interface SketchVersion {
 /** What the bench writes of a sketch and the app may ask for; nothing else is ever served. */
 export const SKETCH_FILES = ['scene.json', 'checks.json', 'model.glb', 'model.step'];
 /** A part that was handed in from elsewhere, moved to where it belongs in its slot. */
-const PLACED = 'placed.step';
+const placedName = (slot: string) => `placed-${slot}.step`;
 /** What the person gets once all of it is real, in the order it is handed over. */
 export const PACKAGE_FILES = ['buildplan.pdf', 'parts-list.csv', 'model.step', 'parts.zip'];
 /** How many drawn versions stay on disk; what the older ones said stays in the database. */
 const KEEP = 12;
 const LIMITS = { timeoutMs: 280_000, memoryMb: 3072, cpus: 2 };
+/** Parts handed in together are tried in one run, which may take this much longer for each. */
+const MORE_MS = 25_000;
+/** So many parts may be handed in at once. */
+const AT_ONCE = 20;
 /** A drawing of every part and a sheet for every step take longer than a look at the sketch. */
 const PACKAGE_LIMITS = {
   ...LIMITS,
@@ -115,7 +129,7 @@ import json, sys
 
 try:
     from provebench.sketch import SketchError, build, summary_of
-    from provebench.fit import fit, placed, read_part
+    from provebench.fit import fit, meets, placed, read_part
     from provebench.package import package
 except ImportError:
     print(json.dumps({"error": "The bench image is older than the bench itself. Build it again: npm run bench:build"}))
@@ -135,23 +149,28 @@ try:
                 # From here on the part is where it belongs: this is the file that is kept.
                 from build123d import export_step
                 shape = placed(shape, job["place"][slot])
-                export_step(shape, "/output/placed.step")
-                shape = read_part("/output/placed.step")
+                kept = "/output/placed-" + slot + ".step"
+                export_step(shape, kept)
+                shape = read_part(kept)
             if slot in job["fit"]:
                 fits[slot] = fit(data, slot, shape)
-            if fits.get(slot, {}).get("ok", True):
+            if fits.get(slot, {}).get("ok", True) and slot not in job.get("hold", []):
                 real[slot] = shape
         except SketchError as e:
             if slot not in job["fit"]:
                 raise
             fits[slot] = {"ok": False, "mass_g": 0, "checks": [{"id": "sound", "title": "It is a sound solid", "ok": False, "detail": str(e)}]}
+    # A new part that does not go in leaves the one that is there where it is.
+    for slot, name in job.get("old", {}).items():
+        if slot not in real:
+            real[slot] = read_part("/input/" + name)
     out = {"fits": fits}
     if job["draw"] == "package":
         out["package"] = package(data, real, "/output")
-    if job["draw"] == "always" or (job["draw"] == "fitting" and all(f["ok"] for f in fits.values())):
+    if job["draw"] == "always" or (job["draw"] == "fitting" and any(f["ok"] and s not in job.get("hold", []) for s, f in fits.items())):
         for s in data["slots"]:
             s["state"] = "real" if s["id"] in real else "sketch"
-        out["summary"] = summary_of(build(data, real).save("/output"))
+        out["summary"] = {**summary_of(build(data, real).save("/output")), "meets": meets(data)}
 except SketchError as e:
     print(json.dumps({"error": str(e)}))
     raise SystemExit(4)
@@ -453,6 +472,25 @@ export type Submitted =
       tries: number;
     };
 
+/** One part as its builder hands it in. */
+export interface HandedPart {
+  slot: string;
+  step: Buffer;
+  claims: Record<string, string>;
+  place?: Place | undefined;
+}
+/** A handed part on its way through the bench. */
+interface Tried {
+  slot: string;
+  name: string;
+  path: string;
+  n: number;
+  sha: string;
+  proven: PartCheck[];
+  earlier: PartRow[];
+  place: Place | undefined;
+}
+
 interface Counts {
   real: number;
   touched_at: Date;
@@ -494,7 +532,7 @@ export interface SketchLive {
 
 export class SketchBoard {
   /** Hears of every change once its files are written. */
-  onChange: ((chatId: string, news: SketchNews) => void) | undefined;
+  onChange: ((chatId: string, news: SketchNews, by?: string) => void) | undefined;
   private readonly busy = new Map<string, Promise<unknown>>();
   constructor(
     private readonly deps: { pool: pg.Pool; runner: Pick<DockerRunner, 'run'> | null; dir: string },
@@ -635,6 +673,10 @@ export class SketchBoard {
       fit: string[];
       draw: 'always' | 'fitting' | 'never' | 'package';
       place?: Record<string, Place>;
+      /** Tried in their slots, but not put in: their proofs are not there. */
+      hold?: string[];
+      /** What is in a slot now, for the drawing if the new part does not go in. */
+      old?: Record<string, string>;
     },
     keep: (from: string, name: string) => Promise<void>,
   ): Promise<BenchAnswer | { error: string }> {
@@ -643,17 +685,34 @@ export class SketchBoard {
     await mkdir(at, { recursive: true });
     const slots = Object.keys(job.real);
     const named = Object.fromEntries(slots.map((s) => [s, `part-${s}.step`]));
+    const old = Object.entries(job.old ?? {}).map(([s, path]) => ({
+      s,
+      name: `old-${s}.step`,
+      path,
+    }));
     await writeFile(join(at, 'sketch.json'), JSON.stringify(data), 'utf8');
-    await writeFile(join(at, 'job.json'), JSON.stringify({ ...job, real: named }), 'utf8');
+    await writeFile(
+      join(at, 'job.json'),
+      JSON.stringify({
+        ...job,
+        real: named,
+        ...(old.length ? { old: Object.fromEntries(old.map((o) => [o.s, o.name])) } : {}),
+      }),
+      'utf8',
+    );
     try {
       const runner = this.deps.runner;
-      const limits = job.draw === 'package' ? PACKAGE_LIMITS : LIMITS;
+      const limits =
+        job.draw === 'package'
+          ? PACKAGE_LIMITS
+          : { ...LIMITS, timeoutMs: LIMITS.timeoutMs + MORE_MS * Math.max(0, job.fit.length - 1) };
       const run = () =>
         runner.run({
           code: CODE,
           inputs: [
             ...['sketch.json', 'job.json'].map((name) => ({ name, hostPath: join(at, name) })),
             ...slots.map((s) => ({ name: named[s] ?? '', hostPath: job.real[s] ?? '' })),
+            ...old.map((o) => ({ name: o.name, hostPath: o.path })),
           ],
           image: PROVEBENCH_IMAGE,
           limits,
@@ -675,7 +734,7 @@ export class SketchBoard {
           };
         for (const o of result.outputs)
           if (
-            o.name === PLACED ||
+            slots.some((s) => o.name === placedName(s)) ||
             (job.draw === 'package' ? PACKAGE_FILES : SKETCH_FILES).includes(o.name)
           )
             await keep(o.path, o.name);
@@ -815,121 +874,275 @@ export class SketchBoard {
     return rows[0]?.status === 'fitted' ? ofPart(rows[0]) : null;
   }
 
-  /**
-   * A finished part for its slot. Reality judges the checklist against its own checked runs, tries
-   * the part in the slot, and only when all of it passes the part replaces the slot.
-   */
+  /** One finished part for its slot: see submitAll. */
   async submit(
     chatId: string,
     bot: { id: string; name: string; isMain: boolean },
-    slotId: string,
+    slot: string,
     step: Buffer,
     claims: Record<string, string>,
     evidence: PartEvidence[],
     place?: Place,
   ): Promise<Submitted> {
+    const [got] = await this.submitAll(chatId, bot, [{ slot, step, claims, place }], evidence);
+    return got ?? { error: 'Nothing was handed in.' };
+  }
+
+  /**
+   * Finished parts for their slots, answered in the order they came. Reality judges each checklist
+   * against its own checked runs, tries the parts in their slots, all in one run of the bench, and
+   * only a part of which all passes replaces its slot: one that fails keeps no other out.
+   */
+  async submitAll(
+    chatId: string,
+    bot: { id: string; name: string; isMain: boolean },
+    parts: HandedPart[],
+    evidence: PartEvidence[],
+  ): Promise<Submitted[]> {
     return this.inTurn(chatId, async () => {
       const s = await this.latest(chatId);
-      if (!s) return { error: 'There is no sketch in this room.' };
-      if (s.status !== 'approved')
-        return {
-          error: `Version ${s.version} of the sketch is not approved: ${STATUS[s.status]}.`,
-        };
-      if (s.proven === false) return { error: `${UNPROVEN} No part goes in before that.` };
-      const slot = builtSlots(s.data).find((x) => x.id === slotId);
-      if (!slot) return { error: `"${slotId}" is not a slot somebody builds.` };
-      const owner = typeof slot.builder === 'string' ? slot.builder : '';
-      if (owner !== bot.name && !bot.isMain)
-        return {
-          error: owner
-            ? `This slot is ${owner}'s.`
-            : 'Nobody is named as its builder yet: ask the lead to write your name on it.',
-        };
-      const proofs = proofsOf(slot);
-      if (typeof proofs === 'string' || !hasList(slot))
-        return { error: 'This slot has no usable checklist yet: ask the lead for one.' };
-
-      const sha = createHash('sha256').update(step).digest('hex');
-      const { rows: earlier } = await this.deps.pool.query<PartRow>(
-        'SELECT * FROM sketch_parts WHERE chat_id = $1 AND slot = $2 ORDER BY n DESC',
-        [chatId, slotId],
-      );
-      const inside = await this.fitted(chatId, slotId);
-      if (inside?.sha === sha) return { error: 'This very part is in the sketch already.' };
-      const proven = judgeProofs(proofs, claims, evidence, shapeKey(step));
-
-      const n = (earlier[0]?.n ?? 0) + 1;
-      const path = this.partFile(chatId, slotId, n);
-      await mkdir(join(path, '..'), { recursive: true });
-      await writeFile(path, step);
-      const real: Record<string, string> = { [slotId]: path };
-      for (const p of (await this.parts(chatId)).values()) {
-        const f = p.slot === slotId ? null : await this.fitted(chatId, p.slot);
-        if (f) real[p.slot] = this.partFile(chatId, p.slot, f.n);
+      const shut = !s
+        ? 'There is no sketch in this room.'
+        : s.status !== 'approved'
+          ? `Version ${s.version} of the sketch is not approved: ${STATUS[s.status]}.`
+          : s.proven === false
+            ? `${UNPROVEN} No part goes in before that.`
+            : '';
+      if (!s || shut) return parts.map(() => ({ error: shut }));
+      const out: (Submitted | undefined)[] = [];
+      const ready: Tried[] = [];
+      for (const p of parts) {
+        const got = ready.some((x) => x.slot === p.slot)
+          ? { error: `"${p.slot}" is named twice.` }
+          : await this.received(chatId, bot, s, p, evidence);
+        out.push('error' in got ? got : undefined);
+        if (!('error' in got)) ready.push(got);
       }
-      const dir = join(this.deps.dir, chatId, String(s.version));
-      const drawn = new Map<string, string>();
-      const said = await this.bench(
-        chatId,
-        s.version,
-        s.data,
-        // Unproven, it is still tried, so that the builder hears everything at once.
-        {
-          real,
-          fit: [slotId],
-          draw: proven.every((c) => c.ok) ? 'fitting' : 'never',
-          ...(place ? { place: { [slotId]: place } } : {}),
-        },
-        async (from, name) => {
-          if (name === PLACED) return copyFile(from, path);
-          await copyFile(from, join(dir, `new-${name}`));
-          drawn.set(name, join(dir, `new-${name}`));
-        },
-      );
-      if ('error' in said) {
-        await rm(path, { force: true });
-        for (const p of drawn.values()) await rm(p, { force: true });
-        return said;
-      }
-      const tried = said.fits[slotId];
-      const checks = [
-        ...judgeMass(proven, evidence, tried?.mass_g ?? 0),
-        ...(tried?.checks ?? []),
-        // The whole, with the part in it, is checked once more: real parts against each other.
-        ...(said.summary?.failed ?? []).map((x, k) => ({ id: `whole_${k}`, ok: false, ...x })),
-      ];
-      const fitted = !!said.summary && checks.every((c) => c.ok);
-      for (const [name, from] of drawn)
-        if (fitted) await rename(from, join(dir, name));
-        else await rm(from, { force: true });
-      await this.deps.pool.query(
-        `INSERT INTO sketch_parts (chat_id, slot, n, bot_id, sketch_version, status, checks, mass_g, sha)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-        [
-          chatId,
-          slotId,
-          n,
-          bot.id,
-          s.version,
-          fitted ? 'fitted' : 'rejected',
-          JSON.stringify(checks),
-          tried?.mass_g ?? 0,
-          sha,
-        ],
-      );
-      await this.paint(chatId, fitted ? 'real' : 'stands');
-      const back = earlier.findIndex((p) => p.status !== 'rejected');
-      return {
-        fitted,
-        n,
-        name: String(slot.name ?? slotId),
-        checks,
-        massG: tried?.mass_g ?? 0,
-        real: Object.keys(real).length - (fitted || inside ? 0 : 1),
-        of: builtSlots(s.data).length,
-        tries: fitted ? 0 : 1 + (back < 0 ? earlier.length : back),
-      };
+      const said = ready.length ? await this.tryIn(chatId, bot, s, ready, evidence) : [];
+      return out.map((x) => x ?? said.shift() ?? { error: 'The bench said nothing about it.' });
     });
+  }
+
+  /** What is wrong with handing this in at all, or the part, stored and its checklist judged. */
+  private async received(
+    chatId: string,
+    bot: { name: string; isMain: boolean },
+    s: SketchVersion,
+    p: HandedPart,
+    evidence: PartEvidence[],
+  ): Promise<Tried | { error: string }> {
+    const slot = builtSlots(s.data).find((x) => x.id === p.slot);
+    if (!slot) return { error: `"${p.slot}" is not a slot somebody builds.` };
+    const owner = typeof slot.builder === 'string' ? slot.builder : '';
+    if (owner !== bot.name && !bot.isMain)
+      return {
+        error: owner
+          ? `This slot is ${owner}'s.`
+          : 'Nobody is named as its builder yet: ask the lead to write your name on it.',
+      };
+    const proofs = proofsOf(slot);
+    if (typeof proofs === 'string' || !hasList(slot))
+      return { error: 'This slot has no usable checklist yet: ask the lead for one.' };
+    const sha = createHash('sha256').update(p.step).digest('hex');
+    const { rows: earlier } = await this.deps.pool.query<PartRow>(
+      'SELECT * FROM sketch_parts WHERE chat_id = $1 AND slot = $2 ORDER BY n DESC',
+      [chatId, p.slot],
+    );
+    if ((await this.fitted(chatId, p.slot))?.sha === sha)
+      return { error: 'This very part is in the sketch already.' };
+    const n = (earlier[0]?.n ?? 0) + 1;
+    const path = this.partFile(chatId, p.slot, n);
+    await mkdir(join(path, '..'), { recursive: true });
+    await writeFile(path, p.step);
+    return {
+      slot: p.slot,
+      name: String(slot.name ?? p.slot),
+      path,
+      n,
+      sha,
+      proven: judgeProofs(proofs, p.claims, evidence, shapeKey(p.step)),
+      earlier,
+      place: p.place,
+    };
+  }
+
+  /** One run of the bench over these parts, and what became of each of them. */
+  private async tryIn(
+    chatId: string,
+    bot: { id: string },
+    s: SketchVersion,
+    group: Tried[],
+    evidence: PartEvidence[],
+  ): Promise<Submitted[]> {
+    const real: Record<string, string> = {};
+    const old: Record<string, string> = {};
+    for (const p of (await this.parts(chatId)).values()) {
+      const f = await this.fitted(chatId, p.slot);
+      if (f)
+        (group.some((x) => x.slot === p.slot) ? old : real)[p.slot] = this.partFile(
+          chatId,
+          p.slot,
+          f.n,
+        );
+    }
+    for (const x of group) real[x.slot] = x.path;
+    const shown = group.filter((x) => x.proven.every((c) => c.ok));
+    const place = Object.fromEntries(group.flatMap((x) => (x.place ? [[x.slot, x.place]] : [])));
+    const dir = join(this.deps.dir, chatId, String(s.version));
+    const drawn = new Map<string, string>();
+    const said = await this.bench(
+      chatId,
+      s.version,
+      s.data,
+      // Unproven, a part is still tried, so that the builder hears everything at once.
+      {
+        real,
+        fit: group.map((x) => x.slot),
+        draw: shown.length ? 'fitting' : 'never',
+        hold: group.filter((x) => !shown.includes(x)).map((x) => x.slot),
+        ...(Object.keys(old).length ? { old } : {}),
+        ...(Object.keys(place).length ? { place } : {}),
+      },
+      async (from, name) => {
+        const moved = group.find((x) => name === placedName(x.slot));
+        if (moved) {
+          await copyFile(from, moved.path);
+          // From here on it lies where it belongs, also if it is tried again.
+          moved.place = undefined;
+          return;
+        }
+        await copyFile(from, join(dir, `new-${name}`));
+        drawn.set(name, join(dir, `new-${name}`));
+      },
+    );
+    const undraw = async () => {
+      for (const p of drawn.values()) await rm(p, { force: true });
+    };
+    if ('error' in said) {
+      await undraw();
+      if (group.length > 1) return this.oneByOne(chatId, bot, s, group, evidence);
+      for (const x of group) await rm(x.path, { force: true });
+      return group.map(() => said);
+    }
+    const judged = group.map((x) => ({
+      x,
+      checks: [
+        ...judgeMass(x.proven, evidence, said.fits[x.slot]?.mass_g ?? 0),
+        ...(said.fits[x.slot]?.checks ?? []),
+      ],
+    }));
+    const inside = judged.filter((j) => shown.includes(j.x) && said.fits[j.x.slot]?.ok);
+    // The whole, with the parts in it, is checked once more: real parts against each other.
+    const whole = (said.summary?.failed ?? []).map((x, k) => ({
+      id: `whole_${k}`,
+      ok: false,
+      ...x,
+    }));
+    const good = inside.filter((j) => j.checks.every((c) => c.ok));
+    if (inside.length > 1 && (whole.length || good.length < inside.length)) {
+      // Which of them it is, is seen when they go in one after the other.
+      await undraw();
+      const again = await this.oneByOne(
+        chatId,
+        bot,
+        s,
+        inside.map((j) => j.x),
+        evidence,
+      );
+      const byName = new Map(inside.map((j, k) => [j.x, again[k]]));
+      const out: Submitted[] = [];
+      for (const j of judged)
+        out.push(
+          byName.get(j.x) ??
+            (await this.note(
+              chatId,
+              bot,
+              s,
+              j.x,
+              j.checks,
+              said.fits[j.x.slot]?.mass_g ?? 0,
+              false,
+            )),
+        );
+      await this.paint(chatId, again.some((a) => 'fitted' in a && a.fitted) ? 'real' : 'stands');
+      return this.counted(chatId, s, out);
+    }
+    const went = new Set(said.summary && !whole.length ? good.map((j) => j.x) : []);
+    for (const [name, from] of drawn)
+      if (went.size) await rename(from, join(dir, name));
+      else await rm(from, { force: true });
+    const out: Submitted[] = [];
+    for (const j of judged)
+      out.push(
+        await this.note(
+          chatId,
+          bot,
+          s,
+          j.x,
+          inside.includes(j) ? [...j.checks, ...whole] : j.checks,
+          said.fits[j.x.slot]?.mass_g ?? 0,
+          went.has(j.x),
+        ),
+      );
+    await this.paint(chatId, went.size ? 'real' : 'stands', bot.id);
+    return this.counted(chatId, s, out);
+  }
+
+  private async oneByOne(
+    chatId: string,
+    bot: { id: string },
+    s: SketchVersion,
+    group: Tried[],
+    evidence: PartEvidence[],
+  ): Promise<Submitted[]> {
+    const out: Submitted[] = [];
+    for (const x of group) out.push(...(await this.tryIn(chatId, bot, s, [x], evidence)));
+    return out;
+  }
+
+  /** Writes down what became of a part. */
+  private async note(
+    chatId: string,
+    bot: { id: string },
+    s: SketchVersion,
+    x: Tried,
+    checks: PartCheck[],
+    massG: number,
+    fitted: boolean,
+  ): Promise<Submitted> {
+    await this.deps.pool.query(
+      `INSERT INTO sketch_parts (chat_id, slot, n, bot_id, sketch_version, status, checks, mass_g, sha)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [
+        chatId,
+        x.slot,
+        x.n,
+        bot.id,
+        s.version,
+        fitted ? 'fitted' : 'rejected',
+        JSON.stringify(checks),
+        massG,
+        x.sha,
+      ],
+    );
+    const back = x.earlier.findIndex((p) => p.status !== 'rejected');
+    return {
+      fitted,
+      n: x.n,
+      name: x.name,
+      checks,
+      massG,
+      real: 0,
+      of: 0,
+      tries: fitted ? 0 : 1 + (back < 0 ? x.earlier.length : back),
+    };
+  }
+
+  private async counted(chatId: string, s: SketchVersion, out: Submitted[]): Promise<Submitted[]> {
+    const parts = await this.parts(chatId);
+    const slots = builtSlots(s.data);
+    const real = slots.filter((x) => parts.get(x.id)?.inPlace).length;
+    return out.map((x) => ('error' in x ? x : { ...x, real, of: slots.length }));
   }
 
   /**
@@ -1013,7 +1226,7 @@ export class SketchBoard {
   }
 
   /** Writes onto the drawn sketch where every slot stands: nothing is drawn again for it. */
-  private async paint(chatId: string, news: SketchNews = 'stands'): Promise<void> {
+  private async paint(chatId: string, news: SketchNews = 'stands', by?: string): Promise<void> {
     const s = await this.latest(chatId);
     if (!s) return;
     const path = join(this.deps.dir, chatId, String(s.version), 'scene.json');
@@ -1039,7 +1252,7 @@ export class SketchBoard {
     }
     await writeFile(`${path}.new`, JSON.stringify(scene), 'utf8');
     await rename(`${path}.new`, path);
-    this.onChange?.(chatId, news);
+    this.onChange?.(chatId, news, by);
   }
 
   /** Where the newest version lies, whose it is, and how it came to be. */
@@ -1056,6 +1269,23 @@ export class SketchBoard {
     if (!r?.bot_id || !live) return null;
     const dir = join(this.deps.dir, chatId, String(live.sketch.version));
     return { dir, botId: r.bot_id, title: r.title, live };
+  }
+
+  /** The rooms with an approved sketch in which this bot still has a part to build. */
+  async buildsIn(botId: string): Promise<string[]> {
+    const { rows } = await this.deps.pool.query<{ chat_id: string }>(
+      `SELECT chat_id FROM (SELECT DISTINCT ON (s.chat_id) s.* FROM sketches s
+         ORDER BY s.chat_id, s.version DESC) x
+        WHERE status = 'approved' AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements(x.data->'slots') p JOIN bots b ON b.name = p->>'builder'
+           WHERE b.id::text = $1
+             AND NOT COALESCE((SELECT k.status = 'fitted' FROM sketch_parts k
+                                WHERE k.chat_id = x.chat_id AND k.slot = p->>'id' AND k.status <> 'rejected'
+                                ORDER BY k.n DESC LIMIT 1), false))
+        ORDER BY created_at`,
+      [botId],
+    );
+    return rows.map((r) => r.chat_id);
   }
 
   /** The rooms whose sketch this bot drew and that are not all real yet. */
@@ -1370,48 +1600,62 @@ const ASK: ToolSpec = {
   },
 };
 
+const HANDED = {
+  slot: { type: 'string' },
+  file: { type: 'string', description: 'Path of the STEP file on your computer' },
+  task: {
+    type: 'string',
+    description:
+      'Or the id of the lab task that made it: a bench (its model.step), a board checked with recheck_board or designed in the lab (its board.step)',
+  },
+  place: {
+    type: 'object',
+    description:
+      'Only when the file is drawn about another origin than the slot (a board, a bought part): where its origin goes in the slot’s own frame. The file stays as it is, so its proofs still hold.',
+    properties: {
+      at: VEC,
+      axis: { ...VEC, description: 'Where its Z axis points; up when left out' },
+      turn: { type: 'number', description: 'Degrees about its own Z axis' },
+    },
+    additionalProperties: false,
+  },
+  proofs: {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Id on the checklist' },
+        task: {
+          type: 'string',
+          description: 'Id of the lab task or bench run that reports it',
+        },
+      },
+      required: ['id', 'task'],
+      additionalProperties: false,
+    },
+  },
+};
+
 const SUBMIT: ToolSpec = {
   name: 'submit_part',
   description:
-    'Hands in the finished part for a slot. Name the STEP file (on your computer, or the lab task that made it) and, for every proof on the slot’s checklist, the lab run that proves it for THIS shape. Reality reads its own checked results, never your word, and a run counts only when this very file was in it: structural_fem with shape "part" and its path, a provebench run with the file in files, imported and put on the bench as it is (bench.twice("flow_kg_s", …) then reports flow_kg_s; both methods take their dimensions from the imported part, because Reality runs the script again on the part made a little different and refuses a number that does not move), or the lab task that made the file. A run of typed numbers proves nothing. Then it tries the part in its slot: inside its space, within its mass, a hole for every screw, touching what it joins. Everything passes: it replaces the slot. Anything fails: it comes back with the reasons and nothing changes. Draw the part like the slot’s shape: about the slot’s own Z axis, from z = 0 upwards, in mm, one part even when the slot has several copies. Change the shape and its proofs have to be run again. Hand in only what you would build into the real thing.',
+    'Hands in finished parts for their slots. Hand in everything that is ready in ONE call (parts): it is tried in one run, a minute or two for one part and hardly more for fifteen, and one that fails keeps no other out. For each name the STEP file (on your computer, or the lab task that made it) and, for every proof on the slot’s checklist, the lab run that proves it for THIS shape. Reality reads its own checked results, never your word, and a run counts only when this very file was in it: structural_fem with shape "part" and its path, a provebench run with the file in files, imported and put on the bench as it is (bench.twice("flow_kg_s", …) then reports flow_kg_s; both methods take their dimensions from the imported part, because Reality runs the script again on the part made a little different and refuses a number that does not move), or the lab task that made the file. A run of typed numbers proves nothing. Then it tries the part in its slot: inside its space, within its mass, a hole for every screw, touching what it joins. Everything passes: it replaces the slot. Anything fails: it comes back with the reasons and nothing changes. Draw the part like the slot’s shape: about the slot’s own Z axis, from z = 0 upwards, in mm, one part even when the slot has several copies. Change the shape and its proofs have to be run again. Hand in only what you would build into the real thing.',
   input_schema: {
     type: 'object',
     properties: {
-      slot: { type: 'string' },
-      file: { type: 'string', description: 'Path of the STEP file on your computer' },
-      task: {
-        type: 'string',
-        description:
-          'Or the id of the lab task that made it: a bench (its model.step), a board checked with recheck_board or designed in the lab (its board.step)',
-      },
-      place: {
-        type: 'object',
-        description:
-          'Only when the file is drawn about another origin than the slot (a board, a bought part): where its origin goes in the slot’s own frame. The file stays as it is, so its proofs still hold.',
-        properties: {
-          at: VEC,
-          axis: { ...VEC, description: 'Where its Z axis points; up when left out' },
-          turn: { type: 'number', description: 'Degrees about its own Z axis' },
-        },
-        additionalProperties: false,
-      },
-      proofs: {
+      parts: {
         type: 'array',
+        minItems: 1,
+        maxItems: AT_ONCE,
         items: {
           type: 'object',
-          properties: {
-            id: { type: 'string', description: 'Id on the checklist' },
-            task: {
-              type: 'string',
-              description: 'Id of the lab task or bench run that reports it',
-            },
-          },
-          required: ['id', 'task'],
+          properties: HANDED,
+          required: ['slot'],
           additionalProperties: false,
         },
       },
     },
-    required: ['slot', 'proofs'],
+    required: ['parts'],
     additionalProperties: false,
   },
 };
@@ -1475,8 +1719,21 @@ const STATUS: Record<SketchStatus, string> = {
   changes: 'the person wants changes',
 };
 
+/** Where a part has to be for one interface, in the frame it is drawn in: what the bench will ask. */
+function meetsText(m: Meets | undefined, i: SketchItem): string {
+  const places = m?.holes ?? m?.at ?? [];
+  if (!m || !places.length) return '';
+  const at = `${places
+    .slice(0, 12)
+    .map((p) => JSON.stringify(p))
+    .join(', ')}${places.length > 12 ? ` and ${places.length - 12} more` : ''}`;
+  return m.holes
+    ? `. In your part's own frame: a hole for ${String(i.size ?? 'the screw')} at ${at}${m.along ? ` along ${JSON.stringify(m.along)}` : ''}`
+    : `. In your part's own frame it has to reach ${at}${i.kind === 'cable' ? ' (within 10 mm)' : ' (material there, or the rim of a hole round it)'}`;
+}
+
 /** One slot with everything its builder needs to know, as read_sketch gives it. */
-export function profile(d: SketchData, id: string): string {
+export function profile(d: SketchData, id: string, meets?: SketchSummary['meets']): string {
   const s = d.slots.find((x) => x.id === id);
   if (!s) return `There is no slot "${id}".`;
   const joints = d.interfaces.filter((i) => pairOf(i).includes(id));
@@ -1485,7 +1742,10 @@ export function profile(d: SketchData, id: string): string {
     JSON.stringify(without(s, 'id', 'name')),
     ...joints.map((i) => {
       const other = pairOf(i).find((x) => x !== id) ?? '';
-      return `- shares ${i.id} with ${nameOf(d, other)} (${other}): ${JSON.stringify(without(i, 'id', 'between'))}`;
+      return `- shares ${i.id} with ${nameOf(d, other)} (${other}): ${JSON.stringify(without(i, 'id', 'between'))}${meetsText(
+        meets?.[id]?.find((m) => m.id === i.id),
+        i,
+      )}`;
     }),
     ...(d.slots.some((x) => x.in === id)
       ? [
@@ -1535,9 +1795,9 @@ ${s.summary.slots} slots, ${s.summary.interfaces} interfaces, at most ${kg(s.sum
   }${s.data.proofs?.length ? `\n${wholeLine(s)}` : ''}${
     bot.isMain
       ? '\nYou alone change it (write_sketch). When a teammate asks for a change, judge it by what it does to the neighbours.'
-      : `\nYour parts go into slots of this sketch. Stay inside your slot's space and mass and keep its interfaces exactly; what you cannot keep, ask for with ask_sketch_change. A part goes in only when it is finished: every proof on its checklist passed in the lab for this very shape, and it fits. Then submit_part.${
+      : `\nYour parts go into slots of this sketch. Stay inside your slot's space and mass and keep its interfaces exactly; what you cannot keep, ask for with ask_sketch_change. A part goes in only when it is finished: every proof on its checklist passed in the lab for this very shape, and it fits. Then submit_part, all that is ready in one call.${
           mine.length
-            ? `\n${mine.map((x) => `${profile(s.data, x.id)}\nStands: ${standing(parts.get(x.id))}`).join('\n')}`
+            ? `\n${mine.map((x) => `${profile(s.data, x.id, s.summary.meets)}\nStands: ${standing(parts.get(x.id))}`).join('\n')}`
             : ''
         }`
   }`;
@@ -1610,6 +1870,109 @@ function items(v: unknown, what: string): SketchItem[] | string {
     if (!x || typeof x !== 'object' || typeof x.id !== 'string' || !ID.test(x.id))
       return `${what}: every entry needs an id of lower case letters, digits, _ or -.`;
   return v as SketchItem[];
+}
+
+/** Takes the parts a builder hands in, one or many, and says what became of each. */
+async function handIn(board: SketchBoard, ctx: SketchToolCtx, input: Json): Promise<ToolOutcome> {
+  const { chatId, bot, team } = ctx;
+  const no = (text: string): ToolOutcome => ({ text, isError: true });
+  // One part alone may be named without the list around it.
+  const list = (Array.isArray(input.parts) ? input.parts : [input]) as Json[];
+  if (!list.length) return no('Name at least one part.');
+  if (list.length > AT_ONCE) return no(`At most ${AT_ONCE} parts at once.`);
+  const handed: HandedPart[] = [];
+  const wrong: { slot: string; error: string }[] = [];
+  for (const p of list) {
+    const slot = String(p?.slot ?? '');
+    const file = String(p?.file ?? '').trim();
+    const task = String(p?.task ?? '').trim();
+    const place = p?.place == null ? null : PlaceShape.safeParse(p.place);
+    if (!file && !task) {
+      wrong.push({ slot, error: 'Name the STEP file on your computer, or the lab task.' });
+      continue;
+    }
+    if (place && !place.success) {
+      wrong.push({
+        slot,
+        error: 'place is {at: [x, y, z], axis: [x, y, z], turn: degrees}, each may be left out.',
+      });
+      continue;
+    }
+    try {
+      const step = await ctx.part(file ? { file } : { task });
+      handed.push({ slot, step, claims: claimsOf(p.proofs), place: place?.data });
+    } catch (err) {
+      wrong.push({
+        slot,
+        error: `The part could not be fetched: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  }
+  const evidence = handed.length
+    ? await ctx.evidence([...new Set(handed.flatMap((p) => Object.values(p.claims)))])
+    : [];
+  const got = handed.length ? await board.submitAll(chatId, bot, handed, evidence) : [];
+  type Back = Exclude<Submitted, { error: string }>;
+  const went: Back[] = [];
+  const back: Back[] = [];
+  got.forEach((g, k) => {
+    if ('error' in g) wrong.push({ slot: handed[k]?.slot ?? '', error: g.error });
+    else (g.fitted ? went : back).push(g);
+  });
+  const lead = team.find((b) => b.isMain && b.id !== bot.id);
+  const handoff = new Set<string>();
+  const said: string[] = [];
+
+  const [one] = went;
+  if (one) {
+    const all = one.real === one.of;
+    const lastPart = all && ctx.deliver ? lead : undefined;
+    // It passes, but whoever sees the whole has to know: a lid too short closes nothing.
+    const smaller = (g: Back) =>
+      /It is smaller than its space: .*$/.exec(
+        g.checks.find((c) => c.id === 'inside')?.detail ?? '',
+      )?.[0];
+    const standing = `${one.real} of ${one.of} parts are real now.`;
+    const tail = all && lead && !lastPart ? ` @${lead.name}: all of it is real.` : '';
+    await ctx.tell(
+      went.length === 1
+        ? `${bot.name} built the real ${one.name} (version ${one.n}, ${kg(one.massG)}): all ${one.checks.length} checks passed, it is in the sketch. ${standing}${smaller(one) ? ` ${smaller(one)}` : ''}${tail}`
+        : `${bot.name} built ${went.length} real parts: ${went.map((g) => `${g.name} (${kg(g.massG)})`).join(', ')}. All checks passed, they are in the sketch. ${standing}${went
+            .flatMap((g) => (smaller(g) ? [` ${g.name}: ${smaller(g)}`] : []))
+            .join('')}${tail}`,
+    );
+    if (lastPart) {
+      const pack = await handOver(board, ctx);
+      await ctx.tell(
+        `All of it is real. ${pack.text} @${lastPart.name}: ${pack.isError ? 'see what stands in the way, then build_package.' : 'look it through and tell the person what they have, how it was checked and what is still open.'}`,
+      );
+    }
+    if (all && lead) handoff.add(lead.id);
+    said.push(
+      `${went.length === 1 ? `It is in. All ${one.checks.length} checks passed` : `These are in, with all checks passed: ${went.map((g) => g.name).join(', ')}`}; ${one.real} of ${one.of} parts are real. If this was your last slot, hand in your contract with submit_work.`,
+    );
+  }
+  for (const g of back) {
+    if (g.tries % 3 === 0 && lead) {
+      handoff.add(lead.id);
+      await ctx.tell(
+        `The part for ${g.name} went back ${g.tries} times in a row. @${lead.name}: look whether the slot asks for something that cannot be built.\n${reportText(g.checks)}`,
+      );
+    }
+    said.push(
+      `${list.length > 1 ? `${g.name} is not built in` : 'Not built in'}: version ${g.n} goes back to you, the sketch is as it was.\n${reportText(g.checks)}`,
+    );
+  }
+  if (back.length)
+    said.push(
+      `Correct ${back.length > 1 ? 'them' : 'it'}, run the proofs again for the new shape, and hand ${back.length > 1 ? 'them in again together' : 'it in again'}. If it cannot be done in this slot, use ask_sketch_change. Never spoil a part to please a check: where the check is wrong about a part that is right, say so to the lead.`,
+    );
+  for (const w of wrong) said.push(list.length > 1 ? `${w.slot || 'A part'}: ${w.error}` : w.error);
+  return {
+    text: said.join('\n'),
+    ...(went.length ? {} : { isError: true }),
+    ...(handoff.size ? { handoff: [...handoff] } : {}),
+  };
 }
 
 /** Runs a sketch tool; undefined when the name is not one. */
@@ -1778,7 +2141,10 @@ export async function sketchTool(
         text: [
           `${s.data.title}, version ${s.version} (${STATUS[s.status]}). Units are mm and g, Z points up.`,
           ...(ids.length
-            ? ids.map((id) => `${profile(s.data, id)}\nStands: ${standing(parts.get(id))}`)
+            ? ids.map(
+                (id) =>
+                  `${profile(s.data, id, s.summary.meets)}\nStands: ${standing(parts.get(id))}`,
+              )
             : s.data.slots.map(
                 (x) => `${line(s.data, x)}; ${standing(parts.get(x.id)).split('\n')[0]}`,
               )),
@@ -1806,68 +2172,8 @@ export async function sketchTool(
       };
     }
 
-    case 'submit_part': {
-      const file = String(input.file ?? '').trim();
-      const task = String(input.task ?? '').trim();
-      if (!file && !task) return no('Name the STEP file on your computer, or the lab task.');
-      let step: Buffer;
-      try {
-        step = await ctx.part(file ? { file } : { task });
-      } catch (err) {
-        return no(
-          `The part could not be fetched: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-      const claims = claimsOf(input.proofs);
-      const slot = String(input.slot ?? '');
-      const place = input.place == null ? null : PlaceShape.safeParse(input.place);
-      if (place && !place.success)
-        return no(
-          'place is {at: [x, y, z], axis: [x, y, z], turn: degrees}, each may be left out.',
-        );
-      const got = await board.submit(
-        chatId,
-        bot,
-        slot,
-        step,
-        claims,
-        await ctx.evidence(Object.values(claims)),
-        place?.data,
-      );
-      if ('error' in got) return no(got.error);
-      const lead = team.find((b) => b.isMain && b.id !== bot.id);
-      if (got.fitted) {
-        const all = got.real === got.of;
-        const lastPart = all && ctx.deliver ? lead : undefined;
-        // It passes, but whoever sees the whole has to know: a lid too short closes nothing.
-        const smaller = /It is smaller than its space: .*$/.exec(
-          got.checks.find((c) => c.id === 'inside')?.detail ?? '',
-        )?.[0];
-        await ctx.tell(
-          `${bot.name} built the real ${got.name} (version ${got.n}, ${kg(got.massG)}): all ${got.checks.length} checks passed, it is in the sketch. ${got.real} of ${got.of} parts are real now.${smaller ? ` ${smaller}` : ''}${all && lead && !lastPart ? ` @${lead.name}: all of it is real.` : ''}`,
-        );
-        if (lastPart) {
-          const pack = await handOver(board, ctx);
-          await ctx.tell(
-            `All of it is real. ${pack.text} @${lastPart.name}: ${pack.isError ? 'see what stands in the way, then build_package.' : 'look it through and tell the person what they have, how it was checked and what is still open.'}`,
-          );
-        }
-        return {
-          text: `It is in. All ${got.checks.length} checks passed; ${got.real} of ${got.of} parts are real. If this was your last slot, hand in your contract with submit_work.`,
-          ...(all && lead ? { handoff: [lead.id] } : {}),
-        };
-      }
-      const stuck = got.tries % 3 === 0 && lead;
-      if (stuck)
-        await ctx.tell(
-          `The part for ${got.name} went back ${got.tries} times in a row. @${lead.name}: look whether the slot asks for something that cannot be built.\n${reportText(got.checks)}`,
-        );
-      return {
-        text: `Not built in: version ${got.n} goes back to you, the sketch is as it was.\n${reportText(got.checks)}\nCorrect it, run the proofs again for the new shape, and hand it in again. If it cannot be done in this slot, use ask_sketch_change.`,
-        isError: true,
-        ...(stuck ? { handoff: [lead.id] } : {}),
-      };
-    }
+    case 'submit_part':
+      return handIn(board, ctx, input);
 
     case 'build_package':
       if (!bot.isMain) return no('Only the lead hands over the package.');

@@ -139,6 +139,18 @@ export class UsageLedger {
     return Number(rows[0]?.total ?? 0);
   }
 
+  /** What these bots spent in a chat, in dollars, counted as in dollarsForChat. */
+  async dollarsOfBots(chatId: string, botIds: string[]): Promise<number> {
+    const { rows } = await this.pool.query<{ total: string | null }>(
+      `SELECT SUM(COALESCE(u.usd, (u.input_tokens * 5.0 + u.output_tokens * 20.0) / 1000000)) AS total
+         FROM model_usage u
+         LEFT JOIN chat_runs r ON r.task_id = u.task_id AND r.chat_id = $1
+        WHERE (u.chat_id = $1 OR r.chat_id = $1) AND COALESCE(u.bot_id, r.bot_id::text) = ANY($2)`,
+      [chatId, botIds],
+    );
+    return Number(rows[0]?.total ?? 0);
+  }
+
   /** What each bot of a chat spent (tasks count for the bot that started them). */
   async byBot(chatId: string): Promise<{ botId: string | null; cost: number; calls: number }[]> {
     const { rows } = await this.pool.query<{
