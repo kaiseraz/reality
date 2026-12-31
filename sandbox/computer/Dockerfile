@@ -113,3 +113,12 @@ RUN chmod 755 /usr/local/bin/provebench /usr/local/bin/reality-browser \
     && sed -i 's/\r$//' /usr/local/bin/provebench /usr/local/bin/reality-browser /opt/reality/provebench/serve.py \
     && python3 -c "import ast; ast.parse(open('/opt/reality/provebench/serve.py').read())" \
     && command -v pcmanfm
+
+# Programs can say which buttons, fields and menus they show (the accessibility bus, as for people
+# who cannot see the screen). The little local model that clicks for a bot reads them there, by name
+# instead of by picture. Its own small layer, last, so an existing image only gains this step.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       at-spi2-core gir1.2-atspi-2.0 libatk-adaptor libgail-common python3-gi python3-pyatspi \
+    && rm -rf /var/lib/apt/lists/* \
+    && /usr/bin/python3 -c "import pyatspi"

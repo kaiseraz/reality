@@ -30,6 +30,7 @@ import { adoptedFiles, adoptResult, ADOPT_STEP } from './lab/adopt.ts';
 import { registerChatRoutes } from './chat/routes.ts';
 import { benchToDesk } from './chat/tools.ts';
 import { registerComputerRoutes } from './computer/routes.ts';
+import { registerLocalHandRoutes } from './hand/routes.ts';
 import { registerSpendingRoutes } from './llm/spending-routes.ts';
 import { registerMissionRoutes } from './missions/routes.ts';
 import { ArtifactRejectedError, MAX_CSV_BYTES } from './artifacts/artifact-store.ts';
@@ -116,6 +117,7 @@ export function buildApp(
       });
     }
     registerSpendingRoutes(app, runtime.usage.pool);
+    registerLocalHandRoutes(app, runtime.localHand);
     registerMissionRoutes(app, {
       missions: runtime.missions,
       engine: runtime.chats.engine,

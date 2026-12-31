@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { totalmem } from 'node:os';
 import type pg from 'pg';
 import { VOLUME_OWNER_LABEL } from '../sandbox/docker-runner.ts';
-import { DRESS_POINTER } from './desktop-input.ts';
+import { DRESS_POINTER, READABLE } from './desktop-input.ts';
 import { docker } from './docker.ts';
 import {
   installLine,
@@ -81,6 +81,14 @@ const LINK_HOME =
 const KEEP_HOME =
   `mkdir -p ${KEPT}; for n in ~/*; do case "$(basename "$n")" in workspace|projects|Desktop) continue;; esac; ` +
   `[ -L "$n" ] || [ ! -e "$n" ] || mv -f "$n" ${KEPT}/ 2>/dev/null; done; `;
+/**
+ * All of them must meet on one bus, whoever starts them (an icon, the bot, a script): its address
+ * goes onto the screen itself, where every toolkit looks first.
+ */
+const MEETING_PLACE =
+  'a=$(DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/dbus-session-bus" gdbus call --session --dest org.a11y.Bus ' +
+  '--object-path /org/a11y/bus --method org.a11y.Bus.GetAddress 2>/dev/null | cut -d"\'" -f2); ' +
+  '[ -n "$a" ] && DISPLAY=:99 xprop -root -f AT_SPI_BUS 8s -set AT_SPI_BUS "$a"; ';
 /** apt's package lists and downloaded packages live in the volume too: a restore needs no download. */
 const APT_DIR = `${WORKSPACE}/.reality/apt`;
 
@@ -232,6 +240,8 @@ export interface ComputerConfig {
   image: string;
   /** Image with python3 for the gateway (Reality's sandbox image). */
   gatewayImage: string;
+  /** Programs say which buttons, fields and menus they show, so that a helper can read them. */
+  readable?: () => boolean;
   /** The database the home folders belong to (their owner label), so only it cleans them up. */
   owner?: string;
 }
@@ -658,6 +668,11 @@ export class BotComputers {
   /** Called when a computer tried to reach a domain that is not allowed. */
   onBlocked: ((botId: string, host: string) => void) | null = null;
 
+  /** Whether programs should tell of their windows now (see ComputerConfig). */
+  get readable(): boolean {
+    return this.config.readable?.() ?? false;
+  }
+
   /* ---------- Lifecycle ---------- */
 
   /** Starts the bot's computer if needed and returns how to reach it. */
@@ -891,6 +906,7 @@ export class BotComputers {
       'GOOGLE_DEFAULT_CLIENT_ID=no',
       '-e',
       'GOOGLE_DEFAULT_CLIENT_SECRET=no',
+      ...(this.readable ? READABLE.flatMap((v) => ['-e', v]) : []),
       '--label',
       'reality.role=computer',
       '--label',
@@ -966,6 +982,7 @@ export class BotComputers {
           `sudo sed -i '0,/<name>Clearlooks<\\/name>/s//<name>Onyx<\\/name>/' ${OPENBOX}; ` +
           `sudo sed -i '0,/<\\/applications>/s//    <!-- reality-desk --><application type="normal"><maximized>true<\\/maximized><\\/application>\\n<\\/applications>/' ${OPENBOX}; }; ` +
           'DISPLAY=:99 openbox --reconfigure 2>/dev/null; ' +
+          (this.readable ? MEETING_PLACE : '') +
           deskIcons(rows[0]?.name ?? 'Bot'),
         timeout: 10,
       },

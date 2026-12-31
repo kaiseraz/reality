@@ -6516,6 +6516,35 @@ body.bench-max .app {
 .costs .page-head a {
   text-decoration: none;
 }
+.costs .local-hand {
+  margin: 0 0 16px;
+}
+.costs .local-hand h2 {
+  margin: 0 0 4px;
+}
+.local-hand-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.local-hand-row p {
+  margin: 0;
+  font-size: 13px;
+}
+.local-hand-bar {
+  height: 4px;
+  margin-top: 12px;
+  border-radius: 2px;
+  background: var(--bg-sunken);
+  overflow: hidden;
+}
+.local-hand-bar div {
+  height: 100%;
+  background: var(--fg);
+}
+.local-hand .callout {
+  margin-top: 12px;
+}
 .costs-tiles {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));

@@ -8,6 +8,8 @@ const DEFAULT_ARTIFACT_DIR = fileURLToPath(new URL('../../../.data/artifacts', i
 const DEFAULT_CAPABILITY_DIR = fileURLToPath(
   new URL('../../../.data/capabilities', import.meta.url),
 );
+/** <repo>/.data/local-hand — the little model that operates desktops, 3.4 GB once fetched. */
+const DEFAULT_LOCAL_HAND_DIR = fileURLToPath(new URL('../../../.data/local-hand', import.meta.url));
 
 /** <repo>/samples — example datasets offered on the start screen. */
 const DEFAULT_SAMPLES_DIR = fileURLToPath(new URL('../../../samples', import.meta.url));
@@ -89,6 +91,15 @@ const ConfigSchema = z.object({
    * bot's plan. Cheaper; off until a real run has shown that the work is as good.
    */
   DESKTOP_HELPER: z.enum(['on', 'off']).default('off'),
+  /**
+   * A little model on this machine can do the routine clicking on a bot's desktop: free, after the
+   * bot's plan, and the bot judges the result. app: the person switches it on under Costs, which
+   * fetches it once (3.4 GB); until then nothing changes. off: it is not offered at all.
+   */
+  LOCAL_HAND: z.enum(['app', 'off']).default('app'),
+  LOCAL_HAND_DIR: z.string().min(1).default(DEFAULT_LOCAL_HAND_DIR),
+  /** A llama.cpp server that already runs with the model and its add-on, instead of an own one. */
+  LOCAL_HAND_URL: optionalString(),
   COMPUTER_IMAGE: z.string().min(1).default('ghcr.io/agent-infra/sandbox:1.11.0'),
   /**
    * Whether the bench may look for programs it is missing by itself: a model searches Debian and

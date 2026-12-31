@@ -34,6 +34,14 @@ export const DESK_APPS = {
 } as const;
 export type DeskApp = keyof typeof DESK_APPS;
 
+/** The toolkits (Qt, GTK) tell of their windows only when they are asked to at their start. */
+export const READABLE = [
+  'QT_ACCESSIBILITY=1',
+  'QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1',
+  'GTK_MODULES=gail:atk-bridge',
+  'NO_AT_BRIDGE=0',
+];
+
 /** How long opening a program may take before the bot is told it is still starting. */
 export const OPEN_WAIT_S = 75;
 
@@ -201,8 +209,12 @@ export function keyNames(keys: string): string {
     .join(' ');
 }
 
-/** The shell command for one action on display :99. Throws InputError on anything malformed. */
-export function buildInputCommand(input: Record<string, unknown>): string {
+/**
+ * The shell command for one action on display :99. Throws InputError on anything malformed.
+ * `readable`: a program opened now tells of its windows, also on a computer that started before
+ * somebody asked for that.
+ */
+export function buildInputCommand(input: Record<string, unknown>, readable = false): string {
   const action = input.action as InputAction;
   if (!ACTIONS.includes(action)) {
     throw new InputError(`Unknown action. Use one of: ${ACTIONS.join(', ')}.`);
@@ -270,7 +282,7 @@ export function buildInputCommand(input: Record<string, unknown>): string {
       return (
         `export DISPLAY=:99; w=$(${find}); ` +
         `if [ -n "$w" ] && [ '${app.run}' != '/usr/local/bin/reality-browser' ]; then xdotool windowactivate "$w"; exit 0; fi; ` +
-        `cd ~ && setsid ${app.run} >/dev/null 2>&1 < /dev/null & ` +
+        `cd ~ && ${readable ? `${READABLE.join(' ')} ` : ''}setsid ${app.run} >/dev/null 2>&1 < /dev/null & ` +
         `i=0; while [ $i -lt ${OPEN_WAIT_S * 10} ]; do w=$(${find}); [ -n "$w" ] && exit 0; sleep 0.1; i=$((i+1)); done; ` +
         `echo '${app.title} is still starting'; exit 0`
       );

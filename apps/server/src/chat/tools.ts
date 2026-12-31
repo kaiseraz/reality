@@ -68,6 +68,7 @@ import {
   type StepResult,
   WINDOWS_COMMAND,
 } from '../computer/desktop-input.ts';
+import { passagesFor } from './passages.ts';
 import { alreadyShown, desktopReady, LabDesktop, KICAD_MENUS_BACK } from '../lab/desktop.ts';
 import {
   fetchCommand,
@@ -87,6 +88,8 @@ import type { Chat, ChatStore } from './store.ts';
 
 /** How much of a web page a bot reads at once; the whole of a longer one is kept on its computer. */
 const PAGE_CHARS = 20_000;
+/** A page shorter than this is given whole, whatever is looked for. */
+const PLACES_FROM = 4000;
 
 /** The searches of every bot go through one line. */
 const searchLine = new SearchLine();
@@ -517,8 +520,18 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'computer_browse',
     description:
-      'Opens a web page in the browser on your computer (the user watches live) and returns its title and text. A PDF (a data sheet, a drawing, a standard) is read too, page by page, and kept on your computer; so is a picture or a CAD file. Only if it says that the domain is not allowed, call ask_access and open it again.',
-    input_schema: obj({ url: { type: 'string' } }, ['url']),
+      'Opens a web page in the browser on your computer (the user watches live) and returns its title and text. A PDF (a data sheet, a drawing, a standard) is read too, page by page, and kept on your computer; so is a picture or a CAD file. When you look for one thing (a price, a dimension, a version, a rule), give look_for: you get only the places of the page that speak of it, word for word, which is quicker to read. Check that the place really states it for your exact part, version and condition; if not, open another page. Only if it says that the domain is not allowed, call ask_access and open it again.',
+    input_schema: obj(
+      {
+        url: { type: 'string' },
+        look_for: {
+          type: 'string',
+          description:
+            'Optional: what you want to know, as a question with the words the page would use, e.g. "rated torque of the NEMA 17 17HS4401".',
+        },
+      },
+      ['url'],
+    ),
   },
   {
     name: 'look_at',
@@ -1553,7 +1566,7 @@ export async function runTool(
         const items = name === 'computer_input' ? desktopActions(input) : [];
         // Checked before anything moves: a bad item further down must not leave half a list done.
         const commands = items.map((a) =>
-          a.action === 'click_text' ? null : buildInputCommand(a),
+          a.action === 'click_text' ? null : buildInputCommand(a, pc.readable),
         );
         let pre: string | undefined = name === 'computer_input' ? KICAD_MENUS_BACK : undefined;
         const step = async (
@@ -2424,7 +2437,13 @@ ${ending(out.output) || '(no output)'}${blocked}`,
             isError: true,
           };
         }
-        const long = page.text.length > PAGE_CHARS;
+        const wanted = str(input.look_for, 300).trim();
+        const places =
+          wanted && !page.blocked && page.text.length > PLACES_FROM
+            ? passagesFor(wanted, page.title, page.text)
+            : [];
+        const shown = places.length ? places.join('\n\n') : page.text.slice(0, PAGE_CHARS);
+        const long = !places.length && page.text.length > PAGE_CHARS;
         const kept = `/home/gem/library/pages/${pageName(url)}.md`;
         // Kept as text, so that a source needs no second download to be studied.
         const saved =
@@ -2438,14 +2457,17 @@ ${ending(out.output) || '(no output)'}${blocked}`,
           text: `${page.title}
 ${page.url}
 
-${page.text.slice(0, PAGE_CHARS)}${
-            long
+${shown}${
+            places.length
               ? `
-(The beginning only, ${PAGE_CHARS} of ${page.text.length} characters.${saved ? ` The whole page is in ${kept}: search it with grep, or keep it with study.` : ''})`
-              : saved
+(Only the places that speak of "${wanted}", from ${page.text.length} characters.${saved ? ` The whole page is in ${kept}: search it with grep.` : ' Open it without look_for for all of it.'})`
+              : long
                 ? `
+(The beginning only, ${PAGE_CHARS} of ${page.text.length} characters.${saved ? ` The whole page is in ${kept}: search it with grep, or keep it with study.` : ''})`
+                : saved
+                  ? `
 (Kept as ${kept}, for study.)`
-                : ''
+                  : ''
           }${
             page.blocked
               ? `

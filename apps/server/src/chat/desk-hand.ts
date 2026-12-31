@@ -76,21 +76,29 @@ export interface HandOutcome extends ToolOutcome {
   gaveUp: boolean;
 }
 
-export async function operateDesktop(
-  deps: HandDeps,
+/** The bot's plan as it gave it, or what is missing in it. */
+export function readPlan(
   input: Record<string, unknown>,
-): Promise<HandOutcome> {
+): { steps: string[]; doneWhen: string } | HandOutcome {
   const steps = (Array.isArray(input.steps) ? input.steps : [input.steps])
     .map((s) => (typeof s === 'string' ? s.trim() : ''))
     .filter(Boolean);
   const doneWhen = typeof input.done_when === 'string' ? input.done_when.trim() : '';
-  if (!steps.length || !doneWhen) {
-    return {
-      text: 'Give steps (what to do, in order, with every value) and done_when (what the screen shows then).',
-      isError: true,
-      gaveUp: false,
-    };
-  }
+  if (steps.length && doneWhen) return { steps, doneWhen };
+  return {
+    text: 'Give steps (what to do, in order, with every value) and done_when (what the screen shows then).',
+    isError: true,
+    gaveUp: false,
+  };
+}
+
+export async function operateDesktop(
+  deps: HandDeps,
+  input: Record<string, unknown>,
+): Promise<HandOutcome> {
+  const plan = readPlan(input);
+  if ('text' in plan) return plan;
+  const { steps, doneWhen } = plan;
   const convo: AgentMessage[] = [
     {
       role: 'user',

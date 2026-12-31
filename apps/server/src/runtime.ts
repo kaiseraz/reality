@@ -4,6 +4,7 @@ import { EquipmentService } from './bots/equipment.ts';
 import { Notebook } from './chat/notebook.ts';
 import { Library } from './bots/library.ts';
 import { TeamMemory } from './bots/memory.ts';
+import { LocalHand } from './hand/local-hand.ts';
 import { KeepAwake } from './keep-awake.ts';
 import { ProjectFolders } from './projects/folders.ts';
 import { createHash } from 'node:crypto';
@@ -140,6 +141,8 @@ export interface Runtime {
   team: TeamService;
   /** Each bot's own computer; null when switched off or Docker is missing. */
   computers: BotComputers | null;
+  /** The little model on this machine that clicks for the bots; null: not offered. */
+  localHand: LocalHand | null;
   /** The lab engine and parameters each lab task runs with. */
   presets: LabPresets;
   /** null when Docker/the image is available; otherwise why runs will fail. */
@@ -184,6 +187,8 @@ export interface RuntimeOverrides {
   chatModel?: AgentModel | null;
   /** The model that clicks on desktops after a bot's plan (tests). */
   handModel?: AgentModel;
+  /** The little local model that clicks (tests). */
+  localHand?: LocalHand;
   /** Keeps the computer awake while a mission runs. Only the real server asks for it. */
   keepAwake?: boolean;
   /** How long a mission waits after an error before it tries again (tests: none). */
@@ -473,6 +478,12 @@ export async function createRuntime(
     const own = modelFor(bot)?.name ?? '';
     return own.startsWith('claude-') && own !== HAND ? helper : null;
   };
+  const localHand =
+    overrides.localHand ??
+    // A scripted model (tests) has no use for the one this machine happens to have.
+    (config.LOCAL_HAND === 'app' && (overrides.chatModel === undefined || config.LOCAL_HAND_URL)
+      ? new LocalHand({ dir: config.LOCAL_HAND_DIR, url: config.LOCAL_HAND_URL })
+      : null);
   // Only a real run searches with it: a scripted model (tests) must never spend money.
   const claudeSearch =
     model?.provider === 'anthropic' && overrides.chatModel === undefined
@@ -497,6 +508,7 @@ export async function createRuntime(
           dockerBin: resolveDockerBin(config.DOCKER_BIN),
           image: config.COMPUTER_IMAGE,
           gatewayImage: config.SANDBOX_IMAGE,
+          readable: () => localHand?.isReady() ?? false,
         })
       : null;
   toolAccess = computers;
@@ -586,6 +598,7 @@ export async function createRuntime(
     teamMemory,
     modelFor,
     handFor,
+    localHand,
     notebook,
     library,
     equipment,
@@ -684,6 +697,7 @@ export async function createRuntime(
     teamMemory,
     learning: { lessons: checkLessons, tools: sharedTools, instruments },
     computers,
+    localHand,
     presets: labPresets,
     team,
     async close() {
@@ -693,6 +707,7 @@ export async function createRuntime(
       chatEngine.stopTimer();
       await chatEngine.shutdown();
       await tasks.settleAll();
+      localHand?.close();
       await buyer?.settled();
       await computers?.close();
       // What this database no longer uses (removed bots, replaced layers) goes with it.

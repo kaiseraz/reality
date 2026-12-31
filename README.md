@@ -36,6 +36,7 @@ Small requests skip all this: ask something small and the lead just answers.
 Every bot has its own persistent Linux computer with a desktop, a browser, a terminal and a home folder. You watch all of them live, open one large, or take over.
 
 - A bot sees its screen as a picture and as text with exact positions (OCR), and uses mouse and keyboard, up to ten actions in one go. It gets the next picture once the screen is calm.
+- **Free clicking** (Costs page, off until you turn it on): a small model on your own computer does the routine clicking after the bot's plan, without using credit. It reads the buttons and fields by name, takes a wrong turn back, and the bot judges the result; where it does not get on, the bot clicks itself. The bot still plans with its own model. One download of 3.4 GB, about 3 GB of memory while it clicks, no graphics card needed. The computer image has to be up to date for programs; web pages work with any.
 - Programs open from desktop icons or by name. Provebench, KiCad 9 and FreeCAD are installed; whatever else a job needs, the bot fetches.
 - Results open in the real program on the bot's desk: a board in KiCad, a model in FreeCAD or Provebench.
 
@@ -121,7 +122,7 @@ Kimi, DeepSeek and Meta's Muse Spark work through their own keys. With `PLANNER=
 
 **What it costs.** Every model call is recorded in dollars. Admins see the total by project, bot, model and account under **More → Costs**, with a CSV of every call. Repeated context is read from Claude's cache at a twentieth of the input price. Played through with scripted bots, a bracket comes to about $0.60 and a Falcon 9 model to about $3 at Sonnet 5.6 prices. For the rocket with a real model we expect $6 to $11; that is an estimate, not a measurement. A chat where everything is allowed has its own dollar limit. There is no monthly spending limit in Reality yet, so set one with your provider.
 
-Other settings, all explained in [.env.example](.env.example) or [config.ts](apps/server/src/config.ts): `REVIEW_ROUNDS` (0 switches reviews off), `DESKTOP_HELPER` (lets Claude Haiku do routine clicking after a bot's plan; off by default), `LAB_BUYING` (lets a model search for programs from the Lab page; off by default), `LAB_DISK_GB` (space for fetched programs) and `PROJECT_FOLDERS`.
+Other settings, all explained in [.env.example](.env.example) or [config.ts](apps/server/src/config.ts): `REVIEW_ROUNDS` (0 switches reviews off), `LOCAL_HAND` (`off` hides the free clicking below), `DESKTOP_HELPER` (lets Claude Haiku do routine clicking after a bot's plan; off by default), `LAB_BUYING` (lets a model search for programs from the Lab page; off by default), `LAB_DISK_GB` (space for fetched programs) and `PROJECT_FOLDERS`.
 
 ## Safety and trust
 

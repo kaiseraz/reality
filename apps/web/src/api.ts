@@ -483,6 +483,16 @@ export interface ProjectSpending extends Spent {
   bots: ({ name: string | null } & Spent)[];
   models: ({ model: string } & Spent)[];
 }
+/** The little model on this machine that operates the bots' computers. */
+export interface LocalHandStatus {
+  state: 'missing' | 'loading' | 'ready' | 'running' | 'unsupported';
+  on: boolean;
+  /** How much of the download is there, and how much it is in all. */
+  bytes: number;
+  total: number;
+  error?: string;
+}
+
 export interface Spending {
   total: Spent;
   projects: ProjectSpending[];
@@ -581,6 +591,10 @@ export const api = {
     fetch(`/api/usage${from ? `?from=${encodeURIComponent(from)}` : ''}`).then((r) =>
       json<Spending>(r),
     ),
+  /** The little model on this machine that clicks for the bots; null: not offered here. */
+  localHand: () => fetch('/api/local-hand').then((r) => json<LocalHandStatus | null>(r)),
+  switchLocalHand: (on: boolean) =>
+    post(`/api/local-hand/${on ? 'on' : 'off'}`).then((r) => json<LocalHandStatus>(r)),
   spendingCsv: (from?: string) =>
     `/api/usage.csv${from ? `?from=${encodeURIComponent(from)}` : ''}`,
   /** The unit model costs are counted in (credits, €, or k tokens without prices). */

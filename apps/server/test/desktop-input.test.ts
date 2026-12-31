@@ -23,6 +23,9 @@ describe('a bot operating its desktop', () => {
       'DISPLAY=:99 xdotool mousemove 20 32 click 1',
     );
     expect(buildInputCommand({ action: 'right_click', x: 1, y: 2 })).toContain('click 3');
+    const open = { action: 'open', app: 'freecad' };
+    expect(buildInputCommand(open)).toContain('cd ~ && setsid freecad');
+    expect(buildInputCommand(open, true)).toMatch(/&& QT_ACCESSIBILITY=1 .*=0 setsid freecad/);
     expect(buildInputCommand({ action: 'key', keys: 'ctrl+s' })).toContain(
       'DISPLAY=:99 xdotool key --clearmodifiers -- ctrl+s',
     );

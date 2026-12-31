@@ -92,6 +92,7 @@ describe('Costs page', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn((url: string) => {
+        if (url === '/api/local-hand') return Promise.resolve(new Response('null'));
         urls.push(url);
         return Promise.resolve(new Response(JSON.stringify(DATA), { status: 200 }));
       }),

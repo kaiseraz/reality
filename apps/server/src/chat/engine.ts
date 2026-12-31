@@ -74,7 +74,16 @@ import {
 } from './equipment-tools.ts';
 import { OWN_PREFIX } from '../bots/equipment.ts';
 import { SHARED_PREFIX, type SharedTool } from '../bots/shared-tools.ts';
-import { HAND_TOOL, OPERATE_DESKTOP, operateDesktop } from './desk-hand.ts';
+import {
+  HAND_TOOL,
+  type HandOutcome,
+  OPERATE_DESKTOP,
+  operateDesktop,
+  readPlan,
+} from './desk-hand.ts';
+import { ComputerHands } from '../hand/computer-hands.ts';
+import type { LocalHand } from '../hand/local-hand.ts';
+import { LOCAL_HAND_TOOL, operateLocally } from '../hand/operate.ts';
 import { forgetOldScreens, SCREENS_KEPT, screensIn } from './screens.ts';
 import { keepWarm } from './warm.ts';
 import { brought, MORE_TOOLS, putOff } from './tool-groups.ts';
@@ -373,6 +382,8 @@ export interface EngineDeps extends ToolDeps {
   modelFor?: (bot: BotView) => AgentModel | null;
   /** The small model that clicks on a bot's desktop after its plan; null: the bot clicks itself. */
   handFor?: (bot: BotView) => AgentModel | null;
+  /** The little model on this machine that clicks for free; goes before the one above. */
+  localHand?: Pick<LocalHand, 'isReady' | 'model'> | null;
   /** Copies a chat's work to a folder on the person's computer. */
   folders?: ProjectFolders | null;
   /** Research missions; chats that belong to one work until it is done. */
@@ -2524,9 +2535,11 @@ export class ChatEngine {
       (chat.free ? freePrompt(bot.isMain || chat.botIds.length === 1) : '');
     const comesBack = team.length > 1 || Boolean(running);
     const hand = this.deps.computers ? (this.deps.handFor?.(bot) ?? null) : null;
+    const local =
+      this.deps.computers && this.deps.localHand?.isReady() ? this.deps.localHand : null;
     const offered: ToolSpec[] = [
       ...TOOLS,
-      ...(hand ? [HAND_TOOL] : []),
+      ...(local ? [LOCAL_HAND_TOOL] : hand ? [HAND_TOOL] : []),
       ...(running ? [FINISH_MISSION] : [ASK_TOOL]),
       ...(bot.isMain && this.deps.team ? LEAD_TOOLS : []),
       ...(contract ? [SUBMIT_TOOL] : []),
@@ -2616,28 +2629,60 @@ export class ChatEngine {
       let askedForProof = false;
       let rewroteInLanguage = false;
       let correctedClaim = false;
-      const byHand = async (
-        by: AgentModel,
+      const mayClick = async (): Promise<string | null> => {
+        if (await this.checkpoint(chat.id, bot))
+          return 'the person had the desktop in between, so it may look different.';
+        if (this.runner(chat.id).stopped) return 'the person stopped the work.';
+        if (!(await this.withinLimit(chat))) return 'the limit of this chat is reached.';
+        if (await this.pausedForReview(chat, bot))
+          return 'the rest of the limit is kept for the final check.';
+        return null;
+      };
+      /** By the little model on this machine: no call that costs anything. */
+      const byLocalHand = async (
+        by: Pick<LocalHand, 'model'>,
         input: Record<string, unknown>,
-      ): Promise<ToolOutcome> => {
+      ): Promise<HandOutcome> => {
+        const plan = readPlan(input);
+        const pc = this.deps.computers;
+        if ('text' in plan) return plan;
+        if (!pc) return { text: 'Your computer is not available here.', gaveUp: true };
+        return operateLocally(
+          {
+            hands: new ComputerHands((code, timeoutS) => pc.desktop(bot.id, code, timeoutS)),
+            model: () => by.model(),
+            picture: () =>
+              runTool(this.deps, { chat, bot, team, chatSample }, 'computer_screen', {}),
+            mayGoOn: mayClick,
+            tell: async (action) => {
+              await this.deps.store.add(chat.id, {
+                role: 'action',
+                botId: bot.id,
+                text: `on its desktop: ${action}`.slice(0, 300),
+              });
+            },
+          },
+          plan.steps,
+          plan.doneWhen,
+        );
+      };
+      const byHand = async (input: Record<string, unknown>): Promise<ToolOutcome> => {
         if (handFailed >= HAND_FAILS)
           return {
             text: 'The helper did not get there twice in this turn. Do it yourself with computer_input.',
             isError: true,
           };
+        if (local) {
+          const done = await byLocalHand(local, input);
+          if (done.gaveUp) handFailed++;
+          return done;
+        }
+        if (!hand) return { text: 'There is no helper here.', isError: true };
         const done = await operateDesktop(
           {
-            model: by,
+            model: hand,
             tools: TOOLS.filter((t) => t.name === 'computer_screen' || t.name === 'computer_input'),
-            mayGoOn: async () => {
-              if (await this.checkpoint(chat.id, bot))
-                return 'the person had the desktop in between, so it may look different.';
-              if (this.runner(chat.id).stopped) return 'the person stopped the work.';
-              if (!(await this.withinLimit(chat))) return 'the limit of this chat is reached.';
-              if (await this.pausedForReview(chat, bot))
-                return 'the rest of the limit is kept for the final check.';
-              return null;
-            },
+            mayGoOn: mayClick,
             act: async (name, given) => {
               const asks = TOOLS.find((t) => t.name === name)?.input_schema;
               const fit = fitted(asks, given) as Record<string, unknown>;
@@ -2811,7 +2856,9 @@ export class ChatEngine {
             .then(
               async (held) =>
                 held ??
-                (hand && b.name === OPERATE_DESKTOP ? await byHand(hand, b.input) : undefined) ??
+                (b.name === OPERATE_DESKTOP && (local || hand)
+                  ? await byHand(b.input)
+                  : undefined) ??
                 (await this.equipmentTool(chat, bot, team, chatSample, kit, b.name, b.input)),
             )
             .then(

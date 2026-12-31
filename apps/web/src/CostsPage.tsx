@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useState } from 'react';
 import { api, type ProjectSpending, type Spending, type Spent } from './api.ts';
 import { nameOfPath } from './ProjectPicker.tsx';
+import { LocalHandCard } from './LocalHandCard.tsx';
 import { Icon } from './ui/Icon.tsx';
 import { relativeTime } from './ui/status.ts';
 
@@ -108,6 +109,7 @@ export function CostsPage({ openChat }: { openChat: (id: string) => void }) {
           <Icon name="file" size={14} /> CSV
         </a>
       </header>
+      <LocalHandCard />
       <div className="theme-switch costs-range" role="group" aria-label="Time">
         {RANGES.map(([id, label]) => (
           <button key={id} aria-pressed={range === id} onClick={() => setRange(id)}>
