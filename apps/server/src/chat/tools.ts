@@ -16,6 +16,7 @@ import { Draft, type QuestionDesk } from '../lab/question.ts';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import type { BoardTaskStatus, BotView, ChatCard } from '@reality/schemas';
 import { PACKAGE_MANAGERS, type EquipmentService, type PackageManager } from '../bots/equipment.ts';
 import { SHARED_PREFIX, WITHDRAW_AFTER, type SharedTools } from '../bots/shared-tools.ts';
@@ -68,7 +69,7 @@ import {
   type StepResult,
   WINDOWS_COMMAND,
 } from '../computer/desktop-input.ts';
-import { passagesFor } from './passages.ts';
+import { linksFor, outline, placesFor, type Place } from './passages.ts';
 import { alreadyShown, desktopReady, LabDesktop, KICAD_MENUS_BACK } from '../lab/desktop.ts';
 import {
   fetchCommand,
@@ -76,11 +77,14 @@ import {
   lookCommand,
   LookError,
   pageName,
+  sheetsCommand,
   stepResult,
   type Fetched,
   type Looked,
+  type Sheets,
   emptyDrawings,
 } from '../computer/documents.ts';
+import { showCommand, showSheetsCommand } from '../computer/reading.ts';
 import type { SketchBoard } from '../team/sketch.ts';
 import type { TeamSheet } from '../team/sheet.ts';
 import type { ToolSpec } from './model.ts';
@@ -90,6 +94,33 @@ import type { Chat, ChatStore } from './store.ts';
 const PAGE_CHARS = 20_000;
 /** A page shorter than this is given whole, whatever is looked for. */
 const PLACES_FROM = 4000;
+/** Of a long page opened without a question: its beginning, and what its parts are called. */
+const BEGINNING = 8000;
+
+/** What is framed on the page: what the bot was given, without the lines that only introduce it. */
+const framed = (places: readonly Place[]) => places.filter((p) => p.hit);
+
+/** The pages of a PDF with the places taken from them, read for the person in the bot's browser. */
+async function readSheets(
+  pc: Pick<BotComputers, 'reading'>,
+  botId: string,
+  url: string,
+  path: string,
+  places: readonly Place[],
+): Promise<void> {
+  const spots = framed(places).flatMap((p) => {
+    const page = Number(/^Page (\d+)$/.exec(p.head)?.[1]);
+    return page ? [{ page, find: p.find, best: p.best }] : [];
+  });
+  const made = stepResult<Sheets>(await pc.reading(botId, sheetsCommand(path, url, spots)));
+  if (!made?.path) return;
+  const marked = made.marked ?? [];
+  const best = Math.max(
+    0,
+    marked.findIndex((i) => spots[i]?.best),
+  );
+  await pc.reading(botId, showSheetsCommand(made.path, marked.length, best));
+}
 
 /** The searches of every bot go through one line. */
 const searchLine = new SearchLine();
@@ -520,17 +551,17 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'computer_browse',
     description:
-      'Opens a web page in the browser on your computer (the user watches live) and returns its title and text. A PDF (a data sheet, a drawing, a standard) is read too, page by page, and kept on your computer; so is a picture or a CAD file. When you look for one thing (a price, a dimension, a version, a rule), give look_for: you get only the places of the page that speak of it, word for word, which is quicker to read. Check that the place really states it for your exact part, version and condition; if not, open another page. Only if it says that the domain is not allowed, call ask_access and open it again.',
+      'Opens a web page in the browser on your computer (the user watches live) and returns its title and text. A PDF (a data sheet, a drawing, a standard) is read too, page by page, and kept on your computer; so is a picture or a CAD file. Say in look_for what you want to know: the whole page is read for it on your computer, from top to bottom and without cost, and you get the places that speak of it, word for word, each with the heading it stands under, and links that lead further. The person sees them framed on the page. Check that the place really states it for your exact part, version and condition; if not, open another page. Only if it says that the domain is not allowed, call ask_access and open it again.',
     input_schema: obj(
       {
         url: { type: 'string' },
         look_for: {
           type: 'string',
           description:
-            'Optional: what you want to know, as a question with the words the page would use, e.g. "rated torque of the NEMA 17 17HS4401".',
+            'What you want to know, as a question with the words the page would use, all of it at once, e.g. "rated torque, weight and price of the NEMA 17 17HS4401".',
         },
       },
-      ['url'],
+      ['url', 'look_for'],
     ),
   },
   {
@@ -2410,6 +2441,36 @@ ${ending(out.output) || '(no output)'}${blocked}`,
           return { text: out.output.slice(-2000) || `Opened ${full} live on the desktop.` };
         }
         const url = str(input.url, 2000);
+        const wanted = str(input.look_for, 300).trim();
+        /** A document as the bot reads it, and its pages for the person who watches. */
+        const readDocument = async (from: string, doc: Fetched) => {
+          const whole =
+            doc.kind === 'pdf' && doc.text && (doc.chars ?? 0) <= 2_000_000
+              ? await pc.readBytes(bot.id, `${doc.text}.gz`, 4_000_000).then(
+                  (b) => gunzipSync(b, { maxOutputLength: 16_000_000 }).toString('utf8'),
+                  () => '',
+                )
+              : '';
+          const places = wanted && whole ? placesFor(wanted, doc.title ?? '', whole) : [];
+          const hit = whole.length > PLACES_FROM && places.some((p) => p.hit);
+          const head =
+            hit || !doc.text
+              ? ''
+              : (await pc.readBytes(bot.id, `${doc.text}.head`, 200_000)).toString('utf8');
+          if (doc.kind === 'pdf' && doc.path)
+            // Waited for until its pages stand there: later they would take the place of whatever
+            // the bot opened next. The reading itself goes on while the bot thinks.
+            await readSheets(pc, bot.id, from, doc.path, places).catch(() => undefined);
+          return {
+            places,
+            text: fetchedText(
+              from,
+              doc,
+              head,
+              hit ? { wanted, places: places.map((p) => p.text) } : undefined,
+            ),
+          };
+        };
         const page = await pc.browse(bot.id, url).catch((err: unknown) => {
           // The browser opens no download; it may still be a data sheet or a drawing.
           if (err instanceof ComputerError && /^https?:/i.test(url)) return err;
@@ -2423,10 +2484,7 @@ ${ending(out.output) || '(no output)'}${blocked}`,
           const out = await pc.exec(bot.id, fetchCommand(url), 120, `Reads the document ${url}`);
           const doc = stepResult<Fetched>(out.output);
           if (doc && ['pdf', 'picture', 'file'].includes(doc.kind)) {
-            const head = doc.text
-              ? (await pc.readBytes(bot.id, `${doc.text}.head`, 200_000)).toString('utf8')
-              : '';
-            return { text: fetchedText(url, doc, head) };
+            return { text: (await readDocument(url, doc)).text };
           }
           if (page instanceof ComputerError) throw page;
         }
@@ -2437,13 +2495,35 @@ ${ending(out.output) || '(no output)'}${blocked}`,
             isError: true,
           };
         }
-        const wanted = str(input.look_for, 300).trim();
-        const places =
-          wanted && !page.blocked && page.text.length > PLACES_FROM
-            ? passagesFor(wanted, page.title, page.text)
-            : [];
-        const shown = places.length ? places.join('\n\n') : page.text.slice(0, PAGE_CHARS);
+        const all = wanted && !page.blocked ? placesFor(wanted, page.title, page.text) : [];
+        // A short page is read whole; what answers the question is framed on it all the same.
+        const places = page.text.length > PLACES_FROM ? all.map((p) => p.text) : [];
         const long = !places.length && page.text.length > PAGE_CHARS;
+        const parts = long ? outline(page.text) : '';
+        const shown = places.length
+          ? places.join('\n\n')
+          : long
+            ? `${page.text.slice(0, BEGINNING)}${parts ? `\n\nFurther down: ${parts}` : ''}`
+            : page.text;
+        // Where the page itself does not say it, its data sheet may: one, and only of this page.
+        const links = all.length ? linksFor(wanted, page.title, page.text, page.url) : [];
+        const sheet = all.some((p) => p.whole) ? undefined : links.find((l) => l.sheet);
+        let more = '';
+        if (sheet) {
+          // One that does not come is no reason to lose the page.
+          const out = await pc
+            .exec(bot.id, fetchCommand(sheet.url), 60, `Reads ${sheet.url}`)
+            .catch(() => null);
+          const doc = stepResult<Fetched>(out?.output ?? '');
+          if (doc?.kind === 'pdf') {
+            const read = await readDocument(sheet.url, doc);
+            if (read.places.some((p) => p.hit))
+              more = `\n\nThe page does not say all of it, so its document was read too:\n${read.text}`;
+          }
+        }
+        if (!more && !page.blocked && page.text.trim().length >= 200)
+          await pc.reading(bot.id, showCommand(page.url, framed(all))).catch(() => undefined);
+        const further = links.filter((l) => !more || l !== sheet);
         const kept = `/home/gem/library/pages/${pageName(url)}.md`;
         // Kept as text, so that a source needs no second download to be studied.
         const saved =
@@ -2463,12 +2543,16 @@ ${shown}${
 (Only the places that speak of "${wanted}", from ${page.text.length} characters.${saved ? ` The whole page is in ${kept}: search it with grep.` : ' Open it without look_for for all of it.'})`
               : long
                 ? `
-(The beginning only, ${PAGE_CHARS} of ${page.text.length} characters.${saved ? ` The whole page is in ${kept}: search it with grep, or keep it with study.` : ''})`
+(The beginning only, ${BEGINNING} of ${page.text.length} characters.${saved ? ` The whole page is in ${kept}: search it with grep, or keep it with study.` : ''})`
                 : saved
                   ? `
 (Kept as ${kept}, for study.)`
                   : ''
           }${
+            further.length
+              ? `\nLinks there that fit: ${further.map((l) => `${l.name} <${l.url}>`).join('; ')}`
+              : ''
+          }${more}${
             page.blocked
               ? `
 (${page.blocked} is not allowed yet; use ask_access.)`

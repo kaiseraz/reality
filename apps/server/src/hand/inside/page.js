@@ -1,6 +1,8 @@
 /* global document, window, location, scrollY, innerHeight, innerWidth, getComputedStyle */
 // Runs in the page: what can be used and read, one entry per element, in reading order.
 (() => {
+  // A reading that still goes by for the person ends here: nothing may move under the hand.
+  window.__realityReading?.stop();
   const vis = (el) => {
     const r = el.getBoundingClientRect();
     if (r.width < 2 || r.height < 2) return null;

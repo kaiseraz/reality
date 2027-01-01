@@ -5,7 +5,7 @@
  */
 
 const STOP = new Set(
-  'the and for with from into this that you can could please what which who how does much many tell open page are its use uses used was were has have had wie was ist der die das ein eine in von is of to me it on at under hat haben welche welcher welches viel viele wann wo hoch by an when where why'.split(
+  'take takes does several about the and for with without from into this that you can could please what which who how does much many tell open page are its use uses used was were has have had wie was ist der die das ein eine in von is of to me it on at under hat haben welche welcher welches viel viele wann wo hoch by an when where why'.split(
     ' ',
   ),
 );
@@ -42,14 +42,31 @@ const wordsOf = (s: string) =>
 const plain = (s: string) =>
   s
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
-    .replace(/\[((?:[^\][]|\[[^\]]*\])*)\]\([^)]*\)/g, '$1')
+    .replace(/\[((?:[^\][]|\[[^\]]*\])*)\]\((?:[^()"]|\([^()]*\)|"[^"]*")*\)/g, '$1')
     .replace(/\\([[\]()_*#|.-])/g, '$1')
     .replace(/\*\*|__|`/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 
+/** A place of a page: as the bot reads it, and how to find it on the page to frame it there. */
+export interface Place {
+  text: string;
+  /** What to look for on the page: the sentence, the row, the name with its value. */
+  find: string;
+  /** The heading it stands under; of a document the page. */
+  head: string;
+  /** Speaks of what was looked for; without it only the beginning, which says what the page is. */
+  hit: boolean;
+  /** The best of them: the reading ends there. */
+  best: boolean;
+  /** Says most of what was asked for, as far as words can tell. */
+  whole: boolean;
+}
+
 interface Passage {
   text: string;
+  /** The same as it stands on the page, where the bot's text adds the names of columns. */
+  raw: string;
   head: string;
   /** The first cell of a row of two: the name of what the second one says. */
   key: string;
@@ -68,14 +85,25 @@ export function cutPage(text: string): Passage[] {
   let head = '';
   let para: string[] = [];
   let columns: string[] | null = null;
-  const add = (t: string, key = '') => {
-    if (t.length > 1) out.push({ text: t, head, key, i: out.length });
+  const add = (t: string, key = '', raw = t) => {
+    // "[edit]" beside a heading is a button.
+    if (t.length > 1 && !/^\[[^\]]*\]$/.test(t))
+      out.push({ text: t, raw, head, key, i: out.length });
   };
   const flush = () => {
     if (para.length) add(plain(para.join(' ')));
     para = [];
   };
-  const lines = text.split(/\r?\n/);
+  // A link written over several lines is one link; entries that only jump within the page are its
+  // table of contents, not what it says.
+  const lines = text
+    .replace(/\r/g, '')
+    .replace(
+      /\[\s*((?:[^\][\n]|\n(?!\n\n))*?)\s*\]\(/g,
+      (_, t: string) => `[${t.replace(/\s+/g, ' ')}](`,
+    )
+    .replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[^\]\n]*\]\(#[^)\n]*\)\s*)+$/gm, '')
+    .split('\n');
   for (const [n, line] of lines.entries()) {
     const title = /^\s{0,3}#{1,6}\s+(.*)$/.exec(line);
     if (title) {
@@ -93,6 +121,8 @@ export function cutPage(text: string): Passage[] {
       } else if (columns && row.length > 2)
         add(
           row.flatMap((c, i) => (c ? [columns?.[i] ? `${columns[i]}: ${c}` : c] : [])).join('; '),
+          '',
+          row.filter(Boolean).join(' | '),
         );
       else add(row.filter(Boolean).join(' | '), row.length === 2 ? row[0] : '');
     } else if (!line.trim()) flush();
@@ -105,15 +135,19 @@ export function cutPage(text: string): Passage[] {
   return out.map((p, n) => {
     // Many pages set a name and what it stands for one below the other: "Width", "90 ft".
     const next = out[n + 1];
-    const label = p.text.length <= 40 && p.text !== p.head && !/[.!?:;,]$|\|/.test(p.text);
+    const label = p.text.length <= 40 && p.text !== p.head && !/[.!?:;,]$|\||: /.test(p.text);
     return label && next && next.head === p.head && next.text.length <= 200
-      ? { ...p, text: `${p.text}: ${next.text}`, key: p.text }
+      ? { ...p, text: `${p.text}: ${next.text}`, raw: `${p.raw} ${next.raw}`, key: p.text }
       : p;
   });
 }
 
 /** The best places for these words, in the order of the page, together at most `room` letters. */
-export function passagesFor(want: string, title: string, text: string, room = 5000): string[] {
+export const passagesFor = (want: string, title: string, text: string, room = 5000): string[] =>
+  placesFor(want, title, text, room).map((p) => p.text);
+
+/** The same places with what it takes to show them on the page. */
+export function placesFor(want: string, title: string, text: string, room = 5000): Place[] {
   const all = cutPage(text);
   const words = [...new Set(wordsOf(want).filter((w) => w.length > 1 && !STOP.has(w)))];
   // What the title says already tells no place of this page from another.
@@ -136,8 +170,25 @@ export function passagesFor(want: string, title: string, text: string, room = 50
         ((o.startsWith(w) && o.length - w.length < 3) || (w.length > 4 && o.endsWith(w))));
     return forms.map((f) => f.some((w) => own.some((o) => same(o, w))));
   };
-  const seen = all.map((p) => hits(p.text));
-  const often = forms.map((_, k) => seen.filter((h) => h[k]).length);
+  const said = all.map((p) => hits(p.text));
+  const often = forms.map((_, k) => said.filter((h) => h[k]).length);
+  /**
+   * A short line speaks of what stands above it: "Changed in version 3.8" under the name of a
+   * function. So it counts with the rare words just above it, and is given together with them.
+   */
+  const above = all.map((p, n) => {
+    if (p.text.length > 160 || !said[n]?.some(Boolean)) return -1;
+    let to = -1;
+    let most = 0;
+    for (let k = n - 1; k >= Math.max(0, n - 4) && all[k]?.head === p.head; k--) {
+      const adds =
+        said[k]?.filter((x, w) => x && !said[n]?.[w] && weight[w] === 1 && (often[w] ?? 0) <= 4)
+          .length ?? 0;
+      if (adds > most) [to, most] = [k, adds];
+    }
+    return to;
+  });
+  const seen = said.map((h, n) => h.map((x, w) => x || Boolean(said[above[n] ?? -1]?.[w])));
   // A heading over nearly everything, like the page's own, tells no place from another either.
   const over = new Map<string, number>();
   for (const p of all) over.set(p.head, (over.get(p.head) ?? 0) + 1);
@@ -157,23 +208,127 @@ export function passagesFor(want: string, title: string, text: string, room = 50
       (kind.test(p.text) && found ? 0.8 : 0) -
       p.text.length / 3000;
     // The first lines say what the page is about, also when they use other words.
-    return { p, score: found || under ? score : p.i < 6 && p.text.length > 60 ? 0.2 : 0 };
+    return {
+      p,
+      found: found / sum,
+      score: found || under ? score : p.i < 6 && p.text.length > 60 ? 0.2 : 0,
+    };
   });
-  const taken: Passage[] = [];
+  /** Of a long paragraph the sentence that says it: a frame round all of it would show nothing. */
+  const sentence = (raw: string) => {
+    // A row is found as a whole.
+    if (raw.length <= 160 || raw.includes(' | ')) return raw;
+    const all = raw.split(/(?<=[.!?;])\s+(?=[\p{Lu}\d"„“(])/u);
+    const worth = (s: string) => {
+      const n = hits(s).reduce((a, x, k) => a + (x ? (weight[k] ?? 1) : 0), 0);
+      return n + (n && kind.test(s) ? 0.5 : 0);
+    };
+    const best = all.reduce((a, b) => (worth(b) > worth(a) ? b : a), all[0] ?? raw);
+    return best.slice(0, 300);
+  };
+  const taken: { p: Passage; found: number }[] = [];
+  const covered = new Set<number>();
+  const most = Math.max(0, ...scored.map((s) => s.score));
   const told = new Set<string>();
   let used = 0;
-  for (const { p, score } of scored.sort((a, b) => b.score - a.score)) {
+  for (const { p, score, found } of scored.sort((a, b) => b.score - a.score)) {
     if (score <= 0 || taken.length >= 12) break;
     const size = Math.min(p.text.length, 900) + p.head.length + 3;
-    if (told.has(p.text) || p.text === p.head || used + size > room) continue;
+    if (p.text === p.head || used + size > room) continue;
+    if ([...told].some((t) => t.includes(p.text))) continue;
+    // A weak place with nothing but words that stand all over the page ("Added in version") is one of
+    // another part. One with a rarer word may be the next entry of a list, and stays.
+    const words = seen[p.i]?.flatMap((x, k) => (x ? [k] : [])) ?? [];
+    if (
+      score < most * 0.3 &&
+      taken.length &&
+      words.every((k) => covered.has(k) && (often[k] ?? 0) > Math.max(12, all.length / 50))
+    )
+      continue;
+    if (score >= most * 0.3) for (const k of words) covered.add(k);
     told.add(p.text);
     used += size;
-    taken.push(p);
+    taken.push({ p, found });
   }
+  const best = taken.find((t) => t.found > 0)?.p;
   return taken
-    .sort((a, b) => a.i - b.i)
-    .map((p) => {
+    .sort((a, b) => a.p.i - b.p.i)
+    .map(({ p, found }) => {
       const t = p.text.length > 900 ? `${p.text.slice(0, 600)} … ${p.text.slice(-280)}` : p.text;
-      return p.head && p.head !== p.text ? `[${p.head}] ${t}` : t;
+      const over = all[above[p.i] ?? -1];
+      const under = over && over.text !== p.head ? `(${over.text.slice(0, 90)}) ` : '';
+      return {
+        text: `${p.head && p.head !== p.text ? `[${p.head}] ` : ''}${under}${t}`,
+        find: sentence(p.raw),
+        head: p.head,
+        hit: found > 0,
+        best: p === best,
+        whole: found > 0.6 && kind.test(p.text),
+      };
     });
+}
+
+/** What the parts of a page are called, in its order. */
+export function outline(text: string): string {
+  const heads = [...text.matchAll(/^\s{0,3}#{1,4}\s+(.+)$/gm)].map((m) =>
+    plain(m[1] ?? '').slice(0, 60),
+  );
+  return [...new Set(heads.filter((h) => h.length > 1))].slice(0, 40).join(' · ');
+}
+
+const SHEET = /data.?sheet|datenblatt/i;
+const TELLS = /data.?sheet|datenblatt|spec(ification)?s?\b|technical|technische|manual|handbuch/i;
+
+/**
+ * Links of a page that lead on to what is looked for, the best first: those named with its words,
+ * and the data sheets. Few, because each is one more page that somebody has to read.
+ */
+export function linksFor(
+  want: string,
+  title: string,
+  text: string,
+  base: string,
+): { name: string; url: string; sheet: boolean }[] {
+  const known = new Set(wordsOf(title));
+  const words = [...new Set(wordsOf(want))].filter((w) => w.length > 2 && !STOP.has(w));
+  const out = new Map<string, { name: string; url: string; sheet: boolean; score: number }>();
+  for (const m of text.matchAll(/(?<!!)\[((?:[^\][]|\[[^\]]*\])*)\]\(\s*<?([^)\s>]+)>?[^)]*\)/g)) {
+    const name = plain(m[1] ?? '').slice(0, 80);
+    let url: URL;
+    try {
+      url = new URL(m[2] ?? '', base);
+    } catch {
+      continue;
+    }
+    if (!/^https?:$/.test(url.protocol)) continue;
+    url.hash = '';
+    if (url.href === base.split('#')[0] || !name) continue;
+    const own = new Set(wordsOf(`${name} ${decodeSafe(url.pathname).replace(/[/_-]+/g, ' ')}`));
+    const hit = words.filter((w) => own.has(w));
+    const pdf = /\.pdf$/i.test(url.pathname);
+    const named = TELLS.test(name) || (pdf && TELLS.test(url.pathname));
+    // What the title says as well, every link of the page's own menu says too.
+    const score = hit.reduce((s, w) => s + (known.has(w) ? 0.4 : 1), 0) + (named ? 1 : 0);
+    if (score < 0.9) continue;
+    const was = out.get(url.href);
+    if (!was || was.score < score)
+      out.set(url.href, {
+        name,
+        url: url.href,
+        sheet: pdf && SHEET.test(`${name} ${url.pathname}`),
+        score,
+      });
+  }
+  return [...out.values()]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 5)
+    .map(({ name, url, sheet }) => ({ name, url, sheet }));
+}
+
+function decodeSafe(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
 }

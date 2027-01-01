@@ -5,6 +5,8 @@ import type pg from 'pg';
 import { VOLUME_OWNER_LABEL } from '../sandbox/docker-runner.ts';
 import { DRESS_POINTER, READABLE } from './desktop-input.ts';
 import { docker } from './docker.ts';
+import { stepResult } from './documents.ts';
+import { skimCommand } from './reading.ts';
 import {
   installLine,
   installsIn,
@@ -1621,6 +1623,25 @@ export class BotComputers {
     }
   }
 
+  /**
+   * Plumbing of what the person sees in the browser (reading.ts): it is in no list of what the bot
+   * did, and when it fails nothing is lost but the sight. Returns what it printed.
+   */
+  async reading(botId: string, command: string): Promise<string> {
+    const l = this.live.get(botId);
+    if (!l) return '';
+    const out = await this.execDirect(l, command, 25).then(
+      (r) => r.output,
+      (err: unknown) => JSON.stringify({ error: String(err) }),
+    );
+    // Silent for the bot, but not for whoever looks why a page stands still.
+    const { error } = stepResult<{ error?: string }>(out) ?? {
+      error: out.slice(-300) || 'no answer',
+    };
+    if (error) console.warn(`reading on the screen failed: ${error}`);
+    return out;
+  }
+
   /** Opens a page in the computer's browser and returns its title and text. */
   async browse(
     botId: string,
@@ -1684,6 +1705,15 @@ export class BotComputers {
       data = await look();
       same = data.text === before && saysSomething(data.text) ? same + 1 : 0;
       person = asksForPerson(String(data.title ?? ''), data.text);
+    }
+    if (!own && !person && !file && data.text.trim().length >= 200) {
+      // Many pages write their lower half only when somebody gets there.
+      const done = await this.reading(botId, skimCommand(String(data.url ?? url)));
+      const { grew = 0 } = stepResult<{ grew?: number }>(done) ?? {};
+      if (grew > 200) {
+        const more = await look();
+        if (more.text.length > data.text.length) data = more;
+      }
     }
     const { text } = data;
     // A page that is there was read, though a picture or a counter from elsewhere stayed out.

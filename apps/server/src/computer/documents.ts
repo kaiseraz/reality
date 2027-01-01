@@ -16,6 +16,18 @@ const run = (...args: string[]) =>
 
 export const fetchCommand = (url: string) => run('fetch', url, pageName(url));
 
+/** The pages of a PDF as a page for the browser, with these places on them to be framed. */
+export const sheetsCommand = (
+  path: string,
+  url: string,
+  places: readonly { page: number; find: string }[],
+) => run('sheets', path, pageName(url), JSON.stringify(places));
+export interface Sheets {
+  path?: string;
+  /** Which of the places were found, in the order they stand on the page. */
+  marked?: number[];
+}
+
 export class LookError extends Error {}
 
 /** A look at a file: a page of it, and of that a part (left, top, right, bottom as fractions). */
@@ -104,8 +116,16 @@ export function stepResult<T>(output: string): T | undefined {
   }
 }
 
-/** What a bot reads of a fetched document; `head` is the beginning of its text. */
-export function fetchedText(url: string, d: Fetched, head: string): string {
+/**
+ * What a bot reads of a fetched document: the beginning of its text (`head`), or only the places
+ * that speak of what it looks for.
+ */
+export function fetchedText(
+  url: string,
+  d: Fetched,
+  head: string,
+  found?: { wanted: string; places: readonly string[] },
+): string {
   const mb = `${((d.bytes ?? 0) / 1e6).toFixed(1)} MB`;
   if (d.kind === 'picture')
     return `${url} is a picture (${mb}), kept as ${d.path}. See it with look_at.`;
@@ -121,7 +141,14 @@ export function fetchedText(url: string, d: Fetched, head: string): string {
         ]
       : ['A drawing or a table is clearer to see than to read: look_at shows any page.']),
     '',
-    head,
-    ...((d.chars ?? 0) > head.length ? [`\n(The beginning only; the rest is in ${d.text}.)`] : []),
+    ...(found
+      ? [
+          ...found.places,
+          `\n(Only the places that speak of "${found.wanted}", from all ${d.pages} pages, each with its page. The rest is in ${d.text}.)`,
+        ]
+      : [head]),
+    ...(!found && (d.chars ?? 0) > head.length
+      ? [`\n(The beginning only; the rest is in ${d.text}.)`]
+      : []),
   ].join('\n');
 }

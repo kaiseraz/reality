@@ -1,3 +1,4 @@
+import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
   emptyDrawings,
@@ -63,6 +64,7 @@ describe('documents a bot opens', () => {
   /** A computer whose browser shows this and whose document step answers that. */
   const computer = (page: { text: string; blocked?: string } | Error, doc: Fetched | Looked) => {
     const ran: string[] = [];
+    const shown: string[] = [];
     const kept: [string, string][] = [];
     const deps = {
       computers: {
@@ -74,7 +76,9 @@ describe('documents a bot opens', () => {
           ran.push(command);
           return { output: JSON.stringify(doc), exitCode: 0, blocked: [] };
         },
-        readBytes: async () => Buffer.from('DATA'),
+        reading: async (_: string, command: string) => (shown.push(command), ''),
+        readBytes: async (_: string, path: string) =>
+          path.endsWith('.gz') ? gzipSync('DATA') : Buffer.from('DATA'),
         writeFile: async (_: string, path: string, text: string) => void kept.push([path, text]),
       },
       store: { add: async () => ({ id: 1 }) },
@@ -85,7 +89,12 @@ describe('documents a bot opens', () => {
       team: [],
       chatSample: null,
     } as unknown as Parameters<typeof runTool>[1];
-    return { ran, kept, call: (n: string, i: Record<string, unknown>) => runTool(deps, ctx, n, i) };
+    return {
+      ran,
+      shown,
+      kept,
+      call: (n: string, i: Record<string, unknown>) => runTool(deps, ctx, n, i),
+    };
   };
 
   it('reads a PDF the browser shows without a word', async () => {
@@ -112,8 +121,26 @@ describe('documents a bot opens', () => {
     expect([...short.ran, ...closed.ran]).toEqual([]);
     const long = computer({ text: 'x'.repeat(30_000) }, { kind: 'page' });
     const page = await long.call('computer_browse', { url: 'https://a.example/long' });
-    expect(page.text).toContain('20000 of 30000 characters');
+    expect(page.text).toContain('8000 of 30000 characters');
     expect(long.kept[0]?.[1]).toHaveLength(30_000);
+  });
+
+  it('reads the whole page for the question, frames it, and opens the data sheet only when needed', async () => {
+    const rest = 'The weather was fine that day.\n\n'.repeat(300);
+    const page = (answer: string) =>
+      `${rest}## Ratings\n\n${answer}\n\n[Data sheet](/ds/motor.pdf) and [Shop](/shop)`;
+    const ask = { url: 'https://maker.example/motor', look_for: 'rated torque' };
+    const sheet: Fetched = { kind: 'pdf', path: '/p.pdf', text: '/p.txt', pages: 2, chars: 4 };
+    const said = computer({ text: page('The rated torque is 0.42 Nm.') }, sheet);
+    const out = (await said.call('computer_browse', ask)).text;
+    expect(out).toContain('[Ratings] The rated torque is 0.42 Nm.');
+    expect(out).toContain('Data sheet <https://maker.example/ds/motor.pdf>');
+    expect(out).not.toContain('/shop');
+    expect(said.ran).toEqual([]);
+    expect(said.shown).toHaveLength(1);
+    const silent = computer({ text: page('Its torque is high.') }, sheet);
+    await silent.call('computer_browse', ask);
+    expect(silent.ran).toHaveLength(1);
   });
 
   it('shows a drawing as a picture', async () => {
