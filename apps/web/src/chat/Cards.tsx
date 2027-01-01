@@ -6,12 +6,14 @@ import { LabView } from '../lab/LabView.tsx';
 import { citations } from '../workspace/Research.tsx';
 import { ContractView, EquipmentRequest, TeamProposal } from './TeamCards.tsx';
 import { SketchCard } from './SketchCard.tsx';
+import { CollectedCard } from './CollectedCard.tsx';
+import { FolderCard } from './FolderPanel.tsx';
 
 /**
  * Cards that wait for the person (approve a plan or install, hire a team, answer a
  * question, allow web access, accept reviewed work) stay in the chat, and so does what the
  * person asked for: files, documents and the answer of an experiment
- * and the programs chosen for the job. Everything
+ * and the programs chosen for the job, and tables collected from the web. Everything
  * else — results, lab views, sources, finished contracts — is a record, and records
  * live in the workbench notebook, not between the chat bubbles.
  */
@@ -22,6 +24,8 @@ export function isActionableCard(card: ChatCard): boolean {
     case 'page':
     case 'experiment':
     case 'tools':
+    case 'collected':
+    case 'folder':
       return true;
     case 'plan':
     case 'install':
@@ -46,11 +50,13 @@ export function Card({
   busy,
   onPlan,
   onAnswer,
+  onFolder,
 }: {
   card: ChatCard;
   busy: boolean;
   onPlan: (taskId: string, approved: boolean, secrets?: Record<string, string>) => void;
   onAnswer: (answer: string) => void;
+  onFolder?: () => void;
 }) {
   switch (card.kind) {
     case 'plan':
@@ -300,6 +306,12 @@ export function Card({
 
     case 'tools':
       return <ToolsCard card={card} />;
+
+    case 'folder':
+      return <FolderCard card={card} onOpen={onFolder} />;
+
+    case 'collected':
+      return <CollectedCard card={card} />;
 
     case 'sketch':
       return <SketchCard card={card} busy={busy} onAnswer={onAnswer} />;

@@ -63,7 +63,7 @@ export interface Place {
   whole: boolean;
 }
 
-interface Passage {
+export interface Passage {
   text: string;
   /** The same as it stands on the page, where the bot's text adds the names of columns. */
   raw: string;
@@ -79,7 +79,47 @@ const cells = (line: string) =>
     .split(/(?<!\\)\|/)
     .map(plain);
 
+/** Each word with the others a page may use for it. */
+const formsOf = (words: string[]) => words.map((w) => SAME.find((s) => s.includes(w)) ?? [w]);
+
+/** "lengths", "Gesamtlänge", but not "designated" for "design". */
+const same = (o: string, w: string) =>
+  o === w ||
+  (w.length > 3 &&
+    ((o.startsWith(w) && o.length - w.length < 3) || (w.length > 4 && o.endsWith(w))));
+
+/** Tells how much of a name a text says, and where in it. */
+export function reader(name: string): {
+  share: (s: string) => number;
+  /** Where the name ends, at the spot that says most of it; -1 when it says nothing of it. */
+  hitAt: (s: string) => number;
+} {
+  const words = [...new Set(wordsOf(name).filter((w) => w.length > 1 && !STOP.has(w)))];
+  const forms = formsOf(words.length ? words : wordsOf(name));
+  const which = (o: string) => forms.flatMap((f, k) => (f.some((w) => same(o, w)) ? [k] : []));
+  return {
+    share: (s) => new Set(wordsOf(s).flatMap(which)).size / (forms.length || 1),
+    hitAt: (s) => {
+      let at = -1;
+      let most = 0;
+      const last: number[][] = [];
+      for (const m of s.matchAll(/[\p{L}\p{N}._-]+/gu)) {
+        last.push(wordsOf(m[0]).flatMap(which));
+        if (last.length > 4) last.shift();
+        if (!last.at(-1)?.length) continue;
+        const n = new Set(last.flat()).size;
+        if (n > most) [at, most] = [m.index + m[0].length, n];
+      }
+      return at;
+    },
+  };
+}
+
 /** The page cut into places: paragraphs, list entries and rows, each with its heading. */
+/** "2.9.4. USB supply": a heading of a document, and no name of the value that follows. */
+export const SECTION =
+  /^\d{1,2}(\.\d{1,2}){1,4}\.?\s+(?=\p{Lu}|\d)(?!.*([.…]\s?\d+|[.,;:])$).{3,80}$/u;
+
 export function cutPage(text: string): Passage[] {
   const out: Passage[] = [];
   let head = '';
@@ -136,7 +176,8 @@ export function cutPage(text: string): Passage[] {
     // Many pages set a name and what it stands for one below the other: "Width", "90 ft".
     const next = out[n + 1];
     const label = p.text.length <= 40 && p.text !== p.head && !/[.!?:;,]$|\||: /.test(p.text);
-    return label && next && next.head === p.head && next.text.length <= 200
+    const heads = SECTION.test(p.text) || (next && /^[A-Z]{0,3}\d+(\.\d+)+\.?\s/.test(next.text));
+    return label && !heads && next && next.head === p.head && next.text.length <= 200
       ? { ...p, text: `${p.text}: ${next.text}`, raw: `${p.raw} ${next.raw}`, key: p.text }
       : p;
   });
@@ -160,14 +201,9 @@ export function placesFor(want: string, title: string, text: string, room = 5000
     : /\bversion\b/i.test(want)
       ? /\d+\.\d+/
       : /\d/;
-  const forms = words.map((w) => SAME.find((s) => s.includes(w)) ?? [w]);
+  const forms = formsOf(words);
   const hits = (s: string) => {
     const own = wordsOf(s);
-    // "lengths", "Gesamtlänge", but not "designated" for "design".
-    const same = (o: string, w: string) =>
-      o === w ||
-      (w.length > 3 &&
-        ((o.startsWith(w) && o.length - w.length < 3) || (w.length > 4 && o.endsWith(w))));
     return forms.map((f) => f.some((w) => own.some((o) => same(o, w))));
   };
   const said = all.map((p) => hits(p.text));

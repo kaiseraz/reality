@@ -5,10 +5,11 @@ import { MissionPanel } from '../missions/MissionPanel.tsx';
 import { Icon } from '../ui/Icon.tsx';
 import { Card } from './Cards.tsx';
 import { ComputersOverview } from './ComputersOverview.tsx';
+import { FolderPanel } from './FolderPanel.tsx';
 import { FilesPanel } from './ProjectFolder.tsx';
 import { VisualPanel, type Visual, type VisualFocus } from './VisualPanel.tsx';
 
-type Tab = 'mission' | 'computers' | 'visuals' | 'files' | 'results';
+type Tab = 'mission' | 'computers' | 'folder' | 'visuals' | 'files' | 'results';
 
 // v2: the work takes most of the window now, like a viewer beside a narrow chat.
 const WIDTH_KEY = 'reality.workbench.width.v2';
@@ -80,6 +81,7 @@ export function Workbench({
   header,
   focusVisual = null,
   focusComputers = null,
+  focusFolder = null,
   onFolderChange = noop,
   maximized = false,
   onMaximize = noop,
@@ -92,6 +94,8 @@ export function Workbench({
   focusVisual?: VisualFocus | null;
   /** The job whose screens come to the front, once per job; the newer of the two wins. */
   focusComputers?: { job: string } | null;
+  /** The knowledge folder was asked for. */
+  focusFolder?: object | null;
   onFolderChange?: () => void;
   /** Filling the window: the chat and the sidebar step aside. */
   maximized?: boolean;
@@ -99,12 +103,19 @@ export function Workbench({
   onClose?: () => void;
 }) {
   // A tab chosen by hand holds until the next visual, or the screens of a new job, ask to be seen.
-  const front = focusComputers ?? focusVisual;
+  const front = focusFolder ?? focusComputers ?? focusVisual;
   const [pick, setPick] = useState<{ tab: Tab; under: typeof front }>({
     tab: 'computers',
     under: null,
   });
-  const tab = pick.under === front ? pick.tab : focusComputers ? 'computers' : 'visuals';
+  const tab =
+    pick.under === front
+      ? pick.tab
+      : focusFolder
+        ? 'folder'
+        : focusComputers
+          ? 'computers'
+          : 'visuals';
   const setTab = (t: Tab) => setPick({ tab: t, under: front });
   const [width, startResize] = useWidth();
   const [mission, setMission] = useState<Mission | null>(null);
@@ -131,9 +142,12 @@ export function Workbench({
         ]
       : [],
   );
+  // The newest card says when the folder changed.
+  const folder = state.messages.findLast((m) => m.card?.kind === 'folder')?.id;
   const tabs: Tab[] = [
     ...(mission ? (['mission'] as const) : []),
     'computers',
+    ...(folder ? (['folder'] as const) : []),
     ...(visuals.length > 0 ? (['visuals'] as const) : []),
     ...(state.hostFolder ? (['files'] as const) : []),
     ...(results.length > 0 ? (['results'] as const) : []),
@@ -190,11 +204,13 @@ export function Workbench({
                     ? state.benches?.length
                       ? 'Computers & lab'
                       : 'Computers'
-                    : t === 'files'
-                      ? 'Files'
-                      : t === 'visuals'
-                        ? `Visuals (${new Set(visuals.map((v) => v.card.title)).size})`
-                        : `Checks (${results.length})`}
+                    : t === 'folder'
+                      ? 'Knowledge'
+                      : t === 'files'
+                        ? 'Files'
+                        : t === 'visuals'
+                          ? `Visuals (${new Set(visuals.map((v) => v.card.title)).size})`
+                          : `Checks (${results.length})`}
               </button>
             ))}
           </div>
@@ -233,6 +249,8 @@ export function Workbench({
           benches={state.benches ?? []}
         />
       )}
+
+      {tab === 'folder' && <FolderPanel chatId={state.id} stamp={folder ?? 0} />}
 
       {tab === 'visuals' && <VisualPanel visuals={visuals} focus={focusVisual} />}
 

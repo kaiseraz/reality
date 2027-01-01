@@ -12,7 +12,7 @@ const STEP = Buffer.from(
 
 const quote = (s: string) => `'${s.replace(/'/g, `'"'"'`)}'`;
 const run = (...args: string[]) =>
-  `echo ${STEP} | base64 -d > /tmp/reality-doc.py && python3 /tmp/reality-doc.py ${args.map(quote).join(' ')}`;
+  `echo ${STEP} | base64 -d > /tmp/reality-doc.py && nice -n 10 python3 /tmp/reality-doc.py ${args.map(quote).join(' ')}`;
 
 export const fetchCommand = (url: string) => run('fetch', url, pageName(url));
 
@@ -26,6 +26,35 @@ export interface Sheets {
   path?: string;
   /** Which of the places were found, in the order they stand on the page. */
   marked?: number[];
+}
+
+/** Drawings as pictures to keep: those of the web, and pages of documents. */
+export const picturesCommand = (
+  wanted: readonly {
+    url: string;
+    page?: number;
+    /** The caption of a figure, or the number of an equation: that piece of the page is cut out. */
+    find?: string;
+    /** What they belong to, and how many of that are enough. */
+    of: string;
+    most: number;
+  }[],
+) =>
+  run(
+    'pictures',
+    JSON.stringify(
+      wanted.map((w) => ({
+        url: w.url,
+        name: pageName(w.url),
+        of: w.of,
+        most: w.most,
+        ...(w.page ? { page: w.page, find: w.find ?? '' } : {}),
+      })),
+    ),
+  );
+export interface Pictures {
+  /** One packed file with all of them, by their number: every read is a call of its own. */
+  pictures?: string;
 }
 
 export class LookError extends Error {}

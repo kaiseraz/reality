@@ -6626,3 +6626,305 @@ body.bench-max .app {
     display: none;
   }
 }
+
+/* A table collected from many pages: a framed value opens its page at that place. */
+.collected-table {
+  overflow-x: auto;
+}
+.collected-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.collected-table th {
+  padding: 6px 12px 6px 0;
+  text-align: left;
+  font-weight: 500;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+.collected-table td {
+  padding: 7px 12px 7px 0;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border);
+}
+.collected-table td:first-child {
+  min-width: 160px;
+}
+.collected-table small {
+  display: block;
+  color: var(--muted);
+}
+.collected-value {
+  padding: 1px 6px;
+  border: 1.5px solid currentColor;
+  border-radius: 3px;
+  color: inherit;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.collected-value:hover {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+/* The knowledge folder: the thing as a plan, and what is known of each part. Dark in both modes,
+   like the other viewers, so that the white drawings are what one looks at. */
+.know {
+  --f-line: #2a2a2c;
+  --f-dim: #98989d;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  background: #0c0c0d;
+  color: #ededed;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.workbench .know {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  border-radius: var(--radius);
+}
+.know > * {
+  flex-shrink: 0;
+}
+.know-none {
+  padding: 16px;
+}
+.know-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+.know-head strong {
+  flex: 1;
+  font-size: 15px;
+  font-weight: 600;
+}
+.know-head span,
+.know small,
+.know-kind {
+  color: var(--f-dim);
+  font-size: 12px;
+}
+.know-plan {
+  display: block;
+  width: 100%;
+  max-height: 210px;
+}
+.know-plan polygon {
+  fill: #1a1a1c;
+  stroke: #6c6c71;
+  stroke-width: 1.2px;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+  transition:
+    fill 0.2s,
+    stroke 0.2s;
+}
+.know-plan g[role='button'] {
+  cursor: pointer;
+  outline: none;
+}
+.know-plan g[role='button']:hover polygon,
+.know-plan g:focus-visible polygon {
+  stroke: #ededed;
+  fill: #2b2b2e;
+}
+.know-plan g.on polygon {
+  fill: #ededed;
+  stroke: #ededed;
+}
+.know-parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 4px;
+  border-bottom: 1px solid var(--f-line);
+}
+.know-parts button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  margin-bottom: -1px;
+  padding: 6px 10px;
+  background: none;
+  color: var(--f-dim);
+  font-size: 13px;
+}
+.know-parts button:hover {
+  color: #ededed;
+}
+.know-parts button.on {
+  color: #ededed;
+  border-bottom-color: #ededed;
+}
+.know-parts span {
+  color: var(--f-dim);
+}
+.know-finds {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 8px;
+}
+.know-find {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 5px;
+  height: auto;
+  min-height: 104px;
+  padding: 10px 11px;
+  border: 1px solid var(--f-line);
+  border-radius: 8px;
+  background: #151517;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+button.know-find:hover {
+  background: #1a1a1d;
+  border-color: #6c6c71;
+}
+button.know-find.on {
+  border-color: #ededed;
+}
+.know-find strong {
+  font-weight: 500;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.know-find.formula:not(:has(img)) strong {
+  font-family: Cambria, 'Times New Roman', serif;
+  font-size: 16px;
+  font-style: italic;
+}
+.know-text {
+  color: #b9b9bd;
+  font-size: 12.5px;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.know-find small {
+  margin-top: auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.know-find img {
+  width: 100%;
+  height: 130px;
+  padding: 6px;
+  object-fit: contain;
+  background: #fff;
+  border-radius: 5px;
+}
+.know-find.formula img {
+  height: 58px;
+}
+.know-find.gap {
+  border-style: dashed;
+  background: none;
+}
+.know-find > * {
+  flex-shrink: 0;
+}
+/* What was picked stays in sight, however many finds there are. */
+.know-body {
+  display: grid;
+  gap: 10px;
+  align-items: start;
+}
+@container (min-width: 820px) {
+  .know-body {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 4fr);
+  }
+  .know-body .know-source {
+    top: 0;
+  }
+}
+.know-source {
+  position: sticky;
+  bottom: 0;
+  padding: 13px 15px;
+  border-radius: 8px;
+  background: #f4f4f2;
+  color: #1b1b1b;
+}
+.know-source-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: #6a6a64;
+  font-size: 12px;
+}
+.know-source-head a {
+  color: #1b1b1b;
+  white-space: nowrap;
+}
+.know-source p {
+  margin: 8px 0 0;
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.know-source mark {
+  background: #e2e2dd;
+  color: #111;
+  outline: 1.5px solid #111;
+  border-radius: 3px;
+  padding: 1px 5px;
+  box-decoration-break: clone;
+}
+.know-source img {
+  display: block;
+  max-width: 100%;
+  max-height: 42vh;
+  margin: 10px auto 0;
+}
+.chat-card.know-card {
+  border-color: #0c0c0d;
+}
+.know-card .know-plan {
+  max-height: 120px;
+}
+.know-card ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 0 18px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.know-card li {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 0;
+  border-bottom: 1px solid #1e1e20;
+}
+.know-card li span {
+  color: var(--f-dim);
+  white-space: nowrap;
+}
+button.know-open {
+  align-self: flex-start;
+  border: 1px solid #4a4a4e;
+  background: none;
+  color: #ededed;
+}
+button.know-open:hover {
+  background: #1f1f22;
+  border-color: #ededed;
+}
+.workbench .know {
+  container-type: inline-size;
+}

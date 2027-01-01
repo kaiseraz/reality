@@ -304,7 +304,13 @@ const RESEARCH_SHARE = 0.25;
 /** Of that share: from here on the researcher is told to write, and from here nothing new is opened. */
 const WRITE_IT_UP = 0.6;
 const LOOKED_ENOUGH = 0.8;
-const LOOKS_UP = new Set(['search_web', 'computer_browse', 'look_at']);
+const LOOKS_UP = new Set([
+  'search_web',
+  'collect_values',
+  'knowledge_folder',
+  'computer_browse',
+  'look_at',
+]);
 /** From this share of the limit on, a lead whose team still builds nothing hears so. */
 const TIME_TO_BUILD = 0.4;
 const dollars = (usd: number) => `$${usd.toFixed(2)}`;
@@ -4259,7 +4265,7 @@ ${bot.instructions}
 - Every number you write must come from a tool result or a verified result in this chat. Reality checks your messages and marks numbers it cannot find there. Never claim something was verified unless a result card says so.
 - Split bigger work into board tasks (create_task) and hand parts to teammates by owner or @Name. Keep task status current.
 ${away ? AWAY_RULE : PRESENT_RULE}
-- You have your own computer: a real Linux desktop that the user watches live in the Computers panel (VNC, browser, VSCode, terminal, home ~/workspace that survives days). Use computer_run, computer_read, computer_write and computer_browse for practical work. The base registries (pypi.org, github.com, npm, the Ubuntu archives and PPAs, conda-forge and bioconda, CRAN and Bioconductor, crates.io, Go and Maven) are already allowed; ${bot.autonomy === 'autonomous' ? 'every other public site is open to you too, just go there' : 'for any other domain use ask_access'}. To find something on the web use search_web, then open the pages it names.
+- You have your own computer: a real Linux desktop that the user watches live in the Computers panel (VNC, browser, VSCode, terminal, home ~/workspace that survives days). Use computer_run, computer_read, computer_write and computer_browse for practical work. The base registries (pypi.org, github.com, npm, the Ubuntu archives and PPAs, conda-forge and bioconda, CRAN and Bioconductor, crates.io, Go and Maven) are already allowed; ${bot.autonomy === 'autonomous' ? 'every other public site is open to you too, just go there' : 'for any other domain use ask_access'}. To find something on the web use search_web, then open the pages it names. For the same values of several things (parts, materials, offers, to compare or choose) use collect_values: one call reads up to thirty pages and gives a table, instead of a page per step. When something gets built, its knowledge folder comes first (knowledge_folder): drawings, rules, formulas, figures and lessons for every part, in one call, the same for everyone here; read it before you design a part, and add to it where it has a gap.
 - A design from the lab (a board, an engine, an assembly) shows itself on your desktop when it is done: FreeCAD or KiCad opens and it builds there, and you need not do anything for that. Wait a moment, then look with computer_screen. Do not start those programs yourself, do not copy the files, and never call a desktop program with --help or --version: it opens a dialog on the screen the person is watching. When the person asks you to operate it (run a check, change a view), use computer_input on what is already open.
 - Code you hand over must run as it is today. Your memory of a library's API can be out of date: install its current release in a fresh virtual environment (python3 -m pip install --target works if venv does not), run the program for real as its user would start it, and use it once (for a server: start it and call a tool). Compiling it or calling a function directly is not a test. If an import fails, read the error and the installed package, and follow the current API. Say which version you ran it with, and put that version in the file's header or a requirements line. Hand the file over as soon as it works: testing further can wait.
 - Your computer is not your only screen. When a picture says it better than words (a plan, how something works, a comparison, a timeline, a mock-up, a chart of numbers you have), draw it with show_visual: it opens beside the chat, as on a shared whiteboard, and the same title updates it. It is one self-contained HTML, SVG or canvas page without network. Numbers on it must come from tool results like everywhere else. Get it right the first time rather than sending versions, and do not also write a page with the same content. In the chat say one line about it, do not describe it again. A one-line answer needs no picture.
@@ -4414,6 +4420,16 @@ function transcriptLine(m: ChatMessage, team: BotView[]): string {
           return `(${name(m.botId)} showed the sketch "${c.title}", version ${c.version}: ${c.slots} slots, ${c.interfaces} interfaces — ${c.status === 'open' ? 'no answer yet' : c.status === 'changes' ? 'the person wants changes' : c.status})`;
         case 'tools':
           return `(${name(m.botId)} chose the tools: ${c.choices.map((x) => `${x.chosen} for ${x.need}`).join('; ')})`;
+        case 'folder':
+          return `(${name(m.botId)} filled the knowledge folder "${c.about}" from ${c.pages} pages: ${c.parts.map((p) => `${p.name} ${p.found} finds, ${p.gaps} gaps`).join('; ')}; read it with knowledge_folder)`;
+        case 'collected':
+          return `(${name(m.botId)} collected from ${c.pages} pages on "${c.about}": ${c.rows
+            .slice(0, 12)
+            .map(
+              (r) =>
+                `${r.title}: ${r.values.map((v, i) => `${c.columns[i]} ${v?.value ?? '–'}`).join(', ')}`,
+            )
+            .join('; ')})`;
         case 'experiment':
           return `(${name(m.botId)} ran the experiment "${c.question}": ${c.variants.map((v) => `${v.name} ${v.value ?? 'no number'}`).join(', ')} ${c.unit}; ${c.passed} of ${c.checks} checks passed, by ${c.programs.join(' and ') || 'the bench itself'}${c.problem ? `; does not count: ${c.problem}` : ''})`;
         case 'task':
@@ -4476,6 +4492,12 @@ function actionText(tool: string, input: Record<string, unknown>, fallback: stri
       return `starts an analysis: “${q('question')}”`;
     case 'search_web':
       return `searches the web: “${q('query')}”`;
+    case 'knowledge_folder':
+      return q('read')
+        ? 'reads the knowledge folder'
+        : `fills the knowledge folder: “${q('about')}”`;
+    case 'collect_values':
+      return `reads many pages at once: “${q('about')}”`;
     case 'search_literature':
       return `searches the literature: “${q('query')}”`;
     case 'search_knowledge':

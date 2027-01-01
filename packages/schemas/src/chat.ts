@@ -396,6 +396,32 @@ export type ChatCard =
     }
   /** The programs a bot chose for this job, each against what it compared it with. */
   | { kind: 'tools'; choices: ToolChoice[] }
+  /** Values a bot collected from many pages, each with the place it stands at. */
+  | {
+      kind: 'collected';
+      about: string;
+      columns: string[];
+      /** How many pages were read for it. */
+      pages: number;
+      rows: {
+        title: string;
+        url: string;
+        values: ({
+          value: string;
+          quote: string;
+          link: string;
+          /** The page does not use the whole name that was looked for. */
+          unsure?: boolean;
+        } | null)[];
+      }[];
+    }
+  /** What a team knows about what it builds, part by part; the folder itself is in the workbench. */
+  | {
+      kind: 'folder';
+      about: string;
+      pages: number;
+      parts: { name: string; shapes: [number, number][][]; found: number; gaps: number }[];
+    }
   /** An experiment a bot ran on the bench: what was compared, who computed it, what counts. */
   | {
       kind: 'experiment';
@@ -484,6 +510,50 @@ export interface ChatState extends ChatSummary {
   folders: boolean;
   /** The lab benches bots started in this chat, oldest first: each gets a window in the lab. */
   benches?: ChatBench[];
+}
+
+/** What a find in the knowledge folder of a project is good for. */
+export const KNOWLEDGE_KINDS = [
+  'drawing',
+  'cad',
+  'rule',
+  'formula',
+  'value',
+  'lesson',
+  'basics',
+] as const;
+export type KnowledgeKind = (typeof KNOWLEDGE_KINDS)[number];
+
+export interface KnowledgeFinding {
+  kind: KnowledgeKind;
+  title: string;
+  /** The words of the page it was taken from. */
+  text: string;
+  url: string;
+  /** Opens the page at the place. */
+  link: string;
+  /** What the page is called. */
+  source: string;
+  page?: number;
+  /** A drawing kept with the folder, by its file name. */
+  picture?: string;
+}
+
+/** What is known about one part of what a team builds, and what is not. */
+export interface KnowledgePart {
+  name: string;
+  /** Its outline in the plan all parts share, as polygons; empty when nobody drew one. */
+  shapes: [number, number][][];
+  findings: KnowledgeFinding[];
+  gaps: string[];
+}
+
+export interface KnowledgeFolder {
+  title: string;
+  parts: KnowledgePart[];
+  /** How many pages were read for it. */
+  pages: number;
+  updatedAt: string;
 }
 
 /** A lab bench run: the bot at work, its title, and its task (whose files are the bundle). */

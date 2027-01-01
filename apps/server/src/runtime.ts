@@ -29,6 +29,7 @@ import { PageStore } from './pages/pages.ts';
 import { RoutineService } from './routines/routines.ts';
 import { ChatEngine } from './chat/engine.ts';
 import { SdkAgentModel, type AgentModel } from './chat/model.ts';
+import { ReadPages } from './chat/read-pages.ts';
 import { ChatStore } from './chat/store.ts';
 import { CheckLessons } from './lab/check-lessons.ts';
 import { ChipPacks } from './lab/chip-packs.ts';
@@ -43,6 +44,7 @@ import { Instruments } from './lab/instruments.ts';
 import { LabAwarePlanner, LabPresets } from './lab/plan.ts';
 import { MissionService } from './missions/missions.ts';
 import { TeamSheet } from './team/sheet.ts';
+import { KnowledgeFolders } from './chat/folder.ts';
 import { SketchBoard } from './team/sketch.ts';
 import { SketchDesk } from './team/sketch-desk.ts';
 import { ModelSynthesizer, type Synthesizer } from './research/research-step.ts';
@@ -125,6 +127,7 @@ export interface Runtime {
   /** The numbers each team room's parts hang on. */
   sheet: TeamSheet;
   sketches: SketchBoard;
+  knowledgeFolders: KnowledgeFolders;
   /** Projects and their scheduler (call projects.start() to run it in the background). */
   projects: ProjectService;
   /** What each bot fetched for its work and the tools it built. */
@@ -576,6 +579,7 @@ export async function createRuntime(
     pool,
     evidence: async (chatId) => (await missions.evidence(chatId)).evidence,
   });
+  const knowledgeFolders = new KnowledgeFolders(pool, join(config.ARTIFACT_DIR, 'knowledge'));
   const sketches = new SketchBoard({
     pool,
     runner: sandboxProblem ? null : runner,
@@ -596,6 +600,8 @@ export async function createRuntime(
     ...(overrides.missionRetryMs !== undefined ? { missionRetryMs: overrides.missionRetryMs } : {}),
     ...(overrides.turnRetryMs !== undefined ? { turnRetryMs: overrides.turnRetryMs } : {}),
     teamMemory,
+    readPages: new ReadPages(pool),
+    knowledgeFolders,
     modelFor,
     handFor,
     localHand,
@@ -687,6 +693,7 @@ export async function createRuntime(
     missions,
     usage,
     sheet,
+    knowledgeFolders,
     sketches,
     projects,
     pages,

@@ -14,6 +14,8 @@ export interface Work {
   citedBy: number;
   doi: string | null;
   url: string | null;
+  /** Where the whole text may be read for free. */
+  pdf: string | null;
   abstract: string;
 }
 
@@ -47,11 +49,18 @@ interface RawWork {
     landing_page_url?: string | null;
     source?: { display_name?: string } | null;
   };
+  best_oa_location?: { pdf_url?: string | null } | null;
 }
 
 export async function searchLiterature(
   query: string,
-  opts: { limit?: number; fromYear?: number; baseUrl?: string; mailto?: string } = {},
+  opts: {
+    limit?: number;
+    fromYear?: number;
+    free?: boolean;
+    baseUrl?: string;
+    mailto?: string;
+  } = {},
 ): Promise<Work[]> {
   const q = query.trim().slice(0, 300);
   if (!q) throw new LiteratureError('Empty literature query.');
@@ -60,9 +69,14 @@ export async function searchLiterature(
   url.searchParams.set('per-page', String(Math.max(1, Math.min(25, opts.limit ?? 8))));
   url.searchParams.set(
     'select',
-    'id,doi,title,publication_year,cited_by_count,authorships,abstract_inverted_index,primary_location',
+    'id,doi,title,publication_year,cited_by_count,authorships,abstract_inverted_index,primary_location,best_oa_location',
   );
-  if (opts.fromYear) url.searchParams.set('filter', `from_publication_date:${opts.fromYear}-01-01`);
+  const filter = [
+    ...(opts.fromYear ? [`from_publication_date:${opts.fromYear}-01-01`] : []),
+    // Only those whose whole text may be read.
+    ...(opts.free ? ['open_access.is_oa:true'] : []),
+  ];
+  if (filter.length) url.searchParams.set('filter', filter.join(','));
   if (opts.mailto) url.searchParams.set('mailto', opts.mailto);
 
   let res: Response;
@@ -88,6 +102,7 @@ export async function searchLiterature(
       citedBy: w.cited_by_count ?? 0,
       doi: w.doi ? w.doi.replace(/^https?:\/\/doi\.org\//i, '') : null,
       url: w.primary_location?.landing_page_url ?? w.id ?? null,
+      pdf: w.best_oa_location?.pdf_url ?? null,
       abstract: abstractFromIndex(w.abstract_inverted_index).slice(0, 3000),
     };
   });

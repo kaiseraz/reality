@@ -1069,6 +1069,34 @@ const MIGRATIONS: readonly { id: string; sql: string }[] = [
       CREATE INDEX sketch_proofs_chat_idx ON sketch_proofs (chat_id, id);
     `,
   },
+  {
+    // Pages the bots of one person have read, so that the next one need not read them again.
+    id: '0050_read_pages',
+    sql: `
+      CREATE TABLE read_pages (
+        owner_key text NOT NULL,
+        url       text NOT NULL,
+        title     text NOT NULL,
+        text      text NOT NULL,
+        tsv       tsvector NOT NULL,
+        read_at   timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (owner_key, url)
+      );
+      CREATE INDEX read_pages_tsv_idx ON read_pages USING gin (tsv);
+      CREATE INDEX read_pages_age_idx ON read_pages (owner_key, read_at);
+    `,
+  },
+  {
+    // What a team knows about what it builds, part by part: drawings, rules, figures, gaps.
+    id: '0051_knowledge_folders',
+    sql: `
+      CREATE TABLE knowledge_folders (
+        chat_id    text PRIMARY KEY REFERENCES chats (id) ON DELETE CASCADE,
+        data       jsonb NOT NULL,
+        updated_at timestamptz NOT NULL DEFAULT now()
+      );
+    `,
+  },
 ];
 
 export async function migrate(pool: pg.Pool): Promise<string[]> {

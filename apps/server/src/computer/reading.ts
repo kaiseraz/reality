@@ -12,8 +12,51 @@ const source = (name: string) =>
 const PAGE = `(${source('reading.js').trim().replace(/;$/, '')}\n)`;
 const STEP = Buffer.from(source('reading-step.cjs'), 'utf8').toString('base64');
 
-const run = (job: { code: string; url?: string; open?: string }) =>
+const run = (job: {
+  code: string;
+  url?: string;
+  open?: string;
+  /** The tab that is meant, where others are open as well. */
+  tab?: string;
+  /** A site of the web: it may lead elsewhere, and is looked at before its last picture is there. */
+  site?: boolean;
+}) =>
   `echo ${STEP} | base64 -d > /tmp/reality-reading.cjs && "$(command -v node22 || command -v node)" /tmp/reality-reading.cjs ${Buffer.from(JSON.stringify(job), 'utf8').toString('base64')}`;
+
+/** The same inside a page that is read behind the shown one (crawl.ts). */
+export const PAGE_SKIM = `${PAGE}('skim', [])`;
+
+/** Something that was taken from a page: words, or a picture of it. */
+export interface TourPlace {
+  find: string;
+  /** Of a document the page. */
+  page?: number;
+  /** What marks a drawing on that page (figure_of in doc-step.py): all of it gets the frame. */
+  cut?: string;
+  /** The address of a picture that lies on the page. */
+  src?: string;
+}
+
+/** Says which tab is in front. */
+export const tabCommand = () => run({ code: '({})' });
+
+/** Opens a site (or stays where it is), goes through it quickly and frames what was taken. */
+export const tourCommand = (tab: string, open: string | undefined, places: readonly TourPlace[]) =>
+  run({
+    code: `${PAGE}('tour', ${JSON.stringify(places)})`,
+    tab,
+    site: true,
+    ...(open ? { open } : {}),
+  });
+
+/** The same for sheets of a document. */
+export const sheetsTourCommand = (tab: string, path: string, count: number) =>
+  run({
+    code: `${PAGE}('tour', ${JSON.stringify(Array.from({ length: count }, (_, sheet) => ({ sheet })))})`,
+    tab,
+    site: false,
+    open: `file://${path}`,
+  });
 
 /** Once down the page and up again, so that all of it loads; says by how many letters it grew. */
 export const skimCommand = (url: string) => run({ code: `${PAGE}('skim', [])`, url });

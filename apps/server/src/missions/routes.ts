@@ -5,6 +5,7 @@ import type { ChatEngine } from '../chat/engine.ts';
 import type { ChatStore } from '../chat/store.ts';
 import { RESULT_FIELDS } from '../verification/criteria.ts';
 import type { TeamSheet } from '../team/sheet.ts';
+import type { KnowledgeFolders } from '../chat/folder.ts';
 import type { SketchBoard } from '../team/sketch.ts';
 import { mediaTypeOf } from '../artifacts/file-store.ts';
 import { CreateMissionRequest, type MissionService } from './missions.ts';
@@ -19,6 +20,7 @@ export function registerMissionRoutes(
     bots: BotService;
     sheet?: TeamSheet;
     sketches?: SketchBoard;
+    folders?: KnowledgeFolders;
   },
 ) {
   const owner = (req: { user?: { id: string } | null }) => req.user?.id ?? null;
@@ -77,6 +79,26 @@ export function registerMissionRoutes(
     for (const botId of new Set(entries.map((e) => e.botId)))
       names.set(botId, (await deps.bots.get(botId))?.name ?? 'someone');
     return entries.map((e) => ({ ...e, by: names.get(e.botId) ?? 'someone' }));
+  });
+
+  /** What the team knows about what it builds, and the drawings kept with it. */
+  app.get('/api/chats/:id/knowledge', async (req, reply) => {
+    const { id } = Id.parse(req.params);
+    const chat = await deps.store.get(id, owner(req));
+    const folder = chat ? await deps.folders?.get(chat.id) : null;
+    return folder ?? reply.code(404).send({ error: 'not_found' });
+  });
+
+  app.get('/api/chats/:id/knowledge/:name', async (req, reply) => {
+    const { id, name } = z.object({ id: z.uuid(), name: z.string().max(40) }).parse(req.params);
+    const chat = await deps.store.get(id, owner(req));
+    const picture = chat ? await deps.folders?.picture(chat.id, name) : null;
+    if (!picture) return reply.code(404).send({ error: 'not_found' });
+    return reply
+      .header('content-type', 'image/webp')
+      .header('x-content-type-options', 'nosniff')
+      .header('cache-control', 'private, max-age=31536000, immutable')
+      .send(picture);
   });
 
   /** The newest sketch of every chat of this person, for the lab page. */

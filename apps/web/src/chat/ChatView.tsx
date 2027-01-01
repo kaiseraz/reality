@@ -72,9 +72,11 @@ export function ChatView({
   }, [benchMax]);
   const [focusVisual, setFocusVisualOnly] = useState<VisualFocus | null>(null);
   const [focusComputers, setFocusComputers] = useState<{ job: string } | null>(null);
+  const [focusFolder, setFocusFolder] = useState<object | null>(null);
   const setFocusVisual = (v: VisualFocus) => {
     setFocusVisualOnly(v);
     setFocusComputers(null);
+    setFocusFolder(null);
   };
   const end = useRef<HTMLDivElement>(null);
   const lastId = useRef(0);
@@ -198,6 +200,7 @@ export function ChatView({
     if (window.innerWidth > 900) {
       setBoard(true);
       setFocusComputers({ job: String(job) });
+      setFocusFolder(null);
     }
   }
 
@@ -365,6 +368,10 @@ export function ChatView({
                   showBoard(true);
                   setFocusVisual({ id });
                 }}
+                onFolder={() => {
+                  showBoard(true);
+                  setFocusFolder({});
+                }}
                 onPlan={(taskId, approved, secrets) =>
                   void act(() => api.decideChatPlan(state.id, taskId, approved, secrets))
                 }
@@ -498,6 +505,7 @@ export function ChatView({
           team={team}
           header={header}
           focusVisual={focusVisual}
+          focusFolder={focusFolder}
           focusComputers={focusComputers}
           onFolderChange={load}
           maximized={max}
@@ -527,6 +535,7 @@ function Message({
   joinsPrevious,
   joinsNext,
   onVisual,
+  onFolder,
   onPlan,
   onAnswer,
 }: {
@@ -537,6 +546,7 @@ function Message({
   joinsPrevious: boolean;
   joinsNext: boolean;
   onVisual: (id: number) => void;
+  onFolder: () => void;
   onPlan: (taskId: string, approved: boolean, secrets?: Record<string, string>) => void;
   onAnswer: (answer: string) => void;
 }) {
@@ -589,7 +599,7 @@ function Message({
     }
     return (
       <div className="chat-card-row">
-        <Card card={m.card} busy={busy} onPlan={onPlan} onAnswer={onAnswer} />
+        <Card card={m.card} busy={busy} onPlan={onPlan} onAnswer={onAnswer} onFolder={onFolder} />
       </div>
     );
   }

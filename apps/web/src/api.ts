@@ -14,6 +14,7 @@ import type {
   LabExperiment,
   LabPrograms,
   LabSketch,
+  KnowledgeFolder,
   SketchState,
   LabValidation,
   RecipeSpec,
@@ -612,6 +613,9 @@ export const api = {
     post(`/api/chats/${chatId}/sketch/decide`, { version, ok, note }).then((r) =>
       json<SketchState>(r),
     ),
+  /** What the team of a chat knows about what it builds. */
+  chatKnowledge: (chatId: string) =>
+    fetch(`/api/chats/${chatId}/knowledge`).then((r) => json<KnowledgeFolder>(r)),
   labExamples: () => fetch('/api/lab/examples').then((r) => json<LabExample[]>(r)),
   /** The questions the bench can be asked from here, as the bench itself declares them. */
   labRecipes: () =>

@@ -125,6 +125,7 @@ export function buildApp(
       bots: runtime.bots,
       sheet: runtime.sheet,
       sketches: runtime.sketches,
+      folders: runtime.knowledgeFolders,
     });
     registerRoutineRoutes(app, {
       routines: runtime.routines,

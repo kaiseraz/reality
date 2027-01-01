@@ -129,16 +129,77 @@ def rows(sheet, page=None):
     return sorted(out, key=lambda q: q[1][1])
 
 
-def page_text(sheet):
-    # A paragraph is one block: with an empty line between them they stay apart, where a page came
-    # as one paragraph and a name could not be told from the next value.
-    page = sheet.get_textpage()
-    text = "\n\n".join(b[4].strip() for b in sheet.get_text("blocks", textpage=page) if b[6] == 0)
+# What begins like this begins something of its own.
+BEGINS = re.compile(r"\s*([•▪◦‣·*–—-]\s|\(?\w{1,2}[.)]\s|(§ ?)?[A-Z]{0,3} ?\d+(\.\d+)+)")
+
+
+def paragraphs(sheet, page):
+    """What stands together, as (box, text): many a document writes every line as one of its own."""
+    lines = []
+    for b in sheet.get_text("dict", textpage=page)["blocks"]:
+        for i, l in enumerate(b.get("lines", ())):
+            text = "".join(s["text"] for s in l["spans"])
+            if text.strip():
+                size = max(s["size"] for s in l["spans"])
+                lines.append((l["bbox"], text.strip(), size, i == 0))
+    # How far lines go that begin at the same place: one that ends before it ends its paragraph.
+    wide = {}
+    for box, *_ in lines:
+        x = round(box[0] / 3)
+        wide[x] = max(wide.get(x, 0), box[2])
+    out, last = [], None
+    for box, text, size, first in lines:
+        if last is None:
+            new = True
+        else:
+            up, before, was, mark = last
+            end = max(wide.get(round(up[0] / 3) + k, 0) for k in (-1, 0, 1))
+            gap = box[1] - up[3]
+            under = abs(box[0] - up[0]) < 3 or (mark and 0 < box[0] - up[0] < 30)
+            new = first and not (
+                under
+                and -0.3 * size < gap < 0.75 * size
+                and abs(size - was) < 0.5
+                and up[2] - up[0] > 0.75 * (end - up[0])
+                and len(before) > 25
+                and not BEGINS.match(text)
+            )
+        if new:
+            out.append([list(box), text])
+        else:
+            b = out[-1][0]
+            out[-1][0] = [min(b[0], box[0]), min(b[1], box[1]), max(b[2], box[2]), max(b[3], box[3])]
+            out[-1][1] += "\n" + text
+        last = (box, text, size, bool(BEGINS.match(text)) and (new or not first))
+    return out
+
+
+def margins(pages):
+    """The lines at the top and the bottom that come again on page after page."""
+    seen = {}
+    for high, parts in pages:
+        for key in {k for box, text in parts for k in [margin_of(high, box, text)] if k}:
+            seen[key] = seen.get(key, 0) + 1
+    return {k for k, n in seen.items() if n > 3}
+
+
+def margin_of(high, box, text):
+    edge = box[3] < high * 0.1 or box[1] > high * 0.9
+    if not edge or len(text) > 150 or re.match(r"\d+(\.\d+)+\.? ", text):
+        return None
+    # Only the number of the page differs from one to the next.
+    return re.sub(r"^\d+\s|\s\d+$|^\d+$", "#", " ".join(text.split()))
+
+
+def page_text(sheet, page, parts):
+    # With an empty line between them paragraphs stay apart, where a page came as one and a name
+    # could not be told from the next value.
+    text = "\n\n".join(t for _, t in parts)
     table = ["| " + " | ".join(c.replace("|", "/") for c in cells) + " |" for cells, _ in rows(sheet, page)]
     return text + ("\n\n" + "\n".join(table) if text and table else "")
 
 
-def fetch(url, name):
+def fetch(url, name, words=True):
     os.makedirs(HOME, exist_ok=True)
     part = f"{HOME}/{name}.part"
     got = subprocess.run(
@@ -158,11 +219,19 @@ def fetch(url, name):
     path = f"{HOME}/{name}{ext}"
     os.replace(part, path)
     out = {"kind": kind, "path": path, "bytes": os.path.getsize(path)}
-    if kind == "pdf":
+    if kind == "pdf" and words:
         import fitz
 
         doc = fitz.open(path)
-        texts = [page_text(p) for p in doc]
+        pages = []
+        for p in doc:
+            page = p.get_textpage()
+            pages.append((p.rect.height, paragraphs(p, page)))
+        again = margins(pages)
+        texts = [
+            page_text(p, p.get_textpage(), [q for q in parts if margin_of(high, *q) not in again])
+            for p, (high, parts) in zip(doc, pages)
+        ]
         whole = "\n\n".join(f"## Page {i + 1}\n{t.strip()}" for i, t in enumerate(texts))
         text = f"{HOME}/{name}.txt"
         with open(text, "w", encoding="utf-8", errors="replace") as f:
@@ -228,7 +297,29 @@ def look(path, page, region):
     return {"picture": LOOK, "pages": pages, "width": im.width, "height": im.height}
 
 
-MOST_SHEETS = 40
+MOST_SHEETS = 40  # one below the other; a longer document is laid out as a whole first
+MOST_LARGE = 16  # of those the pages with something on them, large
+
+
+def whole_of(sheet, find):
+    """All the lines a text stands in on the page, however it is broken there."""
+    import fitz
+
+    bare = lambda s: re.sub(r"[\W_]+", "", s).lower()
+    want = bare(find)
+    words = sheet.get_text("words")
+    text, at = "", []
+    for w in words:
+        b = bare(w[4])
+        text += b
+        at += [w] * len(b)
+    i = text.find(want) if len(want) > 11 else -1
+    if i < 0:
+        return None
+    box = fitz.Rect(at[i][:4])
+    for w in at[i : i + len(want)]:
+        box |= fitz.Rect(w[:4])
+    return box if box.height < sheet.rect.height * 0.4 else None
 
 
 def sheets(path, name, places):
@@ -237,6 +328,8 @@ def sheets(path, name, places):
 
     doc = fitz.open(os.path.expanduser(path))
     spots = {}
+    # Words, and no drawing: they are tinted as well as framed.
+    said = set()
     for i, p in enumerate(places):
         n = int(p["page"]) - 1
         if not 0 <= n < len(doc):
@@ -252,45 +345,74 @@ def sheets(path, name, places):
             spots.setdefault(n, []).append((i, fitz.Rect(row)))
             continue
         for part in (p["find"], " ".join(words[:8]), " ".join(words[:4])):
+            # Two words alone would find the title at the top of the page.
+            if part != p["find"] and len(part.split()) < 4:
+                continue
             rects = part.strip() and doc[n].search_for(part)
             if rects:
                 break
-        if rects:
+        drawn = p.get("cut") and figure_of(doc[n], p["cut"])
+        if drawn:
+            spots.setdefault(n, []).append((i, drawn | rects[0] if rects else drawn))
+        elif whole_of(doc[n], p["find"]):
+            spots.setdefault(n, []).append((i, whole_of(doc[n], p["find"])))
+            said.add(i)
+        elif rects:
+            said.add(i)
             box = fitz.Rect(rects[0])
             for r in rects[1:]:
                 # Said again elsewhere on the page is another place, not more of this one.
                 if r.y0 - box.y1 < 2 * r.height and box.y0 - r.y1 < 2 * r.height:
                     box |= r
             spots.setdefault(n, []).append((i, box))
-    near = {0} | {m for n in spots for m in (n - 1, n, n + 1)}
-    some = [n for n in range(len(doc)) if len(doc) <= MOST_SHEETS or n in near][:MOST_SHEETS]
     out = f"/tmp/reality-sheets/{name}"
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
     body, marked = [], []
-    for n in some:
+    box = lambda b, r: 'style="left:%.2f%%;top:%.2f%%;width:%.2f%%;height:%.2f%%"' % (
+        100 * (b.x0 - r.x0) / r.width,
+        100 * (b.y0 - r.y0) / r.height,
+        100 * b.width / r.width,
+        100 * b.height / r.height,
+    )
+
+    def sheet_of(n, width, quality):
         sheet = doc[n]
-        sheet.get_pixmap(matrix=fitz.Matrix(1100 / sheet.rect.width, 1100 / sheet.rect.width), alpha=False).save(
-            f"{out}/{n + 1}.png"
-        )
         r = sheet.rect
-        at = ""
+        file = f"{n + 1}-{width}.jpg"
+        sheet.get_pixmap(matrix=fitz.Matrix(width / r.width, width / r.width), alpha=False).save(
+            f"{out}/{file}", jpg_quality=quality
+        )
+        # All that is read on it, paragraph by paragraph, and what was taken from it.
+        # Of hundreds of pages the first ones are enough to begin with.
+        wait = ' loading="lazy"' if width < 1000 and n > 30 else ""
+        at = "".join(f"<b {box(fitz.Rect(b[:4]), r)}></b>" for b in sheet.get_text("blocks") if b[4].strip())
         for i, b in sorted(spots.get(n, []), key=lambda s: s[1].y0):
             marked.append(i)
-            at += '<i data-place style="left:%.3f%%;top:%.3f%%;width:%.3f%%;height:%.3f%%"></i>' % (
-                100 * (b.x0 - r.x0) / r.width,
-                100 * (b.y0 - r.y0) / r.height,
-                100 * b.width / r.width,
-                100 * b.height / r.height,
-            )
-        body.append(f'<p>Page {n + 1} of {len(doc)}</p><div><img src="{n + 1}.png">{at}</div>')
+            at += f'<i data-place{" data-words" if i in said else ""} {box(b, r)}></i>'
+        return f'<div style="aspect-ratio:{r.width:.0f}/{r.height:.0f}"><img data-sheet{wait} src="{file}">{at}</div>'
+
+    some = range(len(doc))
+    if len(doc) > MOST_SHEETS:
+        body.append(f"<h1>All {len(doc)} pages</h1><section>")
+        body += [sheet_of(n, 320, 72) for n in some]
+        body.append("</section>")
+        some = sorted(sorted(spots, key=lambda n: -len(spots[n]))[:MOST_LARGE])
+        if some:
+            body.append("<h1>What was found in them</h1>")
+    for n in some:
+        body.append(f"<p>Page {n + 1} of {len(doc)}</p>" + sheet_of(n, 1100, 88))
     title = html.escape(name)
     with open(f"{out}/index.html", "w", encoding="utf-8") as f:
         f.write(
             f'<!doctype html><meta charset="utf-8"><title>{title}</title><style>'
             "body{margin:0;background:#e9e9ea;font:13px system-ui,sans-serif;color:#555}"
             "p{margin:18px auto 6px;max-width:1000px}div{position:relative;max-width:1000px;margin:auto}"
-            "img{display:block;width:100%}i{position:absolute}</style>" + "".join(body)
+            "img{display:block;width:100%}i,b{position:absolute}"
+            "b.read{outline:1.5px solid #111;outline-offset:2px;background:rgba(0,0,0,.07)}"
+            "h1{max-width:1240px;margin:22px auto 12px;font-size:20px;font-weight:500;color:#111}"
+            "section{max-width:1240px;margin:auto;display:grid;grid-template-columns:repeat(6,1fr);gap:12px}"
+            "section div{width:100%}section div.hit{outline:4px solid #e5141e;outline-offset:1px}section b.read{outline-width:1px;outline-offset:0}</style>" + "".join(body)
         )
     return {"path": f"{out}/index.html", "marked": marked}
 
@@ -298,6 +420,128 @@ def sheets(path, name, places):
 # What only stands on a drawing: a diameter, a scale. A page of text says neither beside its lines.
 DRAWN = re.compile(r"[Ø⌀∅]\s?\d|\b\d+\s?:\s?\d+\b")
 SMALL = 12  # points: an arrow head or a tick is no outline
+
+
+def figure_of(sheet, find):
+    """Where the picture is that a caption speaks of, or the equation with this number."""
+    import fitz
+
+    page = sheet.rect
+    blocks = [(fitz.Rect(b[:4]), b[4]) for b in sheet.get_text("blocks") if b[6] == 0]
+    # Another caption ends a figure as well as a paragraph does.
+    other = re.compile(r"\s*(fig|abb|drawing|table|tab|zeichnung)", re.I)
+    prose = [r for r, t in blocks if (len(t.split()) >= 9 and r.width > 110) or other.match(t)]
+    if re.fullmatch(r"\(\S{1,8}\)", find):
+        spots = [r for r in sheet.search_for(find) if not any(p.contains(r) and p.height > 40 for p in prose)]
+        if not spots:
+            return None
+        at = max(spots, key=lambda r: r.x1)
+        column = [p.x0 for p in prose if abs(p.x1 - at.x1) < 25]
+        box = fitz.Rect(min(column, default=page.width * 0.08) - 4, at.y0 - 30, at.x0 - 3, at.y1 + 30)
+        for p in prose:
+            if p.contains(at) or p.x1 < box.x0 or p.x0 > box.x1:
+                continue
+            if p.y1 <= at.y0 + 3:
+                box.y0 = max(box.y0, p.y1)
+            elif p.y0 >= at.y1 - 3:
+                box.y1 = min(box.y1, p.y0)
+        return box if box.height > 9 else None
+    words = find.split()
+    spots = sheet.search_for(" ".join(words[:9])) or sheet.search_for(" ".join(words[:5]))
+    if not spots:
+        return None
+    caption = max((r for r, _ in blocks if r.intersects(spots[0])), key=lambda r: r.width, default=spots[0])
+    if caption.height > 90:
+        caption = spots[0]
+    # What stands on page after page is the mark of a journal.
+    marks = {}
+    for n in range(min(len(sheet.parent), 60)):
+        for i in {q[0] for q in sheet.parent.get_page_images(n)}:
+            marks[i] = marks.get(i, 0) + 1
+    drawn = [fitz.Rect(i["bbox"]) for i in sheet.get_image_info(xrefs=True) if marks.get(i["xref"], 0) < 3]
+    drawn += list(sheet.cluster_drawings())
+    drawn = [r & page for r in drawn if r.width > 30 and r.height > 20 and not (r.width > page.width * 0.97 and r.height > page.height * 0.9)]
+    beside = lambda r: r.x0 < caption.x1 + 20 and r.x1 > caption.x0 - 20
+    for above in (True, False):
+        near = [p for p in prose if beside(p) and not p.intersects(caption) and not any(d.contains(p) for d in drawn)]
+        if above:
+            edge = max([p.y1 for p in near if p.y1 <= caption.y0 + 2], default=page.y0)
+            got = [d for d in drawn if beside(d) and d.y1 <= caption.y0 + 12 and d.y0 >= edge - 12]
+        else:
+            edge = min([p.y0 for p in near if p.y0 >= caption.y1 - 2], default=page.y1)
+            got = [d for d in drawn if beside(d) and d.y0 >= caption.y1 - 12 and d.y1 <= edge + 12]
+        # The mark of a journal at the top of the page is not what the caption below speaks of.
+        if got and min(min(abs(d.y1 - caption.y0), abs(d.y0 - caption.y1)) for d in got) < 90:
+            box = fitz.Rect(got[0])
+            for d in got:
+                box |= d
+            # Letters and dimensions at its edge belong to it.
+            for r, t in blocks:
+                if len(t.split()) < 9 and r.intersects(box + (-14, -14, 14, 14)):
+                    box |= r
+            if box.height > 45 and box.width > 60:
+                return (box + (-5, -5, 5, 5)) & page
+    return None
+
+
+def pictures(wanted):
+    """Drawings as pictures the app can keep: of the web, or cut out of the page of a document."""
+    import base64
+    import io
+    from concurrent.futures import ThreadPoolExecutor
+
+    import fitz
+    from PIL import Image
+
+    def one(w):
+        try:
+            path = f"{HOME}/{w['name']}.pdf"
+            if w.get("page") and os.path.exists(path):
+                return path
+            return fetch(w["url"], w["name"], words=False).get("path")
+        except Exception:
+            return None
+
+    addresses = {w["name"]: w for w in wanted}
+    with ThreadPoolExecutor(4) as pool:
+        paths = dict(zip(addresses, pool.map(one, addresses.values())))
+    out, had = {}, {}
+    for i, w in enumerate(wanted):
+        path = paths.get(w["name"])
+        if not path or had.get(w["of"], 0) >= w["most"]:
+            continue
+        try:
+            if w.get("page"):
+                with fitz.open(path) as doc:
+                    sheet = doc[int(w["page"]) - 1]
+                    box = figure_of(sheet, w.get("find") or "")
+                    if not box:
+                        continue
+                    zoom = min(4, 900 / max(box.width, box.height))
+                    pix = sheet.get_pixmap(matrix=fitz.Matrix(zoom, zoom), clip=box, alpha=False)
+                    im = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            else:
+                seen = look(path, 1, None)
+                im = Image.open(seen["picture"])
+                im.thumbnail((900, 900))
+                if min(im.size) < 150:
+                    continue
+            # A piece without anything on it is no drawing.
+            if im.convert("L").getextrema()[0] > 200:
+                continue
+            ink = im.convert("L").point(lambda v: 255 if v < 235 else 0).getbbox()
+            if w.get("page") and ink:
+                im = im.crop((max(0, ink[0] - 14), max(0, ink[1] - 14), min(im.width, ink[2] + 14), min(im.height, ink[3] + 14)))
+            kept = io.BytesIO()
+            im.save(kept, "WEBP", quality=72)
+            out[i] = base64.b64encode(kept.getvalue()).decode()
+            had[w["of"]] = had.get(w["of"], 0) + 1
+        except Exception:
+            continue
+    path = "/tmp/reality-pictures.json.gz"
+    with gzip.open(path, "wb") as f:
+        f.write(json.dumps(out).encode())
+    return {"pictures": path}
 
 
 def shown(sheet):
@@ -344,6 +588,8 @@ def main(argv):
     try:
         if argv[0] == "drawings":
             return drawings(argv[1:])
+        if argv[0] == "pictures":
+            return pictures(json.loads(argv[1]))
         if argv[0] == "sheets":
             return sheets(argv[1], argv[2], json.loads(argv[3]))
         if argv[0] == "fetch":

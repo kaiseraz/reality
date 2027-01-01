@@ -1627,10 +1627,13 @@ export class BotComputers {
    * Plumbing of what the person sees in the browser (reading.ts): it is in no list of what the bot
    * did, and when it fails nothing is lost but the sight. Returns what it printed.
    */
-  async reading(botId: string, command: string): Promise<string> {
+  async reading(botId: string, command: string, seconds = 25): Promise<string> {
     const l = this.live.get(botId);
     if (!l) return '';
-    const out = await this.execDirect(l, command, 25).then(
+    // The computer's web server ends every request after about a minute.
+    const run =
+      seconds > 50 ? this.execDetached(l, command, seconds) : this.execDirect(l, command, seconds);
+    const out = await run.then(
       (r) => r.output,
       (err: unknown) => JSON.stringify({ error: String(err) }),
     );

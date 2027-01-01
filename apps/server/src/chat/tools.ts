@@ -49,10 +49,12 @@ import {
 } from '../computer/computers.ts';
 import {
   hitsText,
+  reaches,
   SearchLine,
   searchCommand,
   searchOpen,
   type WebAnswer,
+  type WebHit,
 } from '../computer/web-search.ts';
 import {
   buildInputCommand,
@@ -69,6 +71,9 @@ import {
   type StepResult,
   WINDOWS_COMMAND,
 } from '../computer/desktop-input.ts';
+import { collect, collectedText, MOST_PAGES, type CollectAsk } from './collect.ts';
+import { folderAsk, folderText, gather, type KnowledgeFolders } from './folder.ts';
+import type { ReadPages } from './read-pages.ts';
 import { linksFor, outline, placesFor, type Place } from './passages.ts';
 import { alreadyShown, desktopReady, LabDesktop, KICAD_MENUS_BACK } from '../lab/desktop.ts';
 import {
@@ -112,18 +117,37 @@ async function readSheets(
     const page = Number(/^Page (\d+)$/.exec(p.head)?.[1]);
     return page ? [{ page, find: p.find, best: p.best }] : [];
   });
-  const made = stepResult<Sheets>(await pc.reading(botId, sheetsCommand(path, url, spots)));
+  const made = stepResult<Sheets>(await pc.reading(botId, sheetsCommand(path, url, spots), 100));
   if (!made?.path) return;
   const marked = made.marked ?? [];
   const best = Math.max(
     0,
-    marked.findIndex((i) => spots[i]?.best),
+    // A long document has it twice: small among all pages, and large below them.
+    marked.findLastIndex((i) => spots[i]?.best),
   );
   await pc.reading(botId, showSheetsCommand(made.path, marked.length, best));
 }
 
 /** The searches of every bot go through one line. */
 const searchLine = new SearchLine();
+
+/** Searches the web: with the bot's own computer, then with what else there is. */
+async function searchWeb(
+  deps: Pick<ToolDeps, 'webSearch'>,
+  pc: BotComputers,
+  botId: string,
+  query: string,
+): Promise<{ hits: WebHit[]; none: boolean; open: boolean }> {
+  const { hits, none } = await searchLine.ask(
+    query,
+    async () =>
+      (await pc.exec(botId, searchCommand(query), 45, `Searches the web: ${query}`)).output,
+  );
+  if (hits.length || none) return { hits, none, open: false };
+  const paid = await deps.webSearch?.(query).catch(() => null);
+  if (paid?.hits.length) return { hits: paid.hits, none, open: false };
+  return { hits: await searchOpen(query).catch(() => []), none, open: true };
+}
 
 /** KiCad's and FreeCAD's windows take --version for a file to open, and say so in a dialog. */
 const OPENS_A_DIALOG =
@@ -547,6 +571,133 @@ export const TOOLS: ToolSpec[] = [
     description:
       'Searches the web from your computer and returns titles, addresses and a line of each page, with which of the sites your computer may already open. Use it to find real designs, data sheets, standards, prices and manuals; then open the best pages (computer_browse) and keep what the work stands on (study). Other search engines are not open.',
     input_schema: obj({ query: { type: 'string' } }, ['query']),
+  },
+  {
+    name: 'collect_values',
+    description:
+      'Reads many pages in one step and gives you a table: the same values of several things, each word for word with the place it stands at. Use it whenever you compare or choose (servos, motors, screws, materials, offers, studies) instead of opening page after page. It searches for your searches, opens what they find and the addresses you give side by side, looks into data sheets where a page does not say it, and leaves out sites that want no programs. Pages read before by you or a colleague are used again. It costs nothing but this one call. Then open only the one or two pages on which a decision stands (computer_browse).',
+    input_schema: obj(
+      {
+        about: {
+          type: 'string',
+          description: 'What the things are, e.g. "servo with metal gears for a 25 cm robot arm".',
+        },
+        searches: {
+          type: 'array',
+          maxItems: 4,
+          items: { type: 'string' },
+          description:
+            'What to search the web for, each in other words: names of parts find their pages best, e.g. "MG996R servo specifications", "DS3218 stall torque weight".',
+        },
+        urls: {
+          type: 'array',
+          maxItems: 30,
+          items: { type: 'string' },
+          description: 'Pages you know already, if any.',
+        },
+        values: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 8,
+          items: obj(
+            {
+              name: {
+                type: 'string',
+                description: 'As a page would call it: "stall torque".',
+              },
+              also: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'What others call it, in the languages of the pages.',
+              },
+              units: {
+                type: 'array',
+                items: { type: 'string' },
+                description:
+                  'Every unit it may stand in: ["kg·cm", "kgf·cm", "Nm", "oz-in"]; for a price the currencies. Empty for words, like a material.',
+              },
+            },
+            ['name', 'units'],
+          ),
+        },
+        pages: {
+          type: 'integer',
+          description: 'How many pages at most (16 if left out, up to 30).',
+        },
+      },
+      ['about', 'values'],
+    ),
+  },
+  {
+    name: 'knowledge_folder',
+    description:
+      'The knowledge folder of this project: what is known about the thing you build, part by part, each with its source: drawings, CAD files, rules and standards, formulas, figures, what went wrong for others, and openly what nobody found. Use it at the start of everything that gets built, before you design: split the thing into its parts (chassis, drive, brakes …) and give them all in one call. It searches, reads up to fifty pages and documents and sorts what it finds into the parts, by program and without cost; that takes a few minutes. Call it again with a part to add to it, with better searches or addresses for its gaps. Everyone in the chat builds on the same folder: call it with read to read what is there.',
+    input_schema: obj(
+      {
+        read: {
+          type: 'string',
+          description: 'Only read: "all", or the name of one part for everything about it.',
+        },
+        about: {
+          type: 'string',
+          description: 'What gets built, in a few words pages use: "Formula Student race car".',
+        },
+        parts: {
+          type: 'array',
+          maxItems: 10,
+          items: obj(
+            {
+              name: {
+                type: 'string',
+                description: 'As pages call it, in English: "brake disc", "front wing".',
+              },
+              also: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'Other names of it, in other languages too.',
+              },
+              searches: {
+                type: 'array',
+                maxItems: 4,
+                items: { type: 'string' },
+                description:
+                  'Searches that find its drawings, its rules and how it is reckoned. Left out, it searches for its name.',
+              },
+              urls: {
+                type: 'array',
+                maxItems: 8,
+                items: { type: 'string' },
+                description: 'Pages and PDFs you know: the rule book above all.',
+              },
+              shape: {
+                type: 'array',
+                items: {
+                  type: 'array',
+                  items: { type: 'array', items: { type: 'number' } },
+                },
+                description:
+                  'Its outline as polygons of [x, y] in one simple plan of the whole thing, the same for all parts (x to the right 0–200, y down 0–100): the person picks the part on it. Two wheels are two polygons.',
+              },
+              gap: {
+                type: 'string',
+                description:
+                  'What cannot be had and what is taken instead, in a sentence, if you know of such a thing (a secret, a part nobody sells).',
+              },
+            },
+            ['name'],
+          ),
+        },
+        needs: {
+          type: 'array',
+          items: {
+            type: 'string',
+            enum: ['drawing', 'cad', 'rule', 'formula', 'value', 'lesson', 'basics'],
+          },
+          description: 'What every part has to have; what is not found is shown as a gap.',
+        },
+      },
+      [],
+    ),
   },
   {
     name: 'computer_browse',
@@ -1134,6 +1285,8 @@ export const TOOL_PRESENCE: Record<string, ['working' | 'searching' | 'reading',
   computer_read: ['reading', 'reads a file on its computer'],
   computer_write: ['working', 'writes a file on its computer'],
   search_web: ['searching', 'searches the web'],
+  collect_values: ['searching', 'reads many pages at once'],
+  knowledge_folder: ['searching', 'fills the knowledge folder'],
   look_at: ['reading', 'looks at a picture'],
   computer_browse: ['searching', 'browses the web'],
   computer_open: ['working', 'opens it on its desktop'],
@@ -1293,6 +1446,10 @@ export interface ToolDeps extends AttachDeps {
   jobTools?: JobTools;
   /** Tools a bot built and proved, for every bot of the same person. */
   sharedTools?: SharedTools;
+  /** What was read on the web, for every bot of the same person. */
+  readPages?: ReadPages;
+  /** What each chat knows about the thing it builds. */
+  knowledgeFolders?: KnowledgeFolders;
 }
 
 /**
@@ -1352,6 +1509,29 @@ function searchTooOften(chatId: string, now = Date.now()): ToolOutcome | null {
 const rechecks = new Map<string, string>();
 
 const str = (v: unknown, max = 4000) => (typeof v === 'string' ? v.slice(0, max) : '');
+
+/** What a bot wants collected, within what one step may do. */
+function collectAsk(input: Record<string, unknown>): CollectAsk {
+  const list = (v: unknown, n: number, max: number) =>
+    (Array.isArray(v) ? v : [])
+      .map((x) => str(x, max).trim())
+      .filter(Boolean)
+      .slice(0, n);
+  return {
+    about: str(input.about, 200).trim(),
+    searches: list(input.searches, 4, 200),
+    urls: list(input.urls, MOST_PAGES, 2000),
+    wants: (Array.isArray(input.values) ? (input.values as Record<string, unknown>[]) : [])
+      .filter((v) => str(v?.name).trim())
+      .slice(0, 8)
+      .map((v) => ({
+        name: str(v.name, 80).trim(),
+        also: list(v.also, 6, 80),
+        units: list(v.units, 8, 20),
+      })),
+    pages: Math.max(1, Math.min(MOST_PAGES, Math.round(Number(input.pages)) || 16)),
+  };
+}
 
 /** The start of an answer, and that it is only the start. */
 const beginning = (text: string, max: number) =>
@@ -2451,6 +2631,10 @@ ${ending(out.output) || '(no output)'}${blocked}`,
                   () => '',
                 )
               : '';
+          if (whole)
+            await deps.readPages
+              ?.keep(chat.ownerId, { url: from, title: doc.title ?? '', text: whole })
+              .catch(() => undefined);
           const places = wanted && whole ? placesFor(wanted, doc.title ?? '', whole) : [];
           const hit = whole.length > PLACES_FROM && places.some((p) => p.hit);
           const head =
@@ -2495,6 +2679,11 @@ ${ending(out.output) || '(no output)'}${blocked}`,
             isError: true,
           };
         }
+        // For the colleagues as well: the next one who needs it does not open it again.
+        if (!page.blocked && page.text.trim().length >= 400)
+          await deps.readPages
+            ?.keep(chat.ownerId, { url: page.url, title: page.title, text: page.text })
+            .catch(() => undefined);
         const all = wanted && !page.blocked ? placesFor(wanted, page.title, page.text) : [];
         // A short page is read whole; what answers the question is framed on it all the same.
         const places = page.text.length > PLACES_FROM ? all.map((p) => p.text) : [];
@@ -2599,19 +2788,8 @@ ${shown}${
       const query = str(input.query, 300).trim();
       if (!query) return { text: 'Say what to search for.', isError: true };
       try {
-        const { hits, none } = await searchLine.ask(
-          query,
-          async () =>
-            (await pc.exec(bot.id, searchCommand(query), 45, `Searches the web: ${query}`)).output,
-        );
-        if (hits.length) return { text: hitsText(query, hits, await pc.allowed(bot.id)) };
-        if (!none) {
-          const paid = await deps.webSearch?.(query).catch(() => null);
-          if (paid?.hits.length)
-            return { text: hitsText(query, paid.hits, await pc.allowed(bot.id)) };
-          const open = await searchOpen(query).catch(() => []);
-          if (open.length) return { text: hitsText(query, open, await pc.allowed(bot.id), true) };
-        }
+        const { hits, none, open } = await searchWeb(deps, pc, bot.id, query);
+        if (hits.length) return { text: hitsText(query, hits, await pc.allowed(bot.id), open) };
         // Nothing found and "not now" look alike to a bot, which then reports that nothing exists.
         return {
           text: none
@@ -2619,6 +2797,138 @@ ${shown}${
             : `The search engine did not answer with results. That says nothing about "${query}": try again in a minute, use search_literature, or open a page you know.`,
           isError: !none,
         };
+      } catch (err) {
+        if (err instanceof ComputerError) return { text: err.message, isError: true };
+        throw err;
+      }
+    }
+
+    case 'knowledge_folder': {
+      const folders = deps.knowledgeFolders;
+      if (!folders) return { text: 'There is no folder here.', isError: true };
+      const ask = folderAsk(input);
+      const read = str(input.read, 60).trim();
+      if (read || !ask.parts.length) {
+        const f = await folders.get(chat.id);
+        return f
+          ? { text: folderText(f, read && read !== 'all' ? read : undefined) }
+          : {
+              text: 'The folder is empty. Say what gets built (about) and its parts to fill it.',
+              isError: !read,
+            };
+      }
+      const pc = deps.computers;
+      if (!pc) return { text: 'Your computer is not available here.', isError: true };
+      if (!ask.about) return { text: 'Say what gets built (about).', isError: true };
+      try {
+        const allowed = await pc.allowed(bot.id);
+        const from = {
+          pc,
+          botId: bot.id,
+          ownerId: chat.ownerId,
+          // So many searches are never paid ones: what the free engine does not answer, the bot
+          // is told.
+          search: async (query: string) => {
+            const r = await searchWeb({}, pc, bot.id, query);
+            return { hits: r.hits, answered: !r.open && (r.hits.length > 0 || r.none) };
+          },
+          papers: async (query: string) =>
+            (
+              await searchLiterature(query, {
+                limit: 20,
+                free: true,
+                ...(deps.openAlexUrl ? { baseUrl: deps.openAlexUrl } : {}),
+              })
+            )
+              .flatMap((w) => (w.pdf ? [{ url: w.pdf, title: w.title }] : []))
+              .slice(0, 9),
+          articles: async (query: string) => searchOpen(query, fetch, 3),
+          open: (host: string) =>
+            bot.autonomy === 'autonomous' || reaches(allowed, `https://${host}`),
+          ...(deps.readPages ? { memory: deps.readPages } : {}),
+        };
+        const got = await gather(from, ask);
+        const f = await folders.add(chat.id, from, ask, got);
+        await card({
+          kind: 'folder',
+          about: f.title,
+          pages: f.pages,
+          parts: f.parts.map((p) => ({
+            name: p.name,
+            shapes: p.shapes,
+            found: p.findings.length,
+            gaps: p.gaps.length,
+          })),
+        });
+        return {
+          text: [
+            folderText(f),
+            ...(got.unanswered.length
+              ? [
+                  `The search engine gave no answer to: ${got.unanswered.map((q) => `"${q}"`).join(', ')}. That does not mean that there is nothing.`,
+                ]
+              : []),
+            ...(got.closed.length
+              ? [
+                  `Not opened, because they are not allowed yet (ask_access): ${got.closed.join(', ')}.`,
+                ]
+              : []),
+          ].join('\n\n'),
+        };
+      } catch (err) {
+        if (err instanceof ComputerError) return { text: err.message, isError: true };
+        throw err;
+      }
+    }
+
+    case 'collect_values': {
+      const pc = deps.computers;
+      if (!pc) return { text: 'Your computer is not available here.', isError: true };
+      const ask = collectAsk(input);
+      if (!ask.about || !ask.wants.length)
+        return {
+          text: 'Say what the things are (about) and which values you want.',
+          isError: true,
+        };
+      if (!ask.searches.length && !ask.urls.length) ask.searches.push(ask.about);
+      try {
+        const allowed = await pc.allowed(bot.id);
+        const found = await collect(
+          {
+            pc,
+            botId: bot.id,
+            ownerId: chat.ownerId,
+            search: async (query) => {
+              const r = await searchWeb(deps, pc, bot.id, query);
+              return { hits: r.hits, answered: !r.open && (r.hits.length > 0 || r.none) };
+            },
+            open: (host) => bot.autonomy === 'autonomous' || reaches(allowed, `https://${host}`),
+            ...(deps.readPages ? { memory: deps.readPages } : {}),
+          },
+          ask,
+        );
+        if (found.rows.length)
+          await card({
+            kind: 'collected',
+            about: ask.about,
+            columns: ask.wants.map((w) => w.name),
+            pages: found.read + found.remembered,
+            rows: found.rows.slice(0, 40).map((r) => ({
+              title: r.title,
+              url: r.url,
+              values: r.values.map((v) =>
+                v
+                  ? {
+                      value: v.value,
+                      quote: v.quote,
+                      link: v.link,
+                      ...(v.unsure ? { unsure: true } : {}),
+                    }
+                  : null,
+              ),
+            })),
+          });
+        return { text: collectedText(ask, found), isError: !found.rows.length };
       } catch (err) {
         if (err instanceof ComputerError) return { text: err.message, isError: true };
         throw err;
