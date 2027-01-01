@@ -113,3 +113,44 @@ def test_the_rocket_of_the_examples_holds(tmp_path):
     # Copies share one mesh, and every one has its own place.
     k = scene["sketch"]
     assert len(k["place"]) == said["solids"] and len(k["meshes"]) == said["slots"]
+
+
+# ── what one screw holds ─────────────────────────────────────────────────────
+
+
+def _locked(tmp_path, screws, more=(), lid=None):
+    """Two plates on each other, with these screws between them."""
+    s = {"title": "Plates", "slots": [
+        {"id": "base", "name": "Base", "shape": {"type": "box", "size": [60, 40, 5]}, "max_mass_g": 50},
+        {"id": "lid", "name": "Lid", "shape": lid or {"type": "box", "size": [60, 40, 5]}, "at": [0, 0, 5], "max_mass_g": 50},
+    ], "interfaces": [{"id": "s", "kind": "bolts", "between": ["base", "lid"], "at": [0, 0, 5], "size": "M3", **screws}, *more]}
+    c = next(c for c in build(s).save(str(tmp_path))["checks"]["items"] if c["id"] == "locked")
+    return c["ok"], c["detail"]
+
+
+def test_one_screw_lets_two_parts_turn(tmp_path):
+    ok, why = _locked(tmp_path, {})
+    assert not ok and "Lid" in why and "Base" in why
+    assert _locked(tmp_path, {"points": [[20, 0], [-20, 0]]})[0]
+    assert _locked(tmp_path, {}, [{"id": "g", "kind": "glue", "between": ["base", "lid"], "at": [10, 10, 5]}])[0]
+    assert _locked(tmp_path, {}, [{"id": "t", "kind": "bolts", "between": ["base", "lid"], "at": [20, 0, 5], "size": "M3"}])[0]
+    assert _locked(tmp_path, {"turns": "a lever moved by hand"})[0]
+    # A round foot may turn about its own middle: nothing changes by it. Beside it, it does.
+    assert _locked(tmp_path, {}, lid={"type": "cylinder", "d": 20, "h": 5})[0]
+
+
+def test_single_screws_in_several_places_hold_together(tmp_path):
+    def frame(ends):
+        slots = [{"id": "a", "shape": {"type": "box", "size": [100, 10, 5]}, "max_mass_g": 50},
+                 {"id": "b", "shape": {"type": "box", "size": [10, 100, 5]}, "at": [0, 0, 5], "max_mass_g": 50},
+                 {"id": "c", "shape": {"type": "plate", "outline": [[45, -5], [45, 5], [5, 45], [-5, 45], [-5, 35], [35, -5]], "h": 5},
+                  "at": [0, 0, 10], "max_mass_g": 50},
+                 {"id": "d", "shape": {"type": "box", "size": [8, 8, 5]}, "at": [40, 0, 5], "max_mass_g": 5}]
+        j = [{"id": "ab", "between": ["a", "b"], "at": [0, 0, 5]}, {"id": "bc", "between": ["b", "c"], "at": [0, 40, 10]},
+             {"id": "dc", "between": ["d", "c"], "at": [40, 0, 10]}]
+        glue = {"id": "ad", "kind": "glue", "between": ["a", "d"], "at": [40, 0, 5]}
+        s = {"title": "Triangle", "slots": slots, "interfaces": [*({**i, "kind": "bolts", "size": "M3"} for i in j[:ends]), glue]}
+        return next(c for c in build(s).save(str(tmp_path))["checks"]["items"] if c["id"] == "locked")["ok"]
+
+    assert frame(3)  # a triangle of three bars is stiff
+    assert not frame(2)

@@ -4,6 +4,8 @@ import type { Kit, Sketch } from './crew.ts';
 import { DOWN, face, handIn, load, read, teamOf } from './crew.ts';
 
 const SKETCH = JSON.parse(read('falcon.json')) as Sketch;
+// Nothing was looked up for this scene, so none of its parts may claim to be a product.
+for (const s of SKETCH.slots) (s as Input).bought ??= false;
 const REVIEW =
   'Jede Zahl steht mit Quelle da und passt zum Maßstab: 70 m durch 72 sind 972 mm. Durchmesser 3,7 m durch 72 sind 51 mm. Die Maße sind in Metern aus der Quelle und in Millimetern umgerechnet. Schwach ist nur, was eine einzige Quelle hat, das steht dabei.';
 const W = 'https://en.wikipedia.org/wiki/';

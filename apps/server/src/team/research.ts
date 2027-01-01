@@ -54,6 +54,7 @@ export const DOSSIER_BRIEF = `Write the team's research dossier to ${DOSSIER_PAT
 ## Reference designs: at least ${DOSSIER_MIN_REFERENCES} real ones of this kind, one per line starting with "- ", each with its figures
 ## Requirements: what the job must meet
 ## Key numbers: at least ${DOSSIER_MIN_NUMBERS} the team designs with, ${NUMBERS}
+## Bought parts: one line for each part the thing needs from a shop, "- product: outer size; mounting holes (spacing, diameter); URL", both word for word as the page says them, for nobody can hold a part whose holes are guessed. Where no page gives the holes, look at another maker's, and if none does write "holes unknown"
 ## Risks: what went wrong for others
 ## Safety and permits: at least ${DOSSIER_MIN_HAZARDS} lines "- hazard: what is done about it" for building, testing and using it; a line "Permits: …" naming the laws, authorities, certifications or club rules that apply where the person is, or "none" and why, citing a source; a line "Stop if: …" naming when the person must not go on, e.g. without a certified motor, a licence or a supervised site
 ## Sources: at least ${DOSSIER_MIN_SOURCES} real ones, numbered, each with its URL or DOI, also put into your library with study

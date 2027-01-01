@@ -31,7 +31,7 @@ import type { Contract } from '../src/team/team.ts';
 import { hasList, judgeMass, judgeProofs, proofsOf, refusedWhy } from '../src/team/parts.ts';
 import { resetTestDatabase, TEST_DATABASE_URL } from './db.ts';
 
-const FIT = { fit_only: 'it carries nothing here' };
+const FIT = { fit_only: 'it carries nothing here', bought: false };
 const BURST = { id: 'burst', what: 'holds twice its pressure', field: 'burst_margin', min: 2 };
 const EVIDENCE = [
   {
@@ -61,7 +61,15 @@ const DATA: SketchData = {
   limits: {},
   no_proofs: 'nothing about the whole matters here',
   slots: [
-    { id: 'tank', name: 'Tank', h: 500, max_mass_g: 2000, builder: 'Ada', proofs: [BURST] },
+    {
+      id: 'tank',
+      name: 'Tank',
+      h: 500,
+      max_mass_g: 2000,
+      builder: 'Ada',
+      proofs: [BURST],
+      bought: false,
+    },
     { id: 'engine', name: 'Engine', h: 200, max_mass_g: 1500, builder: 'Ben', ...FIT },
     { id: 'fin', name: 'Fin', h: 100, max_mass_g: 500, builder: 'Cem', ...FIT },
   ],
@@ -192,6 +200,7 @@ describe('a sketch and its changes (pure)', () => {
       h: 500,
       max_mass_g: 1900,
       proofs: [BURST],
+      bought: false,
     });
     expect(d.interfaces.map((i) => i.id)).toEqual(['thrust']);
     expect(DATA.slots).toHaveLength(3);
@@ -848,6 +857,23 @@ describe('the sketch of a room (database)', () => {
     const out = await sketchTool(board, lead, 'propose_sketch', { note: 'x' });
     expect(out?.isError).toBe(true);
     expect(out?.text).toContain('eye');
+  });
+
+  it('is not proposed while sizes of a bought part are guessed', async () => {
+    const lead = { ...ctx('Reality'), reads: async () => null };
+    const out = await sketchTool(board, lead, 'propose_sketch', { note: 'x' });
+    expect(out?.isError).toBe(true);
+    const drawn = await sketchTool(board, lead, 'write_sketch', {
+      slots: [
+        { id: 'eye', bought: { product: 'Eye M4', source: 'https://a.example/', size: '10 mm' } },
+      ],
+      why: 'bought',
+    });
+    expect(drawn?.text).toContain('nobody has read https://a.example/ yet');
+    await sketchTool(board, lead, 'write_sketch', {
+      slots: [{ id: 'eye', bought: false }],
+      why: 'made',
+    });
   });
 
   it('is not built to before the whole is proven, on this version and with the real masses', async () => {

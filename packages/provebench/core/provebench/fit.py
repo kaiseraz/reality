@@ -26,6 +26,7 @@ from .sketch import (MESH_SLACK, REACH, SketchError, _copies, _interface, _locat
 from .verify import _closed
 
 OFF_CENTRE = 0.25  # mm a hole may sit beside its place: a screw still goes through its clearance
+WALL = 0.2  # of a screw's size: so much material stays all round its hole, or it tears out
 STRAIGHT = 0.9995  # cosine between a hole and its screw, within 1.8°
 MAX_SOLIDS = 400
 CABLE_GIVE = 10.0  # mm between a cable's end in the sketch and the plug on the part: a cable bends
@@ -120,11 +121,14 @@ class _Part:
 
     def __init__(self, shape):
         self.shape = shape
-        self.v, self.t, _ = kernel.tessellate(shape, linear=0.05)
-        self.round = []
-        for face in shape.faces():
+        self.solids = list(shape.solids())
+        self.torn = False  # whether the last hole asked for had no material on one side
+        self.v, self.t, faces = kernel.tessellate(shape, linear=0.05)
+        self.round, self.walls = [], []  # round faces, and the points each one is meshed with
+        for face, mesh in zip(shape.faces(), faces):
             f = kernel.face_feature(face)
             if kernel.face_type(face) == "cylinder":
+                self.walls.append(self.v[np.unique(self.t[mesh["start"]:mesh["start"] + mesh["count"]])])
                 self.round.append((face, f["point"], f["dir"] / np.linalg.norm(f["dir"]), f["radius"]))
 
     def hole_at(self, p) -> float:
@@ -155,8 +159,8 @@ class _Part:
 
     def bore(self, p, along, size: float, stud: bool) -> float | None:
         """How far beside its place the hole for a screw is; None when there is none near."""
-        best = None
-        for face, at, d, radius in self.round:
+        best, self.torn = None, False
+        for wall, (face, at, d, radius) in zip(self.walls, self.round):
             if abs(d @ along) < STRAIGHT or not 0.75 * size <= 2 * radius <= 1.25 * size + 0.5:
                 continue
             off = float(np.linalg.norm((p - at) - ((p - at) @ d) * d))
@@ -168,8 +172,26 @@ class _Part:
             if not stud and (_solid_distance(self.shape, on) < 0.6 * radius
                              or _mesh_distance(self.v, self.t, on) < 0.6 * radius):
                 continue  # a pin, or a hole that something fills
+            if not stud and not self._walled(wall, on, d, radius, size):
+                self.torn = True
+                continue
             best = off
         return best
+
+    def _walled(self, wall, on, d, radius: float, size: float) -> bool:
+        """Whether a hole has material all round it somewhere along its length: not a slit in an edge."""
+        if not len(wall):
+            return True
+        z = (wall - on) @ d
+        u = np.cross(d, np.eye(3)[int(np.argmin(np.abs(d)))])
+        u /= np.linalg.norm(u)
+        w = np.cross(d, u)
+        r = radius + WALL * size
+        ways = [u * math.cos(k * math.pi / 6) + w * math.sin(k * math.pi / 6) for k in range(12)]
+        # Of a compound the kernel measures to the skin, of a solid it is 0 inside.
+        filled = lambda p: any(_solid_distance(x, p) <= 0.02 for x in self.solids)  # noqa: E731
+        return any(all(filled(on + d * h + r * s) for s in ways)
+                   for h in z.min() + (z.max() - z.min()) * np.array([0.5, 0.2, 0.8]))
 
 
 def fit(sketch: dict, slot_id: str, shape) -> dict:
@@ -247,13 +269,14 @@ def fit(sketch: dict, slot_id: str, shape) -> dict:
         g = _interface(i, f'Interface "{i.get("id")}"')
         wrong, n = [], 0
         for p, along in g["bores"]:
-            best, mine = None, False
+            best, mine, torn = None, False, False
             for m in places:
                 q = m[:3, :3].T @ (p - m[:3, 3])
                 if _solid_distance(space, q) > REACH:
                     continue  # another copy's
                 mine = True
                 off = part.bore(q, m[:3, :3].T @ along, g["hole"], i["kind"] == "thread")
+                torn |= part.torn
                 if off is not None and (best is None or off < best[0]):
                     best = (off, q)
                 elif best is None:
@@ -262,7 +285,8 @@ def fit(sketch: dict, slot_id: str, shape) -> dict:
                 continue
             n += 1
             if best is None:
-                wrong.append(f"none at {_spot(wrong_at)}")
+                wrong.append(f"the one at {_spot(wrong_at)} breaks out of an edge: leave {WALL * g['hole']:.1f} mm of material or more all round it"
+                             if torn else f"none at {_spot(wrong_at)}")
             elif best[0] > OFF_CENTRE:
                 wrong.append(f"the one at {_spot(best[1])} is {best[0]:.1f} mm off")
         if g["bores"]:

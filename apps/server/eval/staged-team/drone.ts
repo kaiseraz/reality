@@ -6,6 +6,8 @@ import { DOWN, face, handIn, load, read, teamOf } from './crew.ts';
 /** Something else entirely: a quadcopter whose frame is made and whose drive is bought. */
 
 const SKETCH = JSON.parse(read('drone.json')) as Sketch;
+// Nothing was looked up for this scene, so none of its parts may claim to be a product.
+for (const s of SKETCH.slots) (s as Input).bought ??= false;
 const TEAM = teamOf(SKETCH);
 const W = 'https://en.wikipedia.org/wiki/';
 const DOMAINS = ['wikipedia.org'];

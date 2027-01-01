@@ -40,10 +40,12 @@ An interface is one thing that belongs to two slots together, so its two sides c
 kind (bolts, thread, fit, glue, weld, seal, pipe, cable, bearing), between [a, b], where it is, and
 what it carries. Its points are where the two meet: a circle of `count` on diameter `d`, `points` in
 the plane, or `at` alone; `to` is its other end where it runs from one slot to the other (a cable).
+`turns` says of one where the two are meant to move against each other, and what drives or holds them.
 
 What is checked: no two slots share space; what is divided holds its slots; both sides of every
 interface reach it, on the exact solids and again on their meshes; every slot, and every copy of
-it, is held by an interface; it all hangs together; and the masses fit the slots and the limit.
+it, is held by an interface; it all hangs together; nothing can turn on a single screw; a screw can
+be put in from one side once both its parts are real; and the masses fit the slots and the limit.
 """
 
 from __future__ import annotations
@@ -565,6 +567,107 @@ def _interface(i: dict, where: str) -> dict:
     return {"ends": turned, "shown": shown, "text": text, "room": room, "hole": hole, "bores": bores}
 
 
+def _holds(i: dict, pair: list, g: dict, met: list[list[int]]) -> tuple[list, list]:
+    """What an interface does to the copies it lies on: which it holds fast, and which only by one screw."""
+    a, b = pair
+    if i["kind"] != "bolts" or i.get("radial") or i.get("turns"):
+        n = len(met[0]) if len(met[0]) == len(met[1]) else 0
+        both = zip(*met) if n else ((x, y) for x in met[0] for y in met[1])
+        return [((a, x), (b, y)) for x, y in both if x >= 0 and y >= 0], []
+    lines: dict[tuple, list] = {}
+    each = len(met[0]) // max(1, len(_copies(i, "")))  # the centres of a place come first, then their rims
+    screws = len(g["bores"]) // max(1, len(_copies(i, "")))
+    for n, (p, along) in enumerate(g["bores"]):
+        k = (n // screws) * each + n % screws
+        if met[0][k] >= 0 and met[1][k] >= 0:
+            lines.setdefault(((a, met[0][k]), (b, met[1][k])), []).append((p, along))
+    firm, hinges = [], []
+    for (x, y), on in lines.items():
+        p, u = on[0]
+        if any(np.linalg.norm(np.cross(q - p, u)) > 1 for q, _ in on[1:]):
+            firm.append((x, y))
+        else:
+            hinges.append((x, y, p, u))
+    return firm, hinges
+
+
+def _turning(all_: set, firm: list, hinges: list, made: dict) -> list[tuple]:
+    """
+    The pairs of copies that can still turn round the one screw between them. Two parts with a screw
+    each to a third are not free, and neither is a part held by single screws in three places: what
+    is firm becomes one body, and the movements every screw leaves are solved together.
+    """
+    up = {x: x for x in all_}
+
+    def root(x):
+        while up[x] != x:
+            up[x] = up[up[x]]
+            x = up[x]
+        return x
+
+    for x, y in firm:
+        up[root(x)] = root(y)
+    # Two screws of two interfaces between the same bodies hold as two of one interface do.
+    while True:
+        between: dict[tuple, list] = {}
+        for x, y, p, u in hinges:
+            a, b = root(x), root(y)
+            if a != b:
+                between.setdefault((min(a, b), max(a, b)), []).append((p, u))
+        locked = [k for k, on in between.items()
+                  if any(np.linalg.norm(np.cross(on[0][1], u)) > 0.02 or np.linalg.norm(np.cross(p - on[0][0], u)) > 1 for p, u in on[1:])]
+        if not locked:
+            break
+        for a, b in locked:
+            up[root(a)] = root(b)
+    size: dict = {}
+    for x in all_:
+        size[root(x)] = size.get(root(x), 0) + 1
+
+    def harmless(x, p, u) -> bool:
+        """A round thing that turns about its own middle and carries nothing (a button, a foot, a knob)."""
+        solid, outline, places = made[x[0]]
+        m = places[x[1]]
+        return (size[root(x)] == 1 and outline is not None and abs(m[:3, 2] @ u) > 0.9999
+                and float(np.linalg.norm(np.cross(m[:3, 3] - p, u))) < 0.1)
+
+    free = [h for h in hinges if root(h[0]) != root(h[1]) and not harmless(h[0], *h[2:]) and not harmless(h[1], *h[2:])]
+    out = []
+    bodies = sorted({root(h[k]) for h in free for k in (0, 1)})
+    for group in _islands(bodies, [(root(h[0]), root(h[1])) for h in free]):
+        rest = [h for h in free if root(h[0]) in group]
+        still = max(group, key=lambda x: size[x])
+        at = {x: 6 * n for n, x in enumerate(x for x in group if x != still)}
+        middle = np.mean([h[2] for h in rest], axis=0)
+        scale = max([1.0, *(float(np.linalg.norm(h[2] - middle)) for h in rest)])
+        rows = []
+        for x, y, p, u in rest:
+            for s in (-1.0, 1.0):  # two points of the screw stay where they are on both
+                r = (p - middle) / scale + s * u
+                m = np.zeros((3, 6 * (len(group) - 1)))
+                v = np.hstack([np.eye(3), -np.array([[0, -r[2], r[1]], [r[2], 0, -r[0]], [-r[1], r[0], 0]])])
+                for c, sign in ((root(x), 1), (root(y), -1)):
+                    if c != still:
+                        m[:, at[c]:at[c] + 6] += sign * v
+                rows.append(m)
+        _, s, vt = np.linalg.svd(np.vstack(rows), full_matrices=True)
+        moves = vt[int((s > 1e-6).sum()):]
+        spin = lambda c: moves[:, at[c] + 3:at[c] + 6] if c != still else np.zeros((len(moves), 3))  # noqa: B023, E731
+        out += [(x, y) for x, y, _, _ in rest if len(moves) and np.abs(spin(root(x)) - spin(root(y))).max() > 1e-6]
+    return out
+
+
+def _way_in(part, p, along, size: float) -> bool:
+    """Whether a screw can be pushed into a real part's hole at p from outside, coming against `along`."""
+    from build123d import Cylinder
+
+    m = np.eye(4)
+    m[:3, :3] = _frame(along).T
+    far = float(np.linalg.norm(np.ptp(np.array(kernel.Kind(part).box(np.eye(4))), axis=0))) * 2 + 10
+    m[:3, 3] = np.asarray(p, float) + np.asarray(along, float) * far / 2
+    return sum(kernel.common_volume(s, Cylinder(0.3 * size, far).solids()[0].moved(_location(m))) for s in part.solids()) < 0.05 * size**3
+
+
 # ── building it ──────────────────────────────────────────────────────────────
 
 
@@ -677,6 +780,8 @@ def build(sketch: dict, real: dict | None = None) -> Bench:
                      [p for c in inside for p in parts_of[c["id"]]])
 
     held, links, shown = {sid: set() for sid in solids}, [], []
+    firm: list[tuple] = []  # copies that an interface holds fast to each other
+    hinges: list[tuple] = []  # copies with a single screw between them: (one, other, a point, its axis)
     names: set[str] = set()
     for i in joints:
         iid, where = str(i.get("id")), f'Interface "{i.get("id")}"'
@@ -692,6 +797,7 @@ def build(sketch: dict, real: dict | None = None) -> Bench:
             if x not in by_id:
                 raise SketchError(f'{where} names "{x}", which is not in the sketch.')
         g = _interface(i, where)
+        met: list[list[int]] = [[], []]  # which copy of either slot each point lies on, -1 for none
         wrong = [f'{by_id[x].get("name") or x} is divided: name the slot inside it that carries this' for x in pair if x in divided]
         for side, x in enumerate(pair):
             if x in divided:
@@ -715,12 +821,23 @@ def build(sketch: dict, real: dict | None = None) -> Bench:
                     best = (d, max(0.0, _mesh_distance(v, t, at[:3, :3].T @ (p - at[:3, 3])) - rim), k)
                     if d <= REACH:
                         held[x].add(k)
+                met[side].append(best[2] if best[0] <= REACH else -1)
                 far, far_mesh = max(far, best[0]), max(far_mesh, best[1])
             if far > REACH or far_mesh > REACH + MESH_SLACK:
                 miss = "more than 50" if math.isinf(far) else f"{max(far, far_mesh):.1f}"
                 wrong.append(f'{by_id[x].get("name") or x} misses it by {miss} mm')
         if g["room"] is not None and g["room"] < 2 * g["hole"]:
             wrong.append(f'the holes are {g["room"]:.1f} mm apart, too close for {i.get("size")}')
+        if met[0] and met[1]:
+            fast, single = _holds(i, pair, g, met)
+            firm += fast
+            hinges += single
+        if g["bores"] and all(x in real and len(solids.get(x, [])) == 1 for x in pair):
+            both = [real[x].moved(_location(made[x][2][0])) for x in pair]
+            blind = [p for p, along in g["bores"] if not any(all(_way_in(x, p, along * s, g["hole"]) for x in both) for s in (1, -1))]
+            if blind:
+                wrong.append(f'{len(blind)} of {len(g["bores"])} screws cannot be put in: the hole ends inside both parts, '
+                             f'at {[round(float(c), 1) + 0.0 for c in blind[0]]}')
         title = f'{by_id[pair[0]].get("name") or pair[0]} ↔ {by_id[pair[1]].get("name") or pair[1]}: {g["text"]}'
         refs = [p for x in pair for p in parts_of.get(x, [])]
         b.note_check(f"joint_{iid}", title, not wrong, "both slots reach it: distance to the solids, and again to their meshes",
@@ -740,6 +857,16 @@ def build(sketch: dict, real: dict | None = None) -> Bench:
     b.note_check("together", "It all hangs together", len(islands) == 1, "the slots followed from interface to interface",
                  "One piece." if len(islands) == 1 else "Pieces that no interface joins: "
                  + " | ".join(", ".join(by_id[x].get("name") or x for x in g[:6]) for g in islands[:5]))
+
+    turning = _turning({(x, k) for x in solids for k in range(len(solids[x]))}, firm, hinges, made)
+    label = lambda c: f'{by_id[c[0]].get("name") or c[0]}{f" {c[1] + 1}" if len(solids[c[0]]) > 1 else ""}'  # noqa: E731
+    b.note_check("locked", "Nothing turns on a single screw", not turning,
+                 "the movements the screws leave free, from the axis of every single one",
+                 "; ".join(f"{label(x)} can turn against {label(y)}: one screw is all that holds them" for x, y in turning[:12])
+                 + ". Give the two a second screw where the part really has its holes, or another interface that locks them; "
+                 "turns (what drives or holds it) only where they move against each other in use." if turning
+                 else "Every part is held so that it stays as it is.",
+                 sorted({parts_of[c[0]][c[1]] for pair in turning for c in pair}))
 
     total, allowed, absurd, unweighed = 0.0, 0.0, [], []
     out_slots = []

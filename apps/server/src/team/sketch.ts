@@ -21,6 +21,7 @@ import {
   type PartEvidence,
   type Proof,
 } from './parts.ts';
+import { boughtOpen, BoughtShape, type Reads } from './bought.ts';
 import type { ResearchState } from './research.ts';
 import { shapeKey } from './run-shapes.ts';
 
@@ -274,7 +275,7 @@ const pairOf = (i: SketchItem) => (Array.isArray(i.between) ? i.between.map(Stri
  */
 export function numbersOf(d: SketchData, masses: Record<string, number> = {}) {
   const slots = d.slots.map((s) => ({
-    ...without(s, 'builder', 'job', 'proofs', 'fit_only', 'name'),
+    ...without(s, 'builder', 'job', 'proofs', 'fit_only', 'name', 'bought'),
     ...(s.id in masses ? { mass_g: masses[s.id] } : {}),
   }));
   const joints = d.interfaces.map((i) => without(i, 'name', 'note'));
@@ -306,7 +307,7 @@ export function affected(
   };
   // Who builds a slot or what it is for changes nothing for its neighbours.
   const form = (s: SketchItem): SketchItem => ({
-    ...without(s, 'builder', 'job', 'name'),
+    ...without(s, 'builder', 'job', 'name', 'bought'),
     id: s.id,
   });
   compare(old.slots.map(form), now.slots.map(form), (s) => touched.add(s.id));
@@ -1453,7 +1454,7 @@ const PROOFS = {
 const WRITE: ToolSpec = {
   name: 'write_sketch',
   description:
-    'Draws the sketch of what the team is going to build, or changes it: named slots, each with its place, the most space and mass its part may take, and the interfaces that join it to its neighbours. Units are mm and g, Z points up. Size it from a rough calculation first, and draw it in detail: every part somebody will build, buy or check has a slot of its own (a small rocket has 25 to 60), the ones inside others too. Slots may touch but never share space; hollow things (a skin, a tank, a case) are drawn hollow so that others fit inside. A slot with "in" is inside another: that one is then divided, its own shape is the space all of them stay in, and only the ones inside are built, so interfaces name them. An interface is one thing that belongs to two slots together; its points must lie on both. The bench draws every version at once and checks it: overlaps, both sides of every interface, that everything is held and hangs together, masses and limits. Send only what is new or changed: items are matched by id and merged field by field, null takes a field away.',
+    'Draws the sketch of what the team is going to build, or changes it: named slots, each with its place, the most space and mass its part may take, and the interfaces that join it to its neighbours. Units are mm and g, Z points up. Size it from a rough calculation first, and draw it in detail: every part somebody will build, buy or check has a slot of its own (a small rocket has 25 to 60), the ones inside others too. Slots may touch but never share space; hollow things (a skin, a tank, a case) are drawn hollow so that others fit inside. A slot with "in" is inside another: that one is then divided, its own shape is the space all of them stay in, and only the ones inside are built, so interfaces name them. An interface is one thing that belongs to two slots together; its points must lie on both. The bench draws every version at once and checks it: overlaps, both sides of every interface, that everything is held and hangs together, that nothing can turn on a single screw, masses and limits. Send only what is new or changed: items are matched by id and merged field by field, null takes a field away.',
   input_schema: {
     type: 'object',
     properties: {
@@ -1514,6 +1515,34 @@ const WRITE: ToolSpec = {
             description:
               'Instead of proofs, only for a part that carries nothing and can fail at nothing (a spacer, a cover): why fitting is all it has to prove',
           },
+          bought: {
+            type: ['object', 'boolean'],
+            description:
+              'Of every part: false when somebody makes it, else what is bought. Reality looks the words up in the page and holds the numbers against the sketch. Draw it with its real sizes, flanges and ears included, and put screws only where its source gives it holes; where no source gives any, hold it by its body (a pocket it sits in, a clamp over it)',
+            properties: {
+              product: { type: 'string', description: 'Maker and type, as it is ordered' },
+              source: {
+                type: 'string',
+                description:
+                  'URL of the page or data sheet the team has read, or "person" when the person measured it and wrote it here',
+              },
+              size: {
+                type: 'string',
+                description: 'Its outer size word for word as the source says it',
+              },
+              holes: {
+                type: 'string',
+                description:
+                  'Where its mounting holes are, word for word (their spacing or circle); needed for every bolts interface it has',
+              },
+              holes_source: {
+                type: 'string',
+                description: 'When that stands in another source, e.g. of a bracket made for it',
+              },
+            },
+            required: ['product', 'source', 'size'],
+            additionalProperties: false,
+          },
           builder: { type: ['string', 'null'], description: 'Name of the teammate who builds it' },
         },
         ['id'],
@@ -1542,6 +1571,11 @@ const WRITE: ToolSpec = {
           radial: { type: 'boolean', description: 'Screws go in from the side, through a wall' },
           to: { ...VEC, description: 'Its end on the second slot, when it runs across (a cable)' },
           ring: RING,
+          turns: {
+            type: 'string',
+            description:
+              'Only where the two move against each other in use: what drives the movement and what keeps them together. Without it two parts need two screws or more, or another interface that locks them: on one screw a part turns',
+          },
           carries: { type: 'string', description: 'Load, pressure, current or data' },
           note: { type: 'string' },
         },
@@ -1639,7 +1673,7 @@ const HANDED = {
 const SUBMIT: ToolSpec = {
   name: 'submit_part',
   description:
-    'Hands in finished parts for their slots. Hand in everything that is ready in ONE call (parts): it is tried in one run, a minute or two for one part and hardly more for fifteen, and one that fails keeps no other out. For each name the STEP file (on your computer, or the lab task that made it) and, for every proof on the slot’s checklist, the lab run that proves it for THIS shape. Reality reads its own checked results, never your word, and a run counts only when this very file was in it: structural_fem with shape "part" and its path, a provebench run with the file in files, imported and put on the bench as it is (bench.twice("flow_kg_s", …) then reports flow_kg_s; both methods take their dimensions from the imported part, because Reality runs the script again on the part made a little different and refuses a number that does not move), or the lab task that made the file. A run of typed numbers proves nothing. Then it tries the part in its slot: inside its space, within its mass, a hole for every screw, touching what it joins. Everything passes: it replaces the slot. Anything fails: it comes back with the reasons and nothing changes. Draw the part like the slot’s shape: about the slot’s own Z axis, from z = 0 upwards, in mm, one part even when the slot has several copies. Change the shape and its proofs have to be run again. Hand in only what you would build into the real thing.',
+    'Hands in finished parts for their slots. Hand in everything that is ready in ONE call (parts): it is tried in one run, a minute or two for one part and hardly more for fifteen, and one that fails keeps no other out. For each name the STEP file (on your computer, or the lab task that made it) and, for every proof on the slot’s checklist, the lab run that proves it for THIS shape. Reality reads its own checked results, never your word, and a run counts only when this very file was in it: structural_fem with shape "part" and its path, a provebench run with the file in files, imported and put on the bench as it is (bench.twice("flow_kg_s", …) then reports flow_kg_s; both methods take their dimensions from the imported part, because Reality runs the script again on the part made a little different and refuses a number that does not move), or the lab task that made the file. A run of typed numbers proves nothing. Then it tries the part in its slot: inside its space, within its mass, a hole for every screw with material all round it and a way to put the screw in, touching what it joins. Everything passes: it replaces the slot. Anything fails: it comes back with the reasons and nothing changes. Draw the part like the slot’s shape: about the slot’s own Z axis, from z = 0 upwards, in mm, one part even when the slot has several copies. Change the shape and its proofs have to be run again. Hand in only what you would build into the real thing.',
   input_schema: {
     type: 'object',
     properties: {
@@ -1817,6 +1851,8 @@ export interface SketchToolCtx {
   part: (from: { file?: string; task?: string }) => Promise<Buffer>;
   /** Where the research before the sketch stands; left out where nobody can do any. */
   research?: () => Promise<ResearchState>;
+  /** The text of a page the team has read, or of what the person wrote (see bought.ts). */
+  reads?: Reads;
   /** The room's checked lab results, the only thing a proof counts on. */
   evidence: (tasks: string[]) => Promise<PartEvidence[]>;
   /** Hands the finished package to the person. */
@@ -2002,6 +2038,10 @@ export async function sketchTool(
       for (const x of slots) {
         const p = x.proofs === null ? [] : proofsOf(x);
         if (typeof p === 'string') return no(`The checklist of ${x.id}: ${p}`);
+        if (x.bought != null && !BoughtShape.safeParse(x.bought).success)
+          return no(
+            `${x.id}: bought is false, or {product, source, size, holes?, holes_source?}, each in words.`,
+          );
       }
       if (typeof joints === 'string') return no(joints);
       const whole = proofsOf({ proofs: input.proofs ?? undefined });
@@ -2060,6 +2100,7 @@ export async function sketchTool(
                 `No checklist yet (proofs, or fit_only): ${open.map((x) => x.id).join(', ')}. It cannot be proposed without.`,
               ]
             : []),
+          ...(ctx.reads ? await boughtOpen(d, ctx.reads) : []),
           ...(got.back.length ? [sentBackText(got.back)] : []),
           ...(sum.checks_failed ? [] : [wholeOpen(s)].filter(Boolean)),
           sum.checks_failed
@@ -2104,6 +2145,11 @@ export async function sketchTool(
       if (open.length)
         return no(
           `Say first what each part has to prove before it goes in (proofs, or fit_only with the reason): ${open.map((x) => x.id).join(', ')}.`,
+        );
+      const guessed = ctx.reads ? await boughtOpen(s.data, ctx.reads) : [];
+      if (guessed.length)
+        return no(
+          `Nobody can buy or screw on a part whose sizes are guessed:\n${guessed.map((x) => `- ${x}`).join('\n')}`,
         );
       const missing = wholeOpen(s);
       if (missing) return no(missing);

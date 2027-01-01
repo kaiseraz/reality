@@ -260,3 +260,37 @@ def test_where_a_part_meets_its_neighbours_is_said_in_its_own_frame():
     assert len(flange_["holes"]) == 12 and flange_["holes"][0] == [35, 0, 0] and flange_["along"] == [0, 0, 1]
     # Of a slot with three copies, the one place each of them has.
     assert meets(SKETCH)["foot"] == [{"id": "feet", "at": [[-10, 0, 15]]}]
+
+
+# ── can it really be screwed on ──────────────────────────────────────────────
+
+
+PLATES = {"title": "Plates", "slots": [
+    {"id": "base", "name": "Base", "shape": {"type": "box", "size": [60, 40, 10]}, "material": "pla", "max_mass_g": 50},
+    {"id": "lid", "name": "Lid", "shape": {"type": "box", "size": [60, 40, 10]}, "at": [0, 0, 10], "material": "pla", "max_mass_g": 50},
+], "interfaces": [{"id": "s", "kind": "bolts", "between": ["base", "lid"], "at": [0, 0, 10], "points": [[28, 0], [-20, 0]], "size": "M3"}]}
+
+
+def _block(x, z=0.0, h=10.0):
+    body = Pos(0, 0, 5) * Box(60, 40, 10)
+    for at in (x, -20):
+        body -= Pos(at, 0, z + h / 2) * Cylinder(1.7, h)
+    return body
+
+
+def test_a_hole_that_breaks_out_of_the_edge_holds_nothing():
+    why = bad(fit(PLATES, "base", _block(28)))["joint_s"]
+    assert "breaks out of an edge" in why
+    sketch = copy.deepcopy(PLATES)
+    sketch["interfaces"][0]["points"][0] = [26, 0]
+    assert "joint_s" not in bad(fit(sketch, "base", _block(26)))
+
+
+def test_a_screw_needs_a_way_in(tmp_path):
+    sketch = copy.deepcopy(PLATES)
+    sketch["interfaces"][0]["points"][0] = [20, 0]
+    of = lambda base, lid: next(c for c in build(sketch, {"base": base, "lid": lid}).save(str(tmp_path))["checks"]["items"]  # noqa: E731
+                                if c["id"] == "joint_s")
+    assert of(_block(20, 2, 8), _block(20))["ok"]
+    shut = of(_block(20, 2, 8), _block(20, 0, 8))
+    assert not shut["ok"] and "cannot be put in" in shut["detail"]
